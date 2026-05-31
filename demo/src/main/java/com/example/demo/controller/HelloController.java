@@ -11,4 +11,9 @@ public class HelloController {
     public String hello() {
         return "Hello, Spring Boot!";
     }
+
+    @RequestMapping("/welcome")
+    public String welcome() {
+        return "Hello, yagent!";
+    }
 }
