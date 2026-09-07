@@ -1,0 +1,141 @@
+package com.paicli.memory;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+
+/**
+ * 长期记忆索引构建器 —— 注入的是索引，不是检索结果。
+ *
+ * <p>取代了原先的 {@code MemoryRetriever}：老实现用「关键词匹配 × 时间衰减」打分挑记忆，
+ * 而 {@code matchedWords == 0} 直接返回 0 意味着查询词一个都没字面出现在记忆里，
+ * 这条记忆就永远召回不到。记忆查询天生模糊——用户说「上次那个发布的事」，
+ * 记忆里写的是「生产环境用蓝绿部署」，零词重叠，检索不出来。</p>
+ *
+ * <p>现在改成把全部可见记忆的索引注入 system prompt，由**模型**判断哪条相关，
+ * 需要全文时调 {@code recall_memory}。做语义跳跃是模型最擅长的事，而算法最不擅长。
+ * 这也是仓库既有的模式：图片剪枝后留 {@code [Image: source: ...]} 指针按需重读。</p>
+ *
+ * <p>短条目（token ≤ {@link #INLINE_CONTENT_MAX_TOKENS}）整条进索引，模型不需要再调工具；
+ * 只有长条目才截断成摘要并标注，所以常态下额外调用是零。</p>
+ */
+public class MemoryIndexBuilder {
+
+    /** 内容不超过这个 token 数时索引行直接给全文，模型无需再调 recall_memory。 */
+    static final int INLINE_CONTENT_MAX_TOKENS = 60;
+
+    /** 超长条目截断成摘要时保留的字符数。 */
+    private static final int SUMMARY_MAX_CHARS = 80;
+
+    /** 需要调 recall_memory 才能拿到全文的标记。 */
+    static final String EXPAND_MARKER = "[需展开]";
+
+    private static final String HEADING = "## 长期记忆索引";
+
+    private final LongTermMemory longTermMemory;
+
+    public MemoryIndexBuilder(LongTermMemory longTermMemory) {
+        this.longTermMemory = longTermMemory;
+    }
+
+    /**
+     * 构建注入 system prompt 的长期记忆索引。
+     *
+     * <p>不接收 query —— 相关性判断交给模型，不在这里预先过滤。</p>
+     *
+     * @param maxTokens  索引的 token 预算
+     * @param projectKey 当前项目标识，决定 project scope 记忆的可见性
+     * @return 索引文本；没有可见记忆时返回空串
+     */
+    public String buildMemoryIndex(int maxTokens, String projectKey) {
+        List<MemoryEntry> visible = longTermMemory.getAll().stream()
+                .filter(entry -> LongTermMemory.isVisibleInProject(entry, projectKey))
+                // project scope 优先（与当前工作更相关），同 scope 内新的在前
+                .sorted(Comparator
+                        .comparing((MemoryEntry entry) -> "global".equals(LongTermMemory.scopeOf(entry)))
+                        .thenComparing(MemoryEntry::getTimestamp, Comparator.reverseOrder()))
+                .toList();
+
+        if (visible.isEmpty()) {
+            return "";
+        }
+
+        StringBuilder body = new StringBuilder();
+        int usedTokens = 0;
+        int rendered = 0;
+        for (MemoryEntry entry : visible) {
+            String line = indexLine(entry);
+            int lineTokens = MemoryEntry.estimateTokens(line);
+            if (rendered > 0 && usedTokens + lineTokens > maxTokens) {
+                // 预算耗尽就停：后面的条目由尾部提示告知，仍可用 recall_memory 的 query 参数够到，
+                // 不是静默丢弃。
+                break;
+            }
+            body.append(line).append('\n');
+            usedTokens += lineTokens;
+            rendered++;
+        }
+
+        StringBuilder context = new StringBuilder(HEADING).append("\n\n")
+                .append("以下是可用的长期记忆。短条目已含完整内容；标 ")
+                .append(EXPAND_MARKER)
+                .append(" 的只有摘要，需要全文时用 recall_memory 按 id 取。\n\n")
+                .append(body);
+
+        int omitted = visible.size() - rendered;
+        if (omitted > 0) {
+            context.append("\n另有 ").append(omitted)
+                    .append(" 条未列出，可用 recall_memory 的 query 参数搜索。\n");
+        }
+
+        context.append('\n');
+        return context.toString();
+    }
+
+    /**
+     * 单条索引行：{@code - `id` [scope] 内容或摘要}。
+     *
+     * <p>id 用反引号包住，模型照抄进 recall_memory 时不容易带上多余标点。</p>
+     */
+    private String indexLine(MemoryEntry entry) {
+        StringBuilder line = new StringBuilder("- `").append(entry.getId()).append("` [")
+                .append(LongTermMemory.scopeOf(entry)).append("] ");
+
+        String content = entry.getContent() == null ? "" : entry.getContent().trim();
+        if (MemoryEntry.estimateTokens(content) <= INLINE_CONTENT_MAX_TOKENS) {
+            return line.append(singleLine(content)).toString();
+        }
+        return line.append(EXPAND_MARKER).append(' ').append(summarize(entry, content)).toString();
+    }
+
+    /**
+     * 长条目的摘要：优先用写入时模型给的 {@code summary}，没有才截断内容。
+     */
+    private String summarize(MemoryEntry entry, String content) {
+        String summary = entry.getMetadata().get("summary");
+        if (summary != null && !summary.isBlank()) {
+            return singleLine(summary.trim());
+        }
+        String flattened = singleLine(content);
+        if (flattened.length() <= SUMMARY_MAX_CHARS) {
+            return flattened;
+        }
+        return flattened.substring(0, SUMMARY_MAX_CHARS) + "…";
+    }
+
+    /** 索引是一行一条，内容里的换行会破坏结构。 */
+    private static String singleLine(String text) {
+        return text.replaceAll("\\s*\\R\\s*", " ");
+    }
+
+    /** 索引里列出的条目数，供测试和状态展示使用。 */
+    public List<MemoryEntry> visibleEntries(String projectKey) {
+        List<MemoryEntry> visible = new ArrayList<>();
+        for (MemoryEntry entry : longTermMemory.getAll()) {
+            if (LongTermMemory.isVisibleInProject(entry, projectKey)) {
+                visible.add(entry);
+            }
+        }
+        return visible;
+    }
+}

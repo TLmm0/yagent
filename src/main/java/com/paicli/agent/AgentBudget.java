@@ -1,9 +1,12 @@
 package com.paicli.agent;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import com.paicli.llm.LlmClient;
 import com.paicli.context.ContextProfile;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
@@ -15,8 +18,23 @@ import java.util.Locale;
  * 循环就退出。本类只承担三种"保险阀"职责，避免模型在异常情况下无限重复同一动作：
  *
  * 1. Token 预算：累计 input + output token 超过阈值后强制收尾（**默认无限**，仅显式配置时生效）
- * 2. 停滞检测：连续 N 次工具调用使用完全相同的工具名 + 参数，判定为死循环
+ * 2. 停滞检测：最近若干轮工具调用构成重复的循环节，判定为死循环
  * 3. 可选硬轮数兜底：只有显式配置 hardMaxIterations 时才限制迭代轮数
+ *
+ * 停滞检测识别周期 1..{@link #MAX_STAGNATION_PERIOD} 的循环：周期 1 是「连续 N 轮完全相同」，
+ * 周期 2 抓 A→B→A→B 这类交替打转，周期 3 抓三步循环。只比连续相同会漏掉全部交替型循环，
+ * 而模型在两个文件、两个假设之间来回摇摆恰恰是最常见的卡法。周期上限取 3 是因为再长的
+ * 「循环」多半是正常的多步骤工作流，继续放大会开始误杀。
+ *
+ * 参数在参与签名前会做 JSON 规范化（递归按键排序 + 重新序列化），否则键顺序或空白的微小差异
+ * 会让同一个调用产生两个签名，纯假阴性。
+ *
+ * 模型不调工具的那一轮不清空窗口，而是记一个哨兵签名——否则「调用 → 解释两句 → 调用」
+ * 这种边说边重试的循环永远攒不满窗口。
+ *
+ * 首次判定停滞时调用方应先通过 {@link #consumeStagnationNudge()} 提醒模型一次而不是直接收尾：
+ * 模型陷入循环通常是没意识到自己在重复，一句提醒经常就能跳出来。提醒每次 run 只发一次，
+ * 之后再次命中才真正收尾，最坏情况只多跑 stagnationWindow 轮。
  *
  * 这三个条件按"先到先触发"判定，任何一个命中都会让循环结束。
  *
@@ -41,9 +59,27 @@ public class AgentBudget {
         HARD_ITERATION_LIMIT
     }
 
-    private static final int DEFAULT_STAGNATION_WINDOW = 3;
+    /** 系统属性名，同时是 /budget 命令和启动 -D 参数的唯一真源。 */
+    public static final String PROP_TOKEN_BUDGET = "paicli.react.token.budget";
+    public static final String PROP_STAGNATION_WINDOW = "paicli.react.stagnation.window";
+    public static final String PROP_HARD_MAX_ITERATIONS = "paicli.react.hard.max.iterations";
+
+    /** 停滞窗口的最小值，与构造器校验保持一致。 */
+    public static final int MIN_STAGNATION_WINDOW = 2;
+
+    public static final int DEFAULT_STAGNATION_WINDOW = 3;
     public static final int UNLIMITED_ITERATIONS = Integer.MAX_VALUE;
     private static final int DEFAULT_HARD_MAX_ITERATIONS = UNLIMITED_ITERATIONS;
+
+    /** 停滞检测识别的最大循环节长度。超过 3 步的重复多半是正常工作流，再放大会误杀。 */
+    public static final int MAX_STAGNATION_PERIOD = 3;
+
+    /** 模型本轮没有调用工具时记入窗口的占位签名，保证边说边重试的循环也能被识别。 */
+    private static final String NO_TOOL_SIGNATURE = "<no-tools>";
+
+    /** 参数规范化专用：递归按键排序，消除键顺序与空白差异带来的假阴性。 */
+    private static final ObjectMapper CANONICAL_MAPPER = new ObjectMapper()
+            .configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
 
     private final int tokenBudget;
     private final int stagnationWindow;
@@ -55,12 +91,13 @@ public class AgentBudget {
     private int totalOutputTokens;
     private int totalCachedInputTokens;
     private boolean stagnant;
+    private boolean stagnationNudged;
 
     public AgentBudget(int tokenBudget, int stagnationWindow, int hardMaxIterations) {
         if (tokenBudget <= 0) {
             throw new IllegalArgumentException("tokenBudget must be positive");
         }
-        if (stagnationWindow < 2) {
+        if (stagnationWindow < MIN_STAGNATION_WINDOW) {
             throw new IllegalArgumentException("stagnationWindow must be >= 2");
         }
         if (hardMaxIterations <= 0) {
@@ -81,9 +118,9 @@ public class AgentBudget {
         // 显式 -Dpaicli.react.token.budget=N / -Dpaicli.react.hard.max.iterations=N
         // 仍可为无人值守或成本敏感场景启用硬预算。
         return new AgentBudget(
-                readIntProperty("paicli.react.token.budget", Integer.MAX_VALUE),
-                readIntProperty("paicli.react.stagnation.window", DEFAULT_STAGNATION_WINDOW),
-                readIntProperty("paicli.react.hard.max.iterations", DEFAULT_HARD_MAX_ITERATIONS)
+                readIntProperty(PROP_TOKEN_BUDGET, Integer.MAX_VALUE),
+                readIntProperty(PROP_STAGNATION_WINDOW, DEFAULT_STAGNATION_WINDOW),
+                readIntProperty(PROP_HARD_MAX_ITERATIONS, DEFAULT_HARD_MAX_ITERATIONS)
         );
     }
 
@@ -105,23 +142,80 @@ public class AgentBudget {
     /**
      * 记录本轮工具调用签名并判断是否进入停滞。
      *
-     * 停滞条件：最近 stagnationWindow 轮的"工具名 + 参数"完全相同；
-     * 一旦判定为停滞，状态会保持，后续 {@link #check()} 会返回 STAGNATION_DETECTED。
+     * 停滞条件：最近若干轮签名构成长度 1..{@link #MAX_STAGNATION_PERIOD} 的重复循环节，
+     * 且该循环节重复了 stagnationWindow 次。周期 1 等价于历史上的"连续 N 轮完全相同"。
+     * 一旦判定为停滞，状态会保持，后续 {@link #check()} 会返回 STAGNATION_DETECTED，
+     * 直到 {@link #consumeStagnationNudge()} 消费掉这次提醒机会。
+     *
+     * 传入空列表不清空窗口，而是记一个哨兵签名——模型穿插一轮纯文本解释再继续重试，
+     * 同样是打转。
      */
     public void recordToolCalls(List<LlmClient.ToolCall> toolCalls) {
-        if (toolCalls == null || toolCalls.isEmpty()) {
-            recentToolSignatures.clear();
-            return;
-        }
-        String signature = signatureOf(toolCalls);
+        String signature = toolCalls == null || toolCalls.isEmpty()
+                ? NO_TOOL_SIGNATURE
+                : signatureOf(toolCalls);
         recentToolSignatures.addLast(signature);
-        while (recentToolSignatures.size() > stagnationWindow) {
+        while (recentToolSignatures.size() > signatureWindowCapacity()) {
             recentToolSignatures.removeFirst();
         }
-        if (recentToolSignatures.size() == stagnationWindow) {
-            String first = recentToolSignatures.peekFirst();
-            stagnant = recentToolSignatures.stream().allMatch(sig -> sig.equals(first));
+        if (detectStagnation()) {
+            stagnant = true;
         }
+    }
+
+    /**
+     * 首次判定停滞时消费掉唯一一次提醒机会：清空停滞状态和签名窗口，让模型有个干净的重来机会。
+     *
+     * 调用方拿到 true 时应往对话历史里追加 {@link #stagnationNudgeInstruction()} 然后继续循环，
+     * 而不是直接收尾。每次 run 只返回一次 true，之后再次攒满循环节就会真正触发收尾。
+     */
+    public boolean consumeStagnationNudge() {
+        if (!stagnant || stagnationNudged) {
+            return false;
+        }
+        stagnationNudged = true;
+        stagnant = false;
+        recentToolSignatures.clear();
+        return true;
+    }
+
+    /** 提醒模型自己正在打转。措辞对齐 {@link #finalizationInstruction}，但不禁用工具。 */
+    public String stagnationNudgeInstruction(int repeatedRounds) {
+        return String.format(Locale.ROOT,
+                "检测到你最近 %d 轮在重复同一组操作，结果没有推进。\n"
+                        + "不要再重复上面的调用。请改变思路：换一个工具、换一个参数范围，"
+                        + "或者直接说明你卡在哪里、缺什么信息。\n"
+                        + "如果已经拿到足够信息，就直接给出结论，不要再调用工具。",
+                repeatedRounds);
+    }
+
+    /** 检查窗口末尾是否存在重复了 stagnationWindow 次的循环节。 */
+    private boolean detectStagnation() {
+        List<String> window = new ArrayList<>(recentToolSignatures);
+        int size = window.size();
+        for (int period = 1; period <= MAX_STAGNATION_PERIOD; period++) {
+            int needed = period * stagnationWindow;
+            if (size < needed) {
+                // 更大的周期需要更多历史，后面的也不可能满足
+                break;
+            }
+            List<String> tail = window.subList(size - needed, size);
+            boolean periodic = true;
+            for (int i = period; i < needed; i++) {
+                if (!tail.get(i).equals(tail.get(i - period))) {
+                    periodic = false;
+                    break;
+                }
+            }
+            if (periodic) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int signatureWindowCapacity() {
+        return stagnationWindow * MAX_STAGNATION_PERIOD;
     }
 
     public ExitReason check() {
@@ -176,7 +270,7 @@ public class AgentBudget {
                     "Token 预算已用尽（%d / %d），将停止工具执行并收尾",
                     totalInputTokens + totalOutputTokens, tokenBudget);
             case STAGNATION_DETECTED -> String.format(Locale.ROOT,
-                    "检测到连续 %d 轮重复的工具调用，疑似死循环，将停止工具执行并收尾",
+                    "检测到工具调用重复了 %d 轮循环节，疑似死循环，将停止工具执行并收尾",
                     stagnationWindow);
             case HARD_ITERATION_LIMIT -> String.format(Locale.ROOT,
                     "达到显式硬轮数上限（%d），将停止工具执行并收尾", hardMaxIterations);
@@ -197,9 +291,31 @@ public class AgentBudget {
     private static String signatureOf(List<LlmClient.ToolCall> toolCalls) {
         StringBuilder sb = new StringBuilder();
         for (LlmClient.ToolCall tc : toolCalls) {
-            sb.append(tc.function().name()).append('|').append(tc.function().arguments()).append(';');
+            sb.append(tc.function().name())
+                    .append('|')
+                    .append(canonicalizeArguments(tc.function().arguments()))
+                    .append(';');
         }
         return sb.toString();
+    }
+
+    /**
+     * 把参数 JSON 规范化成键有序、无多余空白的形式，让 {@code {"path":"a","n":1}} 和
+     * {@code {"n":1, "path":"a"}} 得到同一个签名。
+     *
+     * 模型偶尔会生成非法 JSON，这时退回原始字符串——签名只是用来比对是否重复，
+     * 不能因为解析失败让整个 Agent 循环崩掉。
+     */
+    private static String canonicalizeArguments(String argumentsJson) {
+        if (argumentsJson == null || argumentsJson.isBlank()) {
+            return "";
+        }
+        try {
+            return CANONICAL_MAPPER.writeValueAsString(
+                    CANONICAL_MAPPER.readValue(argumentsJson, Object.class));
+        } catch (Exception e) {
+            return argumentsJson;
+        }
     }
 
     private static int readIntProperty(String key, int defaultValue) {
@@ -209,7 +325,14 @@ public class AgentBudget {
         }
         try {
             int parsed = Integer.parseInt(raw.trim());
-            return parsed > 0 ? parsed : defaultValue;
+            if (parsed <= 0) {
+                return defaultValue;
+            }
+            // 停滞窗口低于 2 会让构造器抛异常，退回默认比让整个 run 崩掉更合适。
+            if (PROP_STAGNATION_WINDOW.equals(key) && parsed < MIN_STAGNATION_WINDOW) {
+                return defaultValue;
+            }
+            return parsed;
         } catch (NumberFormatException e) {
             return defaultValue;
         }

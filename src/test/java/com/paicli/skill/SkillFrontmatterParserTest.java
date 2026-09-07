@@ -9,6 +9,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class SkillFrontmatterParserTest {
 
+    /**
+     * 解析单行字段。
+     */
     @Test
     void parsesSingleLineFields() {
         String input = """
@@ -26,6 +29,9 @@ class SkillFrontmatterParserTest {
         assertTrue(r.warnings().isEmpty());
     }
 
+    /**
+     * 解析跨行的 description。
+     */
     @Test
     void parsesMultilineDescription() {
         String input = """
@@ -42,6 +48,9 @@ class SkillFrontmatterParserTest {
         assertEquals("第一行 第二行", desc);
     }
 
+    /**
+     * 解析行内数组写法。
+     */
     @Test
     void parsesInlineArray() {
         String input = """
@@ -57,6 +66,9 @@ class SkillFrontmatterParserTest {
         assertEquals(List.of("web", "browser", "fetch"), tags);
     }
 
+    /**
+     * 缺结束分隔符时给出警告而不是静默失败。
+     */
     @Test
     void warnsOnMissingClosingMarker() {
         String input = """
@@ -69,6 +81,9 @@ class SkillFrontmatterParserTest {
         assertTrue(r.warnings().get(0).contains("结束标记"));
     }
 
+    /**
+     * 缺起始分隔符时给出警告。
+     */
     @Test
     void warnsOnMissingOpeningMarker() {
         String input = "name: foo\nbody\n";
@@ -76,6 +91,9 @@ class SkillFrontmatterParserTest {
         assertTrue(r.warnings().stream().anyMatch(w -> w.contains("起始标记")));
     }
 
+    /**
+     * 嵌套对象字段给出警告（只支持扁平结构）。
+     */
     @Test
     void warnsOnNestedObjectField() {
         String input = """
@@ -90,6 +108,9 @@ class SkillFrontmatterParserTest {
         assertEquals("foo", r.frontmatter().get("name"));
     }
 
+    /**
+     * 去掉字符串值两侧的引号。
+     */
     @Test
     void stripsQuotesFromStringValues() {
         String input = """
@@ -103,6 +124,9 @@ class SkillFrontmatterParserTest {
         assertEquals("0.0.1", r.frontmatter().get("version"));
     }
 
+    /**
+     * frontmatter 之后正文为空也能处理。
+     */
     @Test
     void handlesEmptyBody() {
         String input = "---\nname: foo\n---\n";

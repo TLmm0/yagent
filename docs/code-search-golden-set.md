@@ -1,14 +1,25 @@
 # Code Search Golden Set
 
-PaiCLI 的代码理解默认走 `glob_files -> grep_code -> read_file`，`search_code` 只作为语义辅助。这个 golden set 用来固定确定性搜索链路的最低质量线：给定一个真实代码问题，`grep_code` 必须在预算内定位到预期文件和行号，随后 `read_file offset/limit` 必须能读取到目标上下文。
+PaiCLI 的代码理解走 `glob_files -> grep_code -> read_file`。同一份 `golden-set.json` 被两个测试消费，分工不同，**缺一不可**：
+
+| 测试 | 用哪些字段 | 测什么 | 何时跑 |
+|------|-----------|--------|--------|
+| `CodeSearchGoldenSetTest` | question + **pattern** + glob + expectedPath + expectedText | 给定正确关键词，grep→read 能否在预算内命中确切行 | 默认（含 `-Pquick`） |
+| `CodeSearchEndToEndEvalTest` | question + expectedPath（**忽略 pattern**） | 模型能否自己从自然语言推出可用的搜索词 | 显式开启，要真实模型 |
+
+分成两个是因为 2026-08-31 下线向量检索时，「从问题推出关键词」这一步被转交给了模型承担。只跑确定性测试等于删掉一个能力却从不度量它的替代品——`pattern` 预先填好，恰好绕过了要测的那一步。
 
 ## 运行命令
 
 ```bash
+# 确定性链路（默认回归覆盖）
 mvn test -Dtest=CodeSearchGoldenSetTest -DskipTests=false
+
+# 端到端评测：调真实模型，要显式开关 + 可用 API Key，不进 -Pquick
+mvn test -Dtest=CodeSearchEndToEndEvalTest -DskipTests=false -Dpaicli.eval.codesearch=true
 ```
 
-`mvn test -Pquick` 也会覆盖该测试。
+端到端评测断言的是**整体命中率 ≥ 60%** 而不是逐条必过——模型有波动，逐条硬断言会让它变成噪音源。没有 API Key 时跳过而非失败。
 
 ## 当前评测内容
 

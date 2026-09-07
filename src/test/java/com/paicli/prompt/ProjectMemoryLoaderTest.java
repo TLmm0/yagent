@@ -14,6 +14,9 @@ class ProjectMemoryLoaderTest {
     @TempDir
     Path tempDir;
 
+    /**
+     * 按用户级、项目级、local 的顺序加载并拼接项目记忆。
+     */
     @Test
     void loadsUserProjectAndLocalMemoryInOrder() throws Exception {
         Path userDir = tempDir.resolve("user");
@@ -33,6 +36,10 @@ class ProjectMemoryLoaderTest {
         assertTrue(context.indexOf("dot project rule") < context.indexOf("local rule"));
     }
 
+    /**
+     * 相对导入只在允许的根目录内展开。
+     * 否则 PAI.md 里写个 ../../../etc/passwd 就能读任意文件。
+     */
     @Test
     void expandsRelativeImportsInsideAllowedRootOnly() throws Exception {
         Path userDir = tempDir.resolve("user");
@@ -54,6 +61,9 @@ class ProjectMemoryLoaderTest {
         assertFalse(context.contains("- outside rule"));
     }
 
+    /**
+     * 没有任何记忆文件时返回空，不产生空标题段落。
+     */
     @Test
     void returnsEmptyContextWhenNoMemoryFilesExist() {
         String context = new ProjectMemoryLoader(tempDir.resolve("missing-user"), tempDir.resolve("missing-project"))

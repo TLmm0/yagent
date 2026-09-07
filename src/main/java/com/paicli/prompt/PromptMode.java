@@ -4,9 +4,7 @@ public enum PromptMode {
     AGENT("modes/agent.md"),
     PLAN("modes/plan.md"),
     PLANNER("modes/planner.md"),
-    TEAM_PLANNER("modes/team-planner.md"),
-    TEAM_WORKER("modes/team-worker.md"),
-    TEAM_REVIEWER("modes/team-reviewer.md");
+    SUBAGENT_EXPLORER("modes/subagent-explorer.md");
 
     private final String resourcePath;
 

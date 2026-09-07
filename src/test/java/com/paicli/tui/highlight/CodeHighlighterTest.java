@@ -6,6 +6,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class CodeHighlighterTest {
 
+    /**
+     * Java 关键字、字符串、注释等语法高亮。
+     */
     @Test
     void highlightsRepresentativeJavaSyntax() {
         String code = "public class Foo { public static void main(String[] args) { } }";
@@ -15,6 +18,9 @@ class CodeHighlighterTest {
         assertTrue(result.contains("public"));
     }
 
+    /**
+     * 支持其它语言的关键字集合。
+     */
     @Test
     void supportsNonJavaKeywordSets() {
         String code = "def hello():\n    print('world')\n    return True";
@@ -25,6 +31,10 @@ class CodeHighlighterTest {
         assertTrue(result.contains("return"));
     }
 
+    /**
+     * 空输入安全，且高亮不破坏原始字符串内容。
+     * 高亮只加样式，绝不能改文本本身。
+     */
     @Test
     void handlesEmptyInputAndPreservesStringContent() {
         assertNull(CodeHighlighter.highlight(null, "java"));

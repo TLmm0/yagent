@@ -11,6 +11,9 @@ import java.nio.file.Path;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AtMentionExpanderTest {
+    /**
+     * @ 引用替换成资源内容块。
+     */
     @Test
     void replacesMentionWithResourceBlock(@TempDir Path tempDir) {
         AtMentionExpander expander = new AtMentionExpander(new FakeManager(tempDir, "hello", "text/plain"));
@@ -22,6 +25,10 @@ class AtMentionExpanderTest {
         assertFalse(expanded.contains("@fs:file://README.md"));
     }
 
+    /**
+     * 多个引用从右往左展开。
+     * 从左往右会让后面引用的下标全部失效。
+     */
     @Test
     void expandsMultipleMentionsFromRightToLeft(@TempDir Path tempDir) {
         AtMentionExpander expander = new AtMentionExpander(new FakeManager(tempDir, "body", "text/plain"));
@@ -31,6 +38,9 @@ class AtMentionExpanderTest {
         assertEquals(2, count(expanded, "<resource server=\"fs\""));
     }
 
+    /**
+     * 没有引用时原样返回。
+     */
     @Test
     void leavesInputUnchangedWithoutMentions(@TempDir Path tempDir) {
         AtMentionExpander expander = new AtMentionExpander(new FakeManager(tempDir, "body", "text/plain"));
@@ -38,6 +48,10 @@ class AtMentionExpanderTest {
         assertEquals("普通输入", expander.expand("普通输入"));
     }
 
+    /**
+     * 读取失败时插入错误块，而不是整体失败。
+     * 一个引用挂了不该让整条输入发不出去。
+     */
     @Test
     void insertsErrorBlockWhenReadFails(@TempDir Path tempDir) {
         AtMentionExpander expander = new AtMentionExpander(new FailingManager(tempDir));

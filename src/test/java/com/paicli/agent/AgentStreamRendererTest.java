@@ -19,6 +19,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AgentStreamRendererTest {
 
+    /**
+     * 还没有完整行可输出时，不提前打印空的思考标题。
+     */
     @Test
     void shouldNotPrintEmptyReasoningHeadingBeforeTextIsFlushable() throws Exception {
         LlmClient.StreamListener renderer = newStreamRenderer();
@@ -42,6 +45,9 @@ class AgentStreamRendererTest {
         assertTrue(rendered.contains("继续查看 src 目录下的包结构"));
     }
 
+    /**
+     * 纯空白的推理内容不产生标题。
+     */
     @Test
     void shouldIgnoreWhitespaceOnlyReasoningAcrossIterationReset() throws Exception {
         LlmClient.StreamListener renderer = newStreamRenderer();
@@ -60,6 +66,10 @@ class AgentStreamRendererTest {
                 "空白 reasoning 不应打印空的思考标题: " + rendered);
     }
 
+    /**
+     * 跨多轮工具调用时思考标题只打印一次。
+     * 每轮都打一遍会把对话流冲成一堆重复标题。
+     */
     @Test
     void shouldPrintReasoningHeadingOnlyOnceAcrossToolIterations() throws Exception {
         LlmClient.StreamListener renderer = newStreamRenderer();
@@ -83,6 +93,9 @@ class AgentStreamRendererTest {
                 "同一次 ReAct 运行中工具调用前后的 reasoning 应归到同一个思考区: " + rendered);
     }
 
+    /**
+     * 有 inline thinking 面板时推理走面板，不再往 transcript 打标题。
+     */
     @Test
     void inlineThinkingPanelReceivesReasoningInsteadOfTranscriptHeading() throws Exception {
         ThinkingRenderer thinkingRenderer = new ThinkingRenderer();

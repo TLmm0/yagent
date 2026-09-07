@@ -81,7 +81,7 @@ final class RipgrepCodeSearchEngine implements CodeSearchEngine {
 
     private ParsedRipgrepOutput parseOutput(InputStream inputStream, Process process, CodeSearchRequest request) throws IOException {
         List<GrepMatch> matches = new ArrayList<>();
-        List<ContextLine> pendingBefore = new ArrayList<>();
+        List<PendingContext> pendingBefore = new ArrayList<>();
         MutableMatch current = null;
         Map<String, Integer> perFileMatches = new HashMap<>();
         boolean partial = false;
@@ -99,7 +99,7 @@ final class RipgrepCodeSearchEngine implements CodeSearchEngine {
                     if (current != null && current.file().equals(contextFile)) {
                         current.context().add(context);
                     } else {
-                        pendingBefore.add(context);
+                        pendingBefore.add(new PendingContext(contextFile, context));
                     }
                 } else if ("match".equals(type)) {
                     if (current != null) {
@@ -122,7 +122,14 @@ final class RipgrepCodeSearchEngine implements CodeSearchEngine {
                     }
                     int lineNumber = data.path("line_number").asInt();
                     current = new MutableMatch(file, lineNumber, new ArrayList<>());
-                    current.context().addAll(pendingBefore);
+                    // 只并入同一个文件的 before 上下文：headLimit 截断后，被跳过的匹配所在文件
+                    // 仍会继续吐 after 上下文行，它们会滞留在 pendingBefore 里，
+                    // 无条件 addAll 会把上一个文件的尾部行接到下一个文件的首个匹配上。
+                    for (PendingContext pending : pendingBefore) {
+                        if (pending.file().equals(file)) {
+                            current.context().add(pending.line());
+                        }
+                    }
                     current.context().add(toContextLine(data));
                     pendingBefore.clear();
                     perFileMatches.put(file, currentFileMatches + 1);
@@ -179,7 +186,26 @@ final class RipgrepCodeSearchEngine implements CodeSearchEngine {
     }
 
     private String pathText(JsonNode data) {
-        return data.path("path").path("text").asText();
+        return normalizePath(data.path("path").path("text").asText());
+    }
+
+    /**
+     * 去掉 rg 输出里的 "./" 前缀。
+     *
+     * <p>{@link #relativeRoot} 在搜索项目根时传给 rg 的路径参数是 "."，ripgrep 会把命中路径原样
+     * 拼成 "./src/Foo.java"；而 {@link JavaCodeSearchEngine} 和 glob_files 都返回不带前缀的
+     * "src/Foo.java"。两者不一致会连带三处出问题：Agent 拿到的路径没法直接喂给 read_file、
+     * 按文件聚合上下文时 match 与 context 的 key 对不上、head_limit 的 per-file 计数落到错误的 key 上。
+     */
+    private static String normalizePath(String path) {
+        if (path == null) {
+            return "";
+        }
+        String normalized = path;
+        while (normalized.startsWith("./")) {
+            normalized = normalized.substring(2);
+        }
+        return normalized;
     }
 
     private boolean isRipgrepAvailable() {
@@ -202,6 +228,8 @@ final class RipgrepCodeSearchEngine implements CodeSearchEngine {
     private CodeSearchResult fallback(CodeSearchRequest request) {
         return new JavaCodeSearchEngine(excludedDirs).search(request);
     }
+
+    private record PendingContext(String file, ContextLine line) {}
 
     private record MutableMatch(String file, int lineNumber, List<ContextLine> context) {
         GrepMatch toGrepMatch() {

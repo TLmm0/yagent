@@ -13,12 +13,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BlockRegistryTest {
 
+    /**
+     * 没有块时 toggle 返回 false。
+     */
     @Test
     void toggleLastReturnsFalseOnEmpty() {
         BlockRegistry registry = new BlockRegistry();
         assertFalse(registry.toggleLast());
     }
 
+    /**
+     * 新注册的块成为活跃块。
+     */
     @Test
     void registerKeepsTailAsActiveBlock() {
         BlockRegistry registry = new BlockRegistry();
@@ -30,6 +36,10 @@ class BlockRegistryTest {
         assertEquals(2, registry.size());
     }
 
+    /**
+     * 注册新块时冻结之前所有块。
+     * 冻结后的块不再参与相对重绘，避免往上覆盖已滚出去的 transcript。
+     */
     @Test
     void registerFreezesAllPriorBlocks() {
         BlockRegistry registry = new BlockRegistry();
@@ -42,6 +52,9 @@ class BlockRegistryTest {
         assertFalse(second.isFrozen());
     }
 
+    /**
+     * 只有尾部块可以折叠展开。
+     */
     @Test
     void toggleLastTogglesOnlyTailBlock() {
         BlockRegistry registry = new BlockRegistry();
@@ -55,6 +68,9 @@ class BlockRegistryTest {
         assertFalse(first.isExpanded());
     }
 
+    /**
+     * 尾部块已冻结时拒绝 toggle。
+     */
     @Test
     void toggleLastFailsWhenTailIsFrozen() {
         BlockRegistry registry = new BlockRegistry();
@@ -64,6 +80,9 @@ class BlockRegistryTest {
         assertFalse(registry.toggleLast());
     }
 
+    /**
+     * 全部冻结后不再做相对重绘。
+     */
     @Test
     void freezeAllPreventsLaterRelativeRepaint() {
         BlockRegistry registry = new BlockRegistry();
@@ -76,6 +95,9 @@ class BlockRegistryTest {
         assertFalse(registry.toggleLast());
     }
 
+    /**
+     * 清空移除所有块。
+     */
     @Test
     void clearRemovesAllBlocks() {
         BlockRegistry registry = new BlockRegistry();

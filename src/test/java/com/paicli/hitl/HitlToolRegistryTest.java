@@ -21,6 +21,9 @@ class HitlToolRegistryTest {
 
     // ------------------ 旁路行为（原有测试保留） ------------------
 
+    /**
+     * 审批关闭时直接透传给父 registry，不做拦截。
+     */
     @Test
     void disabledHitlPassesThroughToParent() {
         TerminalHitlHandler handler = new TerminalHitlHandler(false);
@@ -34,6 +37,9 @@ class HitlToolRegistryTest {
         assertFalse(result.startsWith("[HITL]"));
     }
 
+    /**
+     * getter 返回注入的 handler。
+     */
     @Test
     void hitlHandlerIsReturnedFromGetter() {
         TerminalHitlHandler handler = new TerminalHitlHandler(false);
@@ -41,6 +47,9 @@ class HitlToolRegistryTest {
         assertSame(handler, registry.getHitlHandler());
     }
 
+    /**
+     * 开关可以来回切换。
+     */
     @Test
     void enableAndDisableHitl() {
         TerminalHitlHandler handler = new TerminalHitlHandler(false);
@@ -51,6 +60,9 @@ class HitlToolRegistryTest {
         assertFalse(handler.isEnabled());
     }
 
+    /**
+     * 清空全部放行状态后恢复逐次审批。
+     */
     @Test
     void clearApprovedAllResetsState() {
         TerminalHitlHandler handler = new TerminalHitlHandler(true);
@@ -60,6 +72,10 @@ class HitlToolRegistryTest {
 
     // ------------------ 开启 HITL 后的决策分支（新增） ------------------
 
+    /**
+     * 拒绝时工具不执行，并返回拒绝说明给模型。
+     * 关键：真的没有落盘/没有执行，不只是返回一句话。
+     */
     @Test
     void rejectedDecisionBlocksExecutionAndReturnsRejectMessage(@TempDir Path tempDir) throws Exception {
         Path target = tempDir.resolve("should-not-exist.txt");
@@ -75,6 +91,9 @@ class HitlToolRegistryTest {
         assertEquals(1, stub.requestCount(), "应只发起一次审批");
     }
 
+    /**
+     * 跳过同样阻止执行。
+     */
     @Test
     void skippedDecisionBlocksExecution(@TempDir Path tempDir) {
         Path target = tempDir.resolve("skipped.txt");
@@ -89,6 +108,9 @@ class HitlToolRegistryTest {
         assertFalse(Files.exists(target));
     }
 
+    /**
+     * 批准后用原始参数执行。
+     */
     @Test
     void approvedDecisionExecutesToolWithOriginalArgs(@TempDir Path tempDir) throws Exception {
         Path target = tempDir.resolve("approved.txt");
@@ -104,6 +126,9 @@ class HitlToolRegistryTest {
         assertEquals("approved", Files.readString(target));
     }
 
+    /**
+     * 选择修改后，用人工改过的参数执行。
+     */
     @Test
     void modifiedDecisionExecutesToolWithModifiedArgs(@TempDir Path tempDir) throws Exception {
         Path original = tempDir.resolve("original.txt");
@@ -123,6 +148,9 @@ class HitlToolRegistryTest {
         assertEquals("modified!", Files.readString(modified));
     }
 
+    /**
+     * 全部放行后照常执行。
+     */
     @Test
     void approvedAllDecisionExecutesTool(@TempDir Path tempDir) throws Exception {
         Path target = tempDir.resolve("approved-all.txt");
@@ -137,6 +165,9 @@ class HitlToolRegistryTest {
         assertTrue(Files.exists(target));
     }
 
+    /**
+     * MCP 的 server 级放行后照常执行。
+     */
     @Test
     void approvedAllByServerDecisionExecutesMcpTool() {
         StubHandler stub = new StubHandler(req -> ApprovalResult.approveAllByServer());
@@ -150,6 +181,9 @@ class HitlToolRegistryTest {
         assertEquals(1, stub.requestCount());
     }
 
+    /**
+     * 同 server 的后续调用命中缓存，不再弹审批。
+     */
     @Test
     void approvedAllByServerCacheSkipsApprovalForSameMcpServer() {
         StubHandler stub = new StubHandler(req -> {
@@ -165,6 +199,10 @@ class HitlToolRegistryTest {
         assertEquals(0, stub.requestCount());
     }
 
+    /**
+     * 敏感浏览器工具绕过 server 级缓存，仍要逐次确认。
+     * 敏感页面上的写操作风险太高，不能被之前的全部放行覆盖。
+     */
     @Test
     void sensitiveBrowserToolBypassesApprovedAllByServerCache(@TempDir Path tempDir) throws Exception {
         Path rules = tempDir.resolve("sensitive_patterns.txt");
@@ -186,6 +224,10 @@ class HitlToolRegistryTest {
         assertNotNull(stub.received.get(0).sensitiveNotice());
     }
 
+    /**
+     * 非危险工具即便开着审批也不弹窗。
+     * 只读操作弹审批会让用户疲劳，最终导致无脑批准。
+     */
     @Test
     void nonDangerousToolSkipsApprovalEvenWhenEnabled() {
         StubHandler stub = new StubHandler(req -> {

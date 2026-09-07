@@ -24,6 +24,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AgentConversationLedgerTest {
 
+    /**
+     * ReAct 路径的账本完整保留 tool 协议消息与最终推理内容。
+     * 账本是原始记录，比发给模型的投影视图更全。
+     */
     @Test
     void reactLedgerPreservesToolProtocolAndFinalReasoning(@TempDir Path tempDir) throws Exception {
         LlmClient.ToolCall toolCall = new LlmClient.ToolCall(
@@ -68,6 +72,10 @@ class AgentConversationLedgerTest {
         assertEquals("agent", finalEntry.actor());
     }
 
+    /**
+     * /clear 和压缩只改发给模型的视图，不动账本。
+     * 这是账本可信的前提：交互操作不能抹掉历史。
+     */
     @Test
     void clearAndCompactionOnlyMutateDeliveryView(@TempDir Path tempDir) throws Exception {
         QueueClient llm = new QueueClient(List.of(
@@ -105,6 +113,9 @@ class AgentConversationLedgerTest {
         assertEquals("system", agent.getConversationHistory().get(0).role());
     }
 
+    /**
+     * Plan 模式写入共享账本，并标注 task 角色。
+     */
     @Test
     void planModeWritesIntoTheSharedLedgerWithTaskActor(@TempDir Path tempDir)
             throws Exception {
@@ -138,49 +149,6 @@ class AgentConversationLedgerTest {
                 .findFirst()
                 .orElseThrow();
         assertEquals("plan task reasoning", taskResponse.message().reasoningContent());
-    }
-
-    @Test
-    void teamModeAttributesEntriesToPlannerWorkerReviewerAndOrchestrator(@TempDir Path tempDir)
-            throws Exception {
-        QueueClient llm = new QueueClient(List.of(
-                new LlmClient.ChatResponse("assistant", """
-                        {"summary":"one step","steps":[
-                          {"id":"s1","description":"执行检查","type":"ANALYSIS","dependencies":[]}
-                        ]}
-                        """, "planner reasoning", null, 10, 2),
-                new LlmClient.ChatResponse(
-                        "assistant", "检查完成", "worker reasoning", null, 10, 2),
-                new LlmClient.ChatResponse(
-                        "assistant",
-                        "{\"approved\":true,\"summary\":\"通过\",\"issues\":[]}",
-                        "reviewer reasoning",
-                        null,
-                        10,
-                        2)
-        ));
-        StubToolRegistry registry = new StubToolRegistry();
-        registry.setProjectPath(tempDir.toString());
-        ConversationLedger ledger =
-                ConversationLedger.open(tempDir.resolve("history"), "team-session");
-        PrintStream output = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
-        AgentOrchestrator orchestrator = new AgentOrchestrator(
-                llm,
-                registry,
-                new MemoryManager(llm),
-                output);
-        orchestrator.setConversationLedger(ledger);
-
-        assertTrue(orchestrator.run("完成一次检查").contains("检查完成"));
-
-        List<ConversationLedger.Entry> entries = ledger.readAll();
-        assertTrue(entries.stream().anyMatch(entry -> "orchestrator".equals(entry.actor())));
-        assertTrue(entries.stream().anyMatch(entry -> "planner".equals(entry.actor())));
-        assertTrue(entries.stream().anyMatch(entry -> "worker-1".equals(entry.actor())));
-        assertTrue(entries.stream().anyMatch(entry -> "reviewer".equals(entry.actor())));
-        assertTrue(entries.stream()
-                .filter(entry -> "assistant".equals(entry.event()))
-                .anyMatch(entry -> "reviewer reasoning".equals(entry.message().reasoningContent())));
     }
 
     private static final class StubToolRegistry extends ToolRegistry {

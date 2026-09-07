@@ -7,6 +7,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TerminalQrRendererTest {
+    /**
+     * 二维码渲染成 ANSI 块字符，可在终端直接扫。
+     */
     @Test
     void rendersQrAsAnsiBlocks() {
         String rendered = TerminalQrRenderer.renderAnsi("https://liteapp.weixin.qq.com/q/test?qrcode=abc");
@@ -17,6 +20,9 @@ class TerminalQrRendererTest {
         assertFalse(rendered.contains("https://liteapp.weixin.qq.com"));
     }
 
+    /**
+     * inline PNG 按预期尺寸渲染。
+     */
     @Test
     void rendersInlinePngAtExpectedSize() {
         String rendered = TerminalQrRenderer.renderInlinePng(
@@ -27,6 +33,9 @@ class TerminalQrRendererTest {
         assertFalse(rendered.contains("https://liteapp.weixin.qq.com"));
     }
 
+    /**
+     * 输出 PNG 字节流。
+     */
     @Test
     void rendersPngBytes() throws Exception {
         byte[] png = TerminalQrRenderer.renderPng(

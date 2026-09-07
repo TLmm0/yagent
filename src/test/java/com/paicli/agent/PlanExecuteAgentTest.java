@@ -34,8 +34,12 @@ class PlanExecuteAgentTest {
     @TempDir
     Path tempDir;
 
+    /**
+     * 计划执行产物只写短期记忆，不写长期记忆。
+     * 长期记忆只通过 /save 或用户明确要求保存，不自动提取。
+     */
     @Test
-    void shouldWritePlanExecutionArtifactsBackToShortTermMemoryOnly() throws Exception {
+    void shouldNotLeakPlanExecutionArtifactsIntoLongTermMemory() throws Exception {
         Path sampleFile = Files.createFile(tempDir.resolve("sample.txt"));
         Files.writeString(sampleFile, "plan-memory-content");
 
@@ -74,17 +78,16 @@ class PlanExecuteAgentTest {
 
         String result = agent.run("请读取测试文件并确认内容");
 
-        List<String> shortTermContents = memoryManager.getShortTermMemory().getAll().stream()
-                .map(entry -> entry.getContent())
-                .toList();
-
         assertTrue(result.contains("计划执行完成"));
-        assertTrue(shortTermContents.stream().anyMatch(content -> content.contains("请读取测试文件并确认内容")));
-        assertTrue(shortTermContents.stream().anyMatch(content -> content.contains("plan-memory-content")));
-        assertTrue(shortTermContents.stream().anyMatch(content -> content.contains("已读取并确认文件内容")));
-        assertEquals(0, memoryManager.getLongTermMemory().size());
+        assertEquals(0, memoryManager.getLongTermMemory().size(),
+                "计划执行的用户输入、工具结果和最终回答都不得自动进入长期记忆——"
+                        + "长期记忆只通过 /save 或用户明确要求写入");
     }
 
+    /**
+     * 单个计划任务可以超过历史上写死的 5 轮上限继续执行。
+     * 回归用例：旧的固定轮数墙会让复杂任务半途而废。
+     */
     @Test
     void shouldContinuePlanTaskBeyondLegacyFiveIterationLimit() throws Exception {
         String old = System.getProperty("paicli.react.hard.max.iterations");
@@ -131,6 +134,9 @@ class PlanExecuteAgentTest {
         }
     }
 
+    /**
+     * 计划被取消时不提取任何事实。
+     */
     @Test
     void shouldNotExtractFactsWhenPlanIsCanceled() throws Exception {
         StubGLMClient llmClient = new StubGLMClient(List.of());
@@ -155,6 +161,9 @@ class PlanExecuteAgentTest {
         assertEquals(0, longTermMemory.size());
     }
 
+    /**
+     * 已经流式输出过的任务结果，不在最终汇总里重复一遍。
+     */
     @Test
     void shouldNotRepeatStreamedTaskOutputInFinalPlanSummary() throws Exception {
         StubGLMClient llmClient = StubGLMClient.streaming(List.of(
@@ -180,6 +189,9 @@ class PlanExecuteAgentTest {
         assertEquals("✅ 计划执行完成！", result);
     }
 
+    /**
+     * 没有推理内容时不打印空的思考标题，并使用正确的输出标签。
+     */
     @Test
     void shouldNotPrintEmptyTaskReasoningHeadingAndShouldUseOutputLabel() throws Exception {
         StubGLMClient llmClient = StubGLMClient.streaming(List.of(
@@ -224,6 +236,10 @@ class PlanExecuteAgentTest {
                 "tool-call 前后的流式 content 不应被误标成任务结果: " + rendered);
     }
 
+    /**
+     * 用户补充信息后重新规划前，工具策略要基于新输入重建。
+     * 否则补充里新给的 URL 拿不到授信，或旧的授信被错误保留。
+     */
     @Test
     void supplementRebuildsToolPolicyBeforeReplanning() throws Exception {
         LlmClient.ToolCall search = new LlmClient.ToolCall(
@@ -258,6 +274,9 @@ class PlanExecuteAgentTest {
                 .anyMatch(tool -> "web_search".equals(tool.name())));
     }
 
+    /**
+     * 补充里说了不许联网时，重规划前要收紧策略。
+     */
     @Test
     void noWebSupplementTightensToolPolicyBeforeReplanning() throws Exception {
         LlmClient.ToolCall search = new LlmClient.ToolCall(
@@ -286,6 +305,9 @@ class PlanExecuteAgentTest {
                 .noneMatch(tool -> "web_search".equals(tool.name())));
     }
 
+    /**
+     * 下游任务只继承结构化搜索验证过的 URL，不继承其它来源。
+     */
     @Test
     void dependentTaskInheritsOnlyTypedSearchUrlProvenance() throws Exception {
         StubGLMClient llmClient = new StubGLMClient(List.of(

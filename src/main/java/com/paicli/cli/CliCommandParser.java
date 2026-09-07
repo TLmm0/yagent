@@ -13,7 +13,6 @@ final class CliCommandParser {
         HISTORY_CLEAR,
         SWITCH_MODEL,
         SWITCH_PLAN,
-        SWITCH_TEAM,
         SWITCH_HITL,
         MEMORY_STATUS,
         MEMORY_CLEAR,
@@ -21,9 +20,6 @@ final class CliCommandParser {
         MEMORY_DELETE,
         MEMORY_SEARCH,
         MEMORY_SAVE,
-        INDEX_CODE,
-        SEARCH_CODE,
-        GRAPH_QUERY,
         CONTEXT_STATUS,
         POLICY_STATUS,
         AUDIT_TAIL,
@@ -46,6 +42,7 @@ final class CliCommandParser {
         SKILL_RELOAD,
         BETTER_HARNESS,
         CONFIG,
+        BUDGET,
         EXPORT
     }
 
@@ -115,14 +112,6 @@ final class CliCommandParser {
             return new ParsedCommand(CommandType.SWITCH_PLAN, trimmed.substring(6).trim());
         }
 
-        if (trimmed.equalsIgnoreCase("/team")) {
-            return new ParsedCommand(CommandType.SWITCH_TEAM, null);
-        }
-
-        if (trimmed.regionMatches(true, 0, "/team ", 0, 6)) {
-            return new ParsedCommand(CommandType.SWITCH_TEAM, trimmed.substring(6).trim());
-        }
-
         if (trimmed.equalsIgnoreCase("/hitl on")) {
             return new ParsedCommand(CommandType.SWITCH_HITL, "on");
         }
@@ -171,29 +160,8 @@ final class CliCommandParser {
             return new ParsedCommand(CommandType.MEMORY_SAVE, trimmed.substring(6).trim());
         }
 
-        if (trimmed.equalsIgnoreCase("/index")) {
-            return new ParsedCommand(CommandType.INDEX_CODE, null);
-        }
 
-        if (trimmed.regionMatches(true, 0, "/index ", 0, 7)) {
-            return new ParsedCommand(CommandType.INDEX_CODE, trimmed.substring(7).trim());
-        }
 
-        if (trimmed.equalsIgnoreCase("/search")) {
-            return new ParsedCommand(CommandType.SEARCH_CODE, null);
-        }
-
-        if (trimmed.regionMatches(true, 0, "/search ", 0, 8)) {
-            return new ParsedCommand(CommandType.SEARCH_CODE, trimmed.substring(8).trim());
-        }
-
-        if (trimmed.equalsIgnoreCase("/graph")) {
-            return new ParsedCommand(CommandType.GRAPH_QUERY, null);
-        }
-
-        if (trimmed.regionMatches(true, 0, "/graph ", 0, 7)) {
-            return new ParsedCommand(CommandType.GRAPH_QUERY, trimmed.substring(7).trim());
-        }
 
         if (trimmed.equalsIgnoreCase("/context") || trimmed.equalsIgnoreCase("/ctx")) {
             return new ParsedCommand(CommandType.CONTEXT_STATUS, null);
@@ -209,6 +177,14 @@ final class CliCommandParser {
 
         if (trimmed.regionMatches(true, 0, "/config ", 0, 8)) {
             return new ParsedCommand(CommandType.CONFIG, trimmed.substring(8).trim());
+        }
+
+        if (trimmed.equalsIgnoreCase("/budget")) {
+            return new ParsedCommand(CommandType.BUDGET, null);
+        }
+
+        if (trimmed.regionMatches(true, 0, "/budget ", 0, 8)) {
+            return new ParsedCommand(CommandType.BUDGET, trimmed.substring(8).trim());
         }
 
         if (trimmed.equalsIgnoreCase("/audit")) {

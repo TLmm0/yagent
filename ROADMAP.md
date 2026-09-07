@@ -58,9 +58,13 @@
 
 ---
 
-## 第4期：RAG检索 + 代码库理解 ✅
+## 第4期：RAG检索 + 代码库理解 ❌ 已下线
 
-**已完成**
+**已完成，后于 2026-08-31 整体移除**
+
+> 移除范围：`rag` 包、`search_code` 工具、`/index` `/search` `/graph` 命令、`EMBEDDING_*` 配置及全部相关测试。
+> 原因：向量索引滞后于代码改动，与实时探索（`glob_files` / `grep_code` / `read_file`）职责重叠，
+> 提示词长期将其降级为最后手段。下述内容仅作历史记录。
 
 **目标**：让Agent能理解整个代码库
 
@@ -270,7 +274,7 @@
 **核心知识点**：
 - MCP resources/list + resources/read 的工具化封装
 - 用户显式 `@server:protocol://path` resource 引用与上下文注入
-- jline `Completer` 与 raw mode 的协同（@-mention autocomplete 不能干扰 plan/team raw mode 路径）
+- jline `Completer` 与 raw mode 的协同（@-mention autocomplete 不能干扰 plan raw mode 路径）
 - 被动通知响应模式 vs 主动 ping 的取舍（按月计费的 server 必须不主动 ping）
 
 **验证**：`mvn test` 336 tests 通过
@@ -293,7 +297,6 @@
   - OpenAI-compatible usage 中解析 cached input tokens
   - DeepSeek V4 走 automatic prefix cache；当前不注入未确认兼容的 provider 私有字段
 - 上下文成本可见化：每轮输出 `已用 X / Y token (window W, cached: Z, 估算 ¥A)`
-- 检索策略自适应：`search_code` 未传 `top_k` 时按上下文模式选择 5 / 10 / 20
 - **MCP resources 自动注入**（与第 11 期联动）：长模式下，把所有 server 已知 resources 的 URI + 描述（不含 body）作为索引注入 system prompt；ReAct / Plan / Team 都接入
 - `/context` 命令扩展：显示当前 window、动态预算、模式、prompt cache、RAG topK、resources 是否已自动注入
 
@@ -491,7 +494,7 @@
 **功能迭代**：
 - 分层 prompt 文件（`src/main/resources/prompts/`）：
   - `base.md`：核心规则（工具使用、输出格式、子 Agent 协议、上下文管理）
-  - `modes/agent.md` / `modes/plan.md` / `modes/planner.md` / `modes/team-planner.md` / `modes/team-worker.md` / `modes/team-reviewer.md`：各模式的工作流预期和权限
+  - `modes/agent.md` / `modes/plan.md` / `modes/planner.md` / `modes/subagent-explorer.md`：各模式的工作流预期和权限
   - `approvals/suggest.md` / `approvals/auto.md` / `approvals/never.md`：审批策略
   - `personalities/calm.md`：语调（保留现有 `AGENTS.md` 中的 Personality 规范）
 - `PromptAssembler`：按固定顺序组装（base → personality → mode → approval → project_context → skills → context_mgmt → handoff），遵循"volatile content last"原则以最大化 KV prefix cache 命中率
@@ -644,7 +647,7 @@ Git       Prompt    异步后台    图片
 
 **候选实现**：
 
-- **Spring AI 版本**：用 `ChatModel` / `StreamingChatModel` / `ToolCallback` / Spring Boot DI 重写主流程；`Agent` / `PlanExecuteAgent` / `AgentOrchestrator` / `ToolRegistry` / `MemoryManager` 全面 Bean 化；HITL 通过 AOP 拦截
+- **Spring AI 版本**：用 `ChatModel` / `StreamingChatModel` / `ToolCallback` / Spring Boot DI 重写主流程；`Agent` / `PlanExecuteAgent` / `ToolRegistry` / `MemoryManager` 全面 Bean 化；HITL 通过 AOP 拦截
 - **LangGraph4J 版本**：用图状态机模型重构 Agent 流程，把 ReAct / Plan-and-Execute / Multi-Agent 三种模式统一到 graph 抽象下，节点 = 角色/工具调用，边 = 状态转移条件
 
 **设计价值**：完整呈现「自己造轮子 → 用社区轮子」的取舍——什么场景手写更清晰、什么场景框架更省心，让用户既能看懂底层、又能切换主流框架。

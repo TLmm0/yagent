@@ -11,6 +11,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class SkillBuiltinExtractorTest {
 
+    /**
+     * 从 jar 内置资源解压 skill 到缓存目录。
+     */
     @Test
     void extractsBuiltinSkillFromClasspath(@TempDir Path tempDir) throws IOException {
         SkillBuiltinExtractor extractor = new SkillBuiltinExtractor(tempDir);
@@ -27,6 +30,10 @@ class SkillBuiltinExtractorTest {
                 Files.readString(skillDir.resolve(".version")).trim());
     }
 
+    /**
+     * 版本一致时跳过解压。
+     * 避免每次启动都做一次无谓 IO。
+     */
     @Test
     void skipsExtractionWhenVersionMatches(@TempDir Path tempDir) throws IOException {
         SkillBuiltinExtractor extractor = new SkillBuiltinExtractor(tempDir);
@@ -40,6 +47,9 @@ class SkillBuiltinExtractorTest {
         assertTrue(Files.exists(marker), "版本一致时不应清空缓存目录");
     }
 
+    /**
+     * 版本不一致时重建缓存。
+     */
     @Test
     void rebuildsWhenVersionMismatch(@TempDir Path tempDir) throws IOException {
         SkillBuiltinExtractor extractor = new SkillBuiltinExtractor(tempDir);

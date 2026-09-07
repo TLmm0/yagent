@@ -11,6 +11,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WechatTerminalRendererTest {
+    /**
+     * 只把助手正文推送到微信，其它一律不发。
+     */
     @Test
     void streamsOnlyAssistantContentToWechat() {
         List<String> sent = new ArrayList<>();
@@ -28,6 +31,9 @@ class WechatTerminalRendererTest {
         assertFalse(renderer.consumeSentContentFlag());
     }
 
+    /**
+     * 内容够长时提前分段发送，不等全部结束。
+     */
     @Test
     void flushesLongContentBeforeFinalFinish() {
         List<String> sent = new ArrayList<>();
@@ -39,6 +45,9 @@ class WechatTerminalRendererTest {
         assertEquals(921, sent.get(0).length());
     }
 
+    /**
+     * 不在句子中间断开。
+     */
     @Test
     void doesNotFlushLongContentInMiddleOfSentence() {
         List<String> sent = new ArrayList<>();
@@ -51,6 +60,10 @@ class WechatTerminalRendererTest {
         assertEquals(1, sent.size());
     }
 
+    /**
+     * 不在表格中间断开。
+     * 断在表格中间会让两条消息都不可读。
+     */
     @Test
     void doesNotFlushInMiddleOfMarkdownTable() {
         List<String> sent = new ArrayList<>();
@@ -70,6 +83,9 @@ class WechatTerminalRendererTest {
         assertTrue(sent.get(0).contains("- **sendmessage**：发送回复"));
     }
 
+    /**
+     * 代码围栏未闭合时不断开。
+     */
     @Test
     void doesNotFlushBeforeMarkdownCodeFenceCloses() {
         List<String> sent = new ArrayList<>();

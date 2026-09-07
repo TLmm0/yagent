@@ -12,13 +12,12 @@ import java.util.Locale;
 /**
  * 压缩 ReAct 主循环里的 {@code conversationHistory}（即 {@code List<LlmClient.Message>}）。
  *
- * 与 {@link ContextCompressor} 的区别：
- * - {@code ContextCompressor} 压的是 {@link ConversationMemory}（PaiCLI 的短期记忆条目）
- * - 本类压的是 Agent 实际发给 LLM 的消息列表
+ * 这是**唯一**的一道压缩，压的就是 Agent 实际发给 LLM 的消息列表。
  *
- * 第 3 期 Memory 设计假设"LLM 调用从 shortTermMemory 重建消息"，但实际 Agent 直接维护
- * conversationHistory，与 shortTermMemory 并行。两个度量错位导致旧版压缩从未真正缩短
- * 即将发给 LLM 的 token——本类是在 Agent.run 主循环里"调 LLM 前评估并压缩"的补丁。
+ * 曾经还有第二道：第 3 期 Memory 假设"LLM 调用从 shortTermMemory 重建消息"，于是维护了一份
+ * 与 conversationHistory 并行的短期记忆「记事本」并单独压缩它。但 Agent 实际直接维护
+ * conversationHistory，那道压缩从未缩短过真正发给 LLM 的 token，只是在压一个模型看不见的
+ * 副本——记事本连同 ContextCompressor 已于 2026-09-07 删除。
  *
  * 算法：
  * 1. 估算 conversationHistory 当前 token，未达 trigger 直接返回 false

@@ -17,6 +17,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ImageReferenceParserTest {
 
+    /**
+     * @image: 本地图片被解析成图片附件。
+     */
     @Test
     void attachesLocalImageAsImageAttachment(@TempDir Path tempDir) throws Exception {
         Path image = tempDir.resolve("shot.png");
@@ -38,6 +41,10 @@ class ImageReferenceParserTest {
                 "图片 block 应放在最后，避免后续 source 文本让模型误判只收到路径");
     }
 
+    /**
+     * 超大图片在 API 限额内时保持无损 PNG，不做有损压缩。
+     * 截图里的文字一压就糊，模型就读不出来了。
+     */
     @Test
     void keepsOversizedLocalImageAsLosslessPngWhenWithinApiLimit(@TempDir Path tempDir) throws Exception {
         // 单色填充的 2600x1200 PNG 远低于 5MB，新策略下应直通 PNG，不再 resize+JPEG。
@@ -70,6 +77,10 @@ class ImageReferenceParserTest {
         assertTrue(imagePart.imageBase64().length() <= ImageProcessor.API_IMAGE_MAX_BASE64_SIZE);
     }
 
+    /**
+     * 解析阶段不检查模型是否支持图片。
+     * 能力判断交给 provider 层，解析层保持单一职责。
+     */
     @Test
     void attachesLocalImageWithoutModelCapabilityGate(@TempDir Path tempDir) throws Exception {
         Path image = tempDir.resolve("shot.png");
@@ -84,6 +95,10 @@ class ImageReferenceParserTest {
         assertFalse(message.content().contains("当前模型不声明图片能力"));
     }
 
+    /**
+     * file:// URI 里未编码的空格要能解析。
+     * 从 Finder 拖进来的路径常常是这种。
+     */
     @Test
     void resolvesFileUriWithUnencodedSpaces(@TempDir Path tempDir) throws Exception {
         Path image = tempDir.resolve("path with spaces.png");
@@ -96,6 +111,9 @@ class ImageReferenceParserTest {
         assertTrue(message.hasImageContent(), "未编码空格的 file:// 应能解析");
     }
 
+    /**
+     * file:// URI 里的非 ASCII 路径（中文目录）要能解析。
+     */
     @Test
     void resolvesFileUriWithNonAsciiPath(@TempDir Path tempDir) throws Exception {
         Path image = tempDir.resolve("中文截图.png");
@@ -108,6 +126,9 @@ class ImageReferenceParserTest {
         assertTrue(message.hasImageContent(), "非 ASCII 路径的 file:// 应能解析");
     }
 
+    /**
+     * 百分号编码的 file:// URI 要能解析。
+     */
     @Test
     void resolvesFileUriWithPercentEncodedPath(@TempDir Path tempDir) throws Exception {
         Path image = tempDir.resolve("space here.png");
@@ -121,6 +142,10 @@ class ImageReferenceParserTest {
         assertTrue(message.hasImageContent(), "%20 编码路径仍应被解码为本地路径");
     }
 
+    /**
+     * 裸路径在全角标点处截断。
+     * 中文句子里跟着路径写，不能把后面的句号一起吃进去。
+     */
     @Test
     void barePathStopsAtFullWidthPunctuation(@TempDir Path tempDir) throws Exception {
         // 用例对应 docs/phase-21-image-input-manual-test.md Case 9：
@@ -139,6 +164,9 @@ class ImageReferenceParserTest {
                 "@image: ref 被替换后中文文本应保留：" + message.content());
     }
 
+    /**
+     * 剪贴板标记粘在词里时不触发匹配。
+     */
     @Test
     void clipboardTokenDoesNotMatchWhenAttachedToWord(@TempDir Path tempDir) {
         // "@clipboardfoo" 不应该被识别成 @clipboard，文本应原样保留，也不会触发抓图分支
@@ -150,6 +178,9 @@ class ImageReferenceParserTest {
                 "未命中的 @clipboardfoo 应原样保留：" + message.content());
     }
 
+    /**
+     * 剪贴板标记在全角标点前正确截断。
+     */
     @Test
     void clipboardTokenStripsBeforeFullWidthPunctuation(@TempDir Path tempDir) {
         // 全角句号 / 中文问号紧跟 @clipboard 应该正常作为 word boundary：token 被替换，
@@ -163,6 +194,10 @@ class ImageReferenceParserTest {
                 "标点和后续中文应保留：" + message.content());
     }
 
+    /**
+     * 不管抓取是否成功，标记都要从文本里去掉。
+     * 否则失败时用户会看到一串奇怪的内部标记。
+     */
     @Test
     void clipboardTokenIsStrippedFromTextRegardlessOfGrabOutcome(@TempDir Path tempDir) {
         // 不依赖剪贴板真实状态：无论 grab 成功还是失败，@clipboard 字面量都不应留在

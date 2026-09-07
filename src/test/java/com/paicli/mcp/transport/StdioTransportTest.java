@@ -25,6 +25,9 @@ class StdioTransportTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * stdio 往返：发出的 JSON 消息能回到监听者。
+     */
     @Test
     void echoesJsonMessageBackToListener() throws Exception {
         // sh 子进程把每行 stdin 原样回到 stdout，模拟一个最简响应器
@@ -51,6 +54,10 @@ class StdioTransportTest {
         }
     }
 
+    /**
+     * stderr 被独立捕获，不阻塞 stdout。
+     * stderr 管道写满会把子进程整个卡死。
+     */
     @Test
     void stderrLinesAreCapturedWithoutBlockingStdout() throws Exception {
         // 子进程同时往 stdout 输出可解析 JSON 并往 stderr 写 50 行
@@ -76,6 +83,9 @@ class StdioTransportTest {
         }
     }
 
+    /**
+     * stderr 环形缓冲超限后丢弃旧行，内存有上界。
+     */
     @Test
     void stderrRingBufferTruncatesOldLinesBeyondLimit() throws Exception {
         // 输出 250 行 stderr，预期只保留最近 200 行
@@ -94,6 +104,10 @@ class StdioTransportTest {
         }
     }
 
+    /**
+     * 关闭会终止长时间运行的子进程。
+     * 否则退出 CLI 后留下一堆孤儿进程。
+     */
     @Test
     void closeTerminatesLongRunningProcess() throws Exception {
         // 故意起一个不会自动退出的 sleep 进程
@@ -110,6 +124,9 @@ class StdioTransportTest {
         assertTrue(elapsed < 5000, "close 应在 5 秒内完成（实际 " + elapsed + "ms）");
     }
 
+    /**
+     * 关闭后再发送明确失败，而不是静默丢弃。
+     */
     @Test
     void sendAfterCloseFailsExplicitly() throws Exception {
         StdioTransport transport = new StdioTransport(
@@ -121,6 +138,10 @@ class StdioTransportTest {
         assertTrue(ex.getMessage().contains("closed"), "错误消息应明示已关闭: " + ex.getMessage());
     }
 
+    /**
+     * stdout 上出现非法 JSON 不会让 transport 崩溃。
+     * 不少 MCP server 会往 stdout 打调试日志。
+     */
     @Test
     void invalidJsonOnStdoutDoesNotCrashTransport() throws Exception {
         // 子进程先输出一行非 JSON，再输出一行合法 JSON，验证非法行被 swallow

@@ -9,6 +9,10 @@ import static org.junit.jupiter.api.Assertions.*;
 class McpSchemaSanitizerTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * 移除模型不支持的 JSON Schema 字段。
+     * MCP server 可以写任意合法 schema，但模型侧接受的子集小得多。
+     */
     @Test
     void removesUnsupportedJsonSchemaFields() throws Exception {
         JsonNode raw = MAPPER.readTree("""
@@ -31,6 +35,9 @@ class McpSchemaSanitizerTest {
         assertFalse(cleaned.path("properties").path("path").has("$ref"));
     }
 
+    /**
+     * anyOf / oneOf 降级成对象描述。
+     */
     @Test
     void downgradesAnyOfAndOneOfToObjectDescription() throws Exception {
         JsonNode raw = MAPPER.readTree("""
@@ -46,6 +53,10 @@ class McpSchemaSanitizerTest {
         assertTrue(cleaned.path("description").asText().contains("anyOf options"));
     }
 
+    /**
+     * 超长描述截断。
+     * 工具 schema 每轮都重发，描述失控会持续吃上下文。
+     */
     @Test
     void truncatesLongDescriptions() throws Exception {
         String longText = "x".repeat(1200);

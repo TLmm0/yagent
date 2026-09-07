@@ -10,6 +10,9 @@ class HtmlExtractorTest {
 
     private final HtmlExtractor extractor = new HtmlExtractor();
 
+    /**
+     * 有 article 标签时优先取它作为正文。
+     */
     @Test
     void extractsArticleTagAsMain() {
         String html = """
@@ -33,6 +36,9 @@ class HtmlExtractorTest {
         assertFalse(md.contains("© 2026"), "应去掉 footer: " + md);
     }
 
+    /**
+     * 列表转 markdown。
+     */
     @Test
     void rendersListsAsMarkdown() {
         String html = """
@@ -49,6 +55,9 @@ class HtmlExtractorTest {
         assertTrue(md.contains("- 第二项"));
     }
 
+    /**
+     * 链接转 markdown。
+     */
     @Test
     void rendersLinksAsMarkdown() {
         String html = """
@@ -60,6 +69,9 @@ class HtmlExtractorTest {
         assertTrue(md.contains("[开发指南](https://docs.example.com/about)"), md);
     }
 
+    /**
+     * 代码块保留。
+     */
     @Test
     void rendersCodeBlock() {
         String html = """
@@ -72,12 +84,19 @@ class HtmlExtractorTest {
         assertTrue(md.contains("System.out.println"));
     }
 
+    /**
+     * 空 HTML 返回空结果，不抛异常。
+     */
     @Test
     void emptyHtmlReturnsEmptyMarkdown() {
         HtmlExtractor.Extracted out = extractor.extract("<html><body><div></div></body></html>", "");
         assertTrue(out.markdown().isEmpty(), "空 body 应返回空 markdown，由调用方提示边界");
     }
 
+    /**
+     * 没有语义容器时挑文字密度最高的块。
+     * 简易 readability：多数站点没有规范的 article 标签。
+     */
     @Test
     void picksDensestBlockWhenNoSemanticContainer() {
         String html = """

@@ -57,6 +57,31 @@ public final class SkillContextBuffer {
         return sb.toString();
     }
 
+    /**
+     * 把缓冲区里积累的 skill body 前置到 content 之前，并清空缓冲区。
+     * buffer 为 null 或空时原样返回 content，所以调用方不必自己判空。
+     *
+     * <p>{@code contentLabel} 非空时会在 content 前插入一行标签：主 Agent 传「用户输入：」，
+     * 把用户原话和前面的 skill 说明书区分开；Plan / SubAgent 的 content 是任务描述而不是
+     * 用户原话，传 null 不加标签。</p>
+     */
+    public static String prependTo(SkillContextBuffer buffer, String content, String contentLabel) {
+        if (buffer == null || buffer.isEmpty()) {
+            return content;
+        }
+        String drained = buffer.drain();
+        if (drained.isEmpty()) {
+            return content;
+        }
+        String label = contentLabel == null || contentLabel.isBlank() ? "" : contentLabel + "\n";
+        return drained + "\n" + label + content;
+    }
+
+    /** 不加标签的前置，等价于 {@code prependTo(buffer, content, null)}。 */
+    public static String prependTo(SkillContextBuffer buffer, String content) {
+        return prependTo(buffer, content, null);
+    }
+
     public synchronized boolean isEmpty() {
         return entries.isEmpty();
     }

@@ -10,6 +10,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class MainConfigBootstrapTest {
 
+    /**
+     * 用户没有 mcp.json 时自动生成默认的 chrome-devtools 配置。
+     */
     @Test
     void createsDefaultChromeDevtoolsMcpConfigWhenMissing(@TempDir Path tempHome) throws Exception {
         Main.McpConfigBootstrapResult result = Main.ensureDefaultMcpConfig(tempHome);
@@ -23,6 +26,10 @@ class MainConfigBootstrapTest {
         assertTrue(content.contains("--isolated=true"));
     }
 
+    /**
+     * 已有配置不被覆盖。
+     * 自动化便利不能以改掉用户手写配置为代价。
+     */
     @Test
     void doesNotOverwriteExistingUserConfig(@TempDir Path tempHome) throws Exception {
         Path config = tempHome.resolve(".paicli").resolve("mcp.json");

@@ -10,6 +10,9 @@ class TerminalMarkdownRendererTest {
         System.setProperty("paicli.render.color", "false");
     }
 
+    /**
+     * 标题、列表、表格、代码块渲染成终端友好文本。
+     */
     @Test
     void rendersHeadingListTableAndCodeBlockToTerminalFriendlyText() {
         String markdown = """
@@ -41,6 +44,10 @@ class TerminalMarkdownRendererTest {
         assertTrue(rendered.contains("    System.out.println(\"hello\");"));
     }
 
+    /**
+     * 支持流式增量追加渲染。
+     * 模型是逐字吐的，不能等全部到齐再渲染。
+     */
     @Test
     void supportsIncrementalStreamingAppend() {
         java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
@@ -57,6 +64,9 @@ class TerminalMarkdownRendererTest {
         assertTrue(rendered.contains("- 第二项"));
     }
 
+    /**
+     * 嵌套列表保持缩进层级。
+     */
     @Test
     void preservesNestedListIndentation() {
         String markdown = """
@@ -72,6 +82,9 @@ class TerminalMarkdownRendererTest {
         assertTrue(rendered.contains("    - 第二层补充"));
     }
 
+    /**
+     * 超长两列表格退化成键值排版。
+     */
     @Test
     void fallsBackToKeyValueLayoutForLongTwoColumnTable() {
         String markdown = """
@@ -87,6 +100,10 @@ class TerminalMarkdownRendererTest {
         assertTrue(rendered.contains("这里存放 PaiCLI 的主要 Java 源码实现与相关模块"));
     }
 
+    /**
+     * 宽表格换行后仍不超过终端宽度。
+     * 已知问题：单独跑通过、全量跑失败，测试间共享状态污染。
+     */
     @Test
     void wrapsWideMultiColumnTableInsideTerminalWidth() {
         String markdown = """

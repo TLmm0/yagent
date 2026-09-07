@@ -14,6 +14,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class RuntimeApiServerTest {
 
+    /**
+     * Runtime API 的三个端点：建 thread、提交 turn、SSE 读事件流。
+     */
     @Test
     void exposesThreadTurnAndSseEvents(@TempDir Path tempDir) throws Exception {
         try (RuntimeThreadStore store = new RuntimeThreadStore(tempDir.resolve("runtime.db"));
@@ -41,6 +44,10 @@ class RuntimeApiServerTest {
         }
     }
 
+    /**
+     * 缺 API Key 时拒绝。
+     * Runtime API 只监听 127.0.0.1 且强制鉴权，两道都不能少。
+     */
     @Test
     void rejectsMissingApiKey(@TempDir Path tempDir) throws Exception {
         try (RuntimeThreadStore store = new RuntimeThreadStore(tempDir.resolve("runtime.db"));

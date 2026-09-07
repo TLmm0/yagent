@@ -8,6 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BetterHarnessOptionsTest {
 
+    /**
+     * 默认生成完整的持久化报告。
+     */
     @Test
     void defaultsToNormalDurableReport() {
         BetterHarnessOptions.ParseResult result = BetterHarnessOptions.parse(null);
@@ -17,6 +20,9 @@ class BetterHarnessOptionsTest {
         assertFalse(result.options().inline());
     }
 
+    /**
+     * 解析 quick / inline 这类别名选项。
+     */
     @Test
     void parsesQuickInlineAliases() {
         BetterHarnessOptions.ParseResult result =
@@ -27,6 +33,9 @@ class BetterHarnessOptionsTest {
         assertTrue(result.options().inline());
     }
 
+    /**
+     * 未知选项报错，不静默忽略。
+     */
     @Test
     void rejectsUnknownOptions() {
         BetterHarnessOptions.ParseResult result =

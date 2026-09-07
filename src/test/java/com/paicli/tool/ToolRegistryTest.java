@@ -24,6 +24,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ToolRegistryTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * 工具执行结果要带结构化的成功/失败状态，而不只是一段文本。
+     * 失败时 discoveredUrls 必须为空 —— 失败的调用不能为后续轮次授信 URL。
+     */
     @Test
     void executionResultCarriesTypedFailureStatus() {
         ToolRegistry registry = new ToolRegistry();
@@ -37,6 +41,9 @@ class ToolRegistryTest {
         assertTrue(result.discoveredUrls().isEmpty());
     }
 
+    /**
+     * execute_command 在项目根目录下执行，而不是 JVM 的当前目录。
+     */
     @Test
     void shouldRunCommandInProjectDirectory(@TempDir Path tempDir) {
         ToolRegistry registry = new ToolRegistry();
@@ -47,6 +54,10 @@ class ToolRegistryTest {
         assertTrue(result.contains(tempDir.toString()));
     }
 
+    /**
+     * 超出项目根的大范围文件系统扫描被策略拒绝。
+     * PathGuard 是主防线：用户也无法批准被策略拒掉的请求。
+     */
     @Test
     void shouldRejectBroadFilesystemScan() {
         ToolRegistry registry = new ToolRegistry();
@@ -56,6 +67,10 @@ class ToolRegistryTest {
         assertTrue(result.contains("策略拒绝"));
     }
 
+    /**
+     * read_file 按 offset/limit 只读指定行段，并标注 lines M-N of TOTAL。
+     * 范围外的行不能出现在结果里 —— 这是控制上下文开销的关键。
+     */
     @Test
     void shouldReadRequestedLineRange(@TempDir Path tempDir) throws Exception {
         Path file = tempDir.resolve("Sample.java");
@@ -75,6 +90,9 @@ class ToolRegistryTest {
         assertTrue(!result.contains("class Sample {"));
     }
 
+    /**
+     * glob_files 按 pattern 匹配项目内文件，不命中的不返回。
+     */
     @Test
     void shouldGlobFilesInsideProject(@TempDir Path tempDir) throws Exception {
         Files.createDirectories(tempDir.resolve("src/main/java/com/example"));
@@ -89,6 +107,9 @@ class ToolRegistryTest {
         assertTrue(!result.contains("README.md"));
     }
 
+    /**
+     * 根目录下的文件可以直接按文件名匹配到（无需路径前缀）。
+     */
     @Test
     void shouldGlobRootFileByName(@TempDir Path tempDir) throws Exception {
         Files.writeString(tempDir.resolve("README.md"), "# demo\n");
@@ -100,6 +121,9 @@ class ToolRegistryTest {
         assertTrue(result.contains("README.md"));
     }
 
+    /**
+     * grep_code 返回 文件:行号 以及带 > 标记的命中行和周围上下文。
+     */
     @Test
     void shouldGrepCodeWithLineNumbersAndContext(@TempDir Path tempDir) throws Exception {
         Files.createDirectories(tempDir.resolve("src/main/java/com/example"));
@@ -120,6 +144,10 @@ class ToolRegistryTest {
         assertTrue(result.contains("     3 |     return repository.findById(id);"));
     }
 
+    /**
+     * grep 要跳过 node_modules 这类依赖目录。
+     * 否则一次搜索就会被第三方代码淹没。
+     */
     @Test
     void shouldSkipCommonDependencyDirectoriesWhenGrepping(@TempDir Path tempDir) throws Exception {
         Files.createDirectories(tempDir.resolve("src"));
@@ -135,6 +163,10 @@ class ToolRegistryTest {
         assertTrue(!result.contains("node_modules"));
     }
 
+    /**
+     * 单文件命中数达到 head_limit 时截断，并明确暴露 partial 状态与原因。
+     * 同时要给出 suggested_reads，把下一步该读哪个文件的哪一段直接算好给模型。
+     */
     @Test
     void shouldExposePartialWhenGrepReachesHeadLimit(@TempDir Path tempDir) throws Exception {
         String previous = System.getProperty("paicli.search.disable.rg");
@@ -162,6 +194,10 @@ class ToolRegistryTest {
         }
     }
 
+    /**
+     * 输出字符数达到 max_chars 时截断并标注 partial。
+     * 三层预算里的最后一层：即便命中数没超，文本量也不能撑爆上下文。
+     */
     @Test
     void shouldExposePartialWhenGrepResultReachesCharacterBudget(@TempDir Path tempDir) throws Exception {
         String previous = System.getProperty("paicli.search.disable.rg");
@@ -187,6 +223,9 @@ class ToolRegistryTest {
         }
     }
 
+    /**
+     * 长时间不返回的命令会超时中止，不会把整个 Agent 挂死。
+     */
     @Test
     void shouldTimeoutLongRunningCommandWithoutHanging(@TempDir Path tempDir) {
         ToolRegistry registry = new ToolRegistry(1);
@@ -197,6 +236,10 @@ class ToolRegistryTest {
         assertTrue(result.contains("命令执行超时"));
     }
 
+    /**
+     * 特定 Step 模型下，web_search 自动改走内置的 step_search 远程 MCP。
+     * 并且 MCP 返回的结果不产生 discoveredUrls —— 非结构化文本不能授信 URL。
+     */
     @Test
     void shouldRouteWebSearchThroughStepSearchMcpForStep37Flash() throws Exception {
         ToolRegistry registry = new ToolRegistry();
@@ -224,6 +267,10 @@ class ToolRegistryTest {
                 "unstructured MCP prose must not grant URL provenance");
     }
 
+    /**
+     * 内置 web_search 只把结构化结果里的 http(s) URL 发布为已授信。
+     * 反例：正文里出现的其它链接会照常显示给模型，但不进 discoveredUrls，后续不能直接抓取。
+     */
     @Test
     void builtInWebSearchPublishesOnlyStructuredHttpResultUrls() {
         ToolRegistry registry = new ToolRegistry();
@@ -260,6 +307,9 @@ class ToolRegistryTest {
                 "snippet remains readable but is not promoted to URL metadata");
     }
 
+    /**
+     * 同一模型下 web_fetch 也走 step_search MCP，参数原样透传。
+     */
     @Test
     void shouldRouteWebFetchThroughStepSearchMcpForStep37Flash() throws Exception {
         ToolRegistry registry = new ToolRegistry();
@@ -283,6 +333,10 @@ class ToolRegistryTest {
         assertTrue(result.contains("\"max_chars\":1200"));
     }
 
+    /**
+     * 旧版 Step 模型不触发这个路由，走默认实现。
+     * 路由条件必须精确匹配模型，不能误伤同 provider 的其它模型。
+     */
     @Test
     void shouldNotRouteStepSearchForOlderStepModel() throws Exception {
         ToolRegistry registry = new ToolRegistry();
@@ -296,6 +350,10 @@ class ToolRegistryTest {
         assertFalse(result.contains("step-result"));
     }
 
+    /**
+     * 多个工具调用并行执行（实测并发峰值为 2），但结果按原始声明顺序返回。
+     * 顺序稳定很关键：模型是按它发出的顺序理解这些结果的。
+     */
     @Test
     void shouldExecuteMultipleToolInvocationsInParallelAndKeepResultOrder() {
         CountDownLatch bothStarted = new CountDownLatch(2);
@@ -330,6 +388,10 @@ class ToolRegistryTest {
         assertEquals("result-second", results.get(1).result());
     }
 
+    /**
+     * 批次里只要含浏览器工具，整批就退化成串行，并保持声明顺序。
+     * 浏览器是独占资源，并发操作会互相踩踏页面状态。
+     */
     @Test
     void shouldExecuteBrowserContainingBatchSequentiallyInDeclaredOrder() {
         CountDownLatch laterCallEntered = new CountDownLatch(1);
@@ -380,6 +442,10 @@ class ToolRegistryTest {
                 inputSchema);
     }
 
+    /**
+     * 批次超时时慢工具被取消并标记 timedOut，同批的快工具结果照常返回。
+     * 一个工具卡住不能拖垮整批。
+     */
     @Test
     void shouldCancelToolInvocationWhenBatchTimeoutIsReached() {
         ToolRegistry registry = new ToolRegistry(1, 1) {
@@ -406,6 +472,10 @@ class ToolRegistryTest {
         assertEquals("result-fast", results.get(1).result());
     }
 
+    /**
+     * browser_connect / status / disconnect 三个工具都转调注入的 connector。
+     * 便于在没有真实 Chrome 的环境里测试与替换实现。
+     */
     @Test
     void browserConnectToolUsesInjectedConnector() {
         ToolRegistry registry = new ToolRegistry();
@@ -431,6 +501,9 @@ class ToolRegistryTest {
         assertEquals("disconnected", registry.executeTool("browser_disconnect", "{}"));
     }
 
+    /**
+     * save_memory 工具把事实交给注入的 saver，并回显保存成功。
+     */
     @Test
     void saveMemoryToolUsesInjectedMemorySaver() {
         ToolRegistry registry = new ToolRegistry();
@@ -443,6 +516,10 @@ class ToolRegistryTest {
         assertTrue(result.contains("已保存到长期记忆"));
     }
 
+    /**
+     * save_memory 的 scope 参数要传给 saver，并在回显里标明作用域。
+     * 项目级与全局级记忆必须分开，否则跨项目串味。
+     */
     @Test
     void saveMemoryToolPassesScopeToScopedSaver() {
         ToolRegistry registry = new ToolRegistry();
@@ -462,4 +539,122 @@ class ToolRegistryTest {
             System.setProperty(key, previous);
         }
     }
+    /**
+     * spawn_agent 只在派生器注入后才注册。模型看不见的工具不会被想起来调用，
+     * 不需要在提示词里解释"这个工具当前不可用"。
+     */
+    @Test
+    void spawnAgentToolAppearsOnlyAfterSpawnerIsInjected() {
+        ToolRegistry registry = new ToolRegistry();
+        assertFalse(toolNames(registry).contains(ToolRegistry.SPAWN_AGENT_TOOL),
+                "未注入派生器时不应暴露 spawn_agent");
+
+        registry.setSubAgentSpawner(task -> "摘要: " + task);
+        assertTrue(toolNames(registry).contains(ToolRegistry.SPAWN_AGENT_TOOL));
+        assertEquals("摘要: 记忆存在哪",
+                registry.executeTool(ToolRegistry.SPAWN_AGENT_TOOL, "{\"task\":\"记忆存在哪\"}"));
+
+        registry.setSubAgentSpawner(null);
+        assertFalse(toolNames(registry).contains(ToolRegistry.SPAWN_AGENT_TOOL),
+                "撤销注入后应重新隐藏");
+    }
+
+    /**
+     * 子 Agent 抛异常时转成给模型看的文本，不把异常冒泡穿透 ReAct 循环。
+     */
+    @Test
+    void spawnAgentTurnsFailuresIntoToolText() {
+        ToolRegistry registry = new ToolRegistry();
+        registry.setSubAgentSpawner(task -> {
+            throw new IllegalStateException("模型没配好");
+        });
+
+        String blank = registry.executeTool(ToolRegistry.SPAWN_AGENT_TOOL, "{\"task\":\"  \"}");
+        assertTrue(blank.contains("task 不能为空"), blank);
+
+        String failed = registry.executeTool(ToolRegistry.SPAWN_AGENT_TOOL, "{\"task\":\"查点东西\"}");
+        assertTrue(failed.startsWith("spawn_agent 失败"), failed);
+        assertTrue(failed.contains("模型没配好"), failed);
+    }
+
+    /**
+     * recall_memory 与 spawn_agent 同一套路：读取器注入后才注册。
+     */
+    @Test
+    void recallMemoryToolAppearsOnlyAfterRecallerIsInjected() {
+        ToolRegistry registry = new ToolRegistry();
+        assertFalse(toolNames(registry).contains(ToolRegistry.RECALL_MEMORY_TOOL),
+                "未注入读取器时不应暴露 recall_memory");
+
+        registry.setMemoryRecaller(ToolRegistry.MemoryRecaller.of(
+                ids -> "按 id: " + String.join("|", ids),
+                query -> "按关键词: " + query));
+        assertTrue(toolNames(registry).contains(ToolRegistry.RECALL_MEMORY_TOOL));
+
+        registry.setMemoryRecaller(null);
+        assertFalse(toolNames(registry).contains(ToolRegistry.RECALL_MEMORY_TOOL),
+                "撤销注入后应重新隐藏");
+    }
+
+    /**
+     * ids 支持逗号分隔并去掉空白，模型照抄索引时容易带上多余空格。
+     */
+    @Test
+    void recallMemoryParsesCommaSeparatedIds() {
+        ToolRegistry registry = new ToolRegistry();
+        registry.setMemoryRecaller(ToolRegistry.MemoryRecaller.of(
+                ids -> "按 id: " + String.join("|", ids),
+                query -> "按关键词: " + query));
+
+        String result = registry.executeTool(ToolRegistry.RECALL_MEMORY_TOOL,
+                "{\"ids\":\"fact-a, fact-b ,, fact-c\"}");
+        assertEquals("按 id: fact-a|fact-b|fact-c", result);
+    }
+
+    /**
+     * id 全没命中且带了 query 时回落到关键词搜索：模型可能抄错 id，
+     * 直接失败会让它以为记忆不存在。
+     */
+    @Test
+    void recallMemoryFallsBackToQueryWhenIdsMissAndQueryGiven() {
+        ToolRegistry registry = new ToolRegistry();
+        registry.setMemoryRecaller(ToolRegistry.MemoryRecaller.of(
+                ids -> "", query -> "按关键词: " + query));
+
+        String result = registry.executeTool(ToolRegistry.RECALL_MEMORY_TOOL,
+                "{\"ids\":\"fact-nope\",\"query\":\"部署\"}");
+        assertEquals("按关键词: 部署", result);
+    }
+
+    /**
+     * 只给 ids 且没命中时明确说找不到，不要静默返回空串。
+     */
+    @Test
+    void recallMemoryReportsMissWhenOnlyIdsGiven() {
+        ToolRegistry registry = new ToolRegistry();
+        registry.setMemoryRecaller(ToolRegistry.MemoryRecaller.of(ids -> "", query -> ""));
+
+        String result = registry.executeTool(ToolRegistry.RECALL_MEMORY_TOOL,
+                "{\"ids\":\"fact-nope\"}");
+        assertTrue(result.contains("未找到"), result);
+    }
+
+    /**
+     * 两个参数都不给要报错，不能当成"取全部"。
+     */
+    @Test
+    void recallMemoryRequiresAtLeastOneArgument() {
+        ToolRegistry registry = new ToolRegistry();
+        registry.setMemoryRecaller(ToolRegistry.MemoryRecaller.of(ids -> "x", query -> "y"));
+
+        String result = registry.executeTool(ToolRegistry.RECALL_MEMORY_TOOL, "{}");
+        assertTrue(result.contains("至少提供一个"), result);
+    }
+
+    private static java.util.List<String> toolNames(ToolRegistry registry) {
+        return registry.getToolDefinitions().stream()
+                .map(com.paicli.llm.LlmClient.Tool::name)
+                .toList();
+    }
+
 }

@@ -6,6 +6,10 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class BrowserSessionTest {
 
+    /**
+     * 默认 isolated 模式。
+     * 不主动碰用户的浏览器，是默认安全姿态。
+     */
     @Test
     void startsInIsolatedMode() {
         BrowserSession session = new BrowserSession();
@@ -15,6 +19,9 @@ class BrowserSessionTest {
         assertTrue(session.agentOpenedTabs().isEmpty());
     }
 
+    /**
+     * 切到 shared 时重置导航与标签状态。
+     */
     @Test
     void switchToSharedResetsNavigationAndTabs() {
         BrowserSession session = new BrowserSession();
@@ -29,6 +36,9 @@ class BrowserSessionTest {
         assertTrue(session.agentOpenedTabs().isEmpty());
     }
 
+    /**
+     * 切回 isolated 时清理 shared 状态。
+     */
     @Test
     void switchToIsolatedClearsSharedState() {
         BrowserSession session = new BrowserSession();
@@ -44,6 +54,10 @@ class BrowserSessionTest {
         assertTrue(session.agentOpenedTabs().isEmpty());
     }
 
+    /**
+     * 记录哪些标签是 agent 自己开的。
+     * 关闭权限判断完全依赖这个归属记录。
+     */
     @Test
     void recordsAgentOpenedTabs() {
         BrowserSession session = new BrowserSession();
@@ -56,6 +70,9 @@ class BrowserSessionTest {
         assertFalse(session.isAgentOpenedTab("page-2"));
     }
 
+    /**
+     * 选择或遗忘标签后归属信息仍准确。
+     */
     @Test
     void selectingOrForgettingTabsKeepsCurrentOwnershipAccurate() {
         BrowserSession session = new BrowserSession();
@@ -71,6 +88,10 @@ class BrowserSessionTest {
         assertTrue(session.isAgentOpenedTab("page-2"));
     }
 
+    /**
+     * 外部拿到的标签集合不能反过来改会话状态。
+     * 防御性拷贝：会话状态是权限判断的依据，不能被调用方篡改。
+     */
     @Test
     void returnedTabSetCannotMutateSession() {
         BrowserSession session = new BrowserSession();

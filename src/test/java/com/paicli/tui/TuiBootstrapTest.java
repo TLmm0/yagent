@@ -21,6 +21,9 @@ class TuiBootstrapTest {
         System.clearProperty("paicli.renderer");
     }
 
+    /**
+     * 默认走 CLI，不启用全屏 TUI。
+     */
     @Test
     void shouldKeepCliByDefault() {
         System.clearProperty("paicli.tui");
@@ -28,6 +31,9 @@ class TuiBootstrapTest {
         assertFalse(TuiBootstrap.shouldUseTui(null));
     }
 
+    /**
+     * 请求 TUI 但终端不支持时降级到 CLI，而不是启动失败。
+     */
     @Test
     void shouldDegradeWhenTuiRequestedButTerminalUnavailable() {
         System.setProperty("paicli.tui", "true");
@@ -41,6 +47,9 @@ class TuiBootstrapTest {
         }
     }
 
+    /**
+     * 渲染模式为 lanterna 时启用 TUI。
+     */
     @Test
     void shouldUseTuiWhenRendererModeIsLanterna() {
         System.setProperty("paicli.renderer", "lanterna");
@@ -50,6 +59,9 @@ class TuiBootstrapTest {
         assertTrue(TuiBootstrap.shouldUseTui(terminal));
     }
 
+    /**
+     * 新的渲染模式配置优先于旧的 PAICLI_TUI 开关。
+     */
     @Test
     void rendererModeOverridesLegacyTuiFlag() {
         System.setProperty("paicli.renderer", "inline");

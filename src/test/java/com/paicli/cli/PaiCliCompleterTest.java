@@ -14,6 +14,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PaiCliCompleterTest {
 
+    /**
+     * 输入以 / 开头时给出斜杠命令候选。
+     */
     @Test
     void suggestsSlashCommandsWhenInputStartsWithSlash() {
         PaiCliCompleter completer = new PaiCliCompleter(List::of);
@@ -23,9 +26,12 @@ class PaiCliCompleterTest {
 
         assertTrue(candidates.stream().anyMatch(c -> c.displ().equals("/model")));
         assertTrue(candidates.stream().anyMatch(c -> c.displ().equals("/browser connect")));
-        assertTrue(candidates.stream().anyMatch(c -> c.displ().equals("/search <查询>")));
+        assertTrue(candidates.stream().anyMatch(c -> c.displ().equals("/compact")));
     }
 
+    /**
+     * 补全子命令时不重复已输入的前缀。
+     */
     @Test
     void completesSubCommandWithoutDuplicatingPrefix() {
         PaiCliCompleter completer = new PaiCliCompleter(List::of);
@@ -40,6 +46,9 @@ class PaiCliCompleterTest {
         assertEquals("restart ", restart.value());
     }
 
+    /**
+     * 普通词不触发补全，不打扰正常输入。
+     */
     @Test
     void ignoresNormalWords() {
         PaiCliCompleter completer = new PaiCliCompleter(List::of);
@@ -50,6 +59,9 @@ class PaiCliCompleterTest {
         assertTrue(candidates.isEmpty());
     }
 
+    /**
+     * /model 后补全 provider 名。
+     */
     @Test
     void completesModelProviderNames() {
         PaiCliCompleter completer = new PaiCliCompleter(List::of);
@@ -60,6 +72,9 @@ class PaiCliCompleterTest {
         assertTrue(candidates.stream().anyMatch(c -> c.value().equals("step")));
     }
 
+    /**
+     * /config provider 的补全。
+     */
     @Test
     void completesConfigProviderCommand() {
         PaiCliCompleter completer = new PaiCliCompleter(List::of);
@@ -70,6 +85,9 @@ class PaiCliCompleterTest {
         assertTrue(candidates.stream().anyMatch(c -> c.value().equals("freellmapi ")));
     }
 
+    /**
+     * agnes provider 的补全。
+     */
     @Test
     void completesAgnesProviderCommand() {
         PaiCliCompleter completer = new PaiCliCompleter(List::of);
@@ -80,6 +98,9 @@ class PaiCliCompleterTest {
         assertTrue(candidates.stream().anyMatch(c -> c.value().equals("agnes ")));
     }
 
+    /**
+     * xfyun provider 的补全。
+     */
     @Test
     void completesXfyunProviderCommand() {
         PaiCliCompleter completer = new PaiCliCompleter(List::of);
@@ -90,6 +111,10 @@ class PaiCliCompleterTest {
         assertTrue(candidates.stream().anyMatch(c -> c.value().equals("xfyun ")));
     }
 
+    /**
+     * 从已注册资源里补全 MCP server 名。
+     * 候选来自运行时实际连上的 server，不是硬编码列表。
+     */
     @Test
     void completesMcpServerNamesFromResources() {
         PaiCliCompleter completer = new PaiCliCompleter(() -> List.of(
@@ -107,6 +132,9 @@ class PaiCliCompleterTest {
         assertEquals("MCP server", candidate.group());
     }
 
+    /**
+     * 补全 skill 名。
+     */
     @Test
     void completesSkillNames() {
         PaiCliCompleter completer = new PaiCliCompleter(List::of, () -> List.of(
@@ -124,6 +152,9 @@ class PaiCliCompleterTest {
         assertEquals("浏览器和联网策略", candidate.descr());
     }
 
+    /**
+     * 补全 /skill 的子命令。
+     */
     @Test
     void completesSkillSubCommands() {
         PaiCliCompleter completer = new PaiCliCompleter(List::of);
@@ -134,6 +165,9 @@ class PaiCliCompleterTest {
         assertTrue(candidates.stream().anyMatch(c -> c.value().equals("show ")));
     }
 
+    /**
+     * 补全 /task 的子命令。
+     */
     @Test
     void completesTaskSubCommands() {
         PaiCliCompleter completer = new PaiCliCompleter(List::of);
@@ -144,6 +178,9 @@ class PaiCliCompleterTest {
         assertTrue(candidates.stream().anyMatch(c -> c.value().equals("cancel ")));
     }
 
+    /**
+     * 补全 @path 本地路径引用。
+     */
     @Test
     void completesLocalPathMentions() {
         PaiCliCompleter completer = new PaiCliCompleter(List::of);
@@ -154,6 +191,9 @@ class PaiCliCompleterTest {
         assertTrue(candidates.stream().anyMatch(c -> c.value().equals("@pom.xml")));
     }
 
+    /**
+     * 补全 @image: 图片引用，保留 token 前缀。
+     */
     @Test
     void completesImagePathMentionsWithTokenPrefix() {
         PaiCliCompleter completer = new PaiCliCompleter(List::of);

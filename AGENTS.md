@@ -12,7 +12,7 @@
 
 - 项目名：`PaiCLI`
 - 定位：面向商业使用的 Java Agent CLI 产品，对标 Claude Code
-- 已交付 23 期（ReAct → Plan+DAG → Memory → RAG → Multi-Agent → HITL → 并行工具 → 多模型 → 联网 → MCP 核心 → MCP 高级 → 长上下文 → Chrome DevTools → CDP 会话复用 → Skill → TUI → LSP 诊断 → Side-Git 快照 → Prompt 分层 → Runtime API → 图片输入 → 微信 iLink 通道文本 MVP）
+- 已交付 23 期（ReAct → Plan+DAG → Memory → RAG → Multi-Agent（均已下线）→ HITL → 并行工具 → 多模型 → 联网 → MCP 核心 → MCP 高级 → 长上下文 → Chrome DevTools → CDP 会话复用 → Skill → TUI → LSP 诊断 → Side-Git 快照 → Prompt 分层 → Runtime API → 图片输入 → 微信 iLink 通道文本 MVP）
 - `PAI.md` 是 PaiCLI 的项目级记忆文件：启动时自动注入 system prompt，适合团队共享的长期稳定规则；个人/会变化的经验继续用 `/save` 长期记忆。
 - 内置 `/better-harness [quick|normal] [--inline]`：并行审查 Session / Project Harness / Agent Customize 三路脱敏证据，默认输出到 `.paicli/better-harness/<run-id>/`。
 - `eval/` 提供 LLM-as-a-Judge 核心库：Rubric 逐维评分由 Java 计算加权总分，Pairwise 通过交换 A/B 位置复评来暴露位置偏见；当前没有 `/eval` 命令、批量 Runner 或人工一致率数据。
@@ -23,7 +23,7 @@
 
 - Java 17+ / Maven
 - 可选：`ripgrep`（`grep_code` 会优先使用；未安装时自动回退 Java 扫描）
-- 至少一个 API Key：`GLM_API_KEY` / `DEEPSEEK_API_KEY` / `STEP_API_KEY` / `KIMI_API_KEY` / `FREELLMAPI_API_KEY` / `XFYUN_MAAS_API_KEY` / `AGNES_API_KEY`
+- 至少一个 API Key：`GLM_API_KEY` / `DEEPSEEK_API_KEY` / `STEP_API_KEY` / `KIMI_API_KEY` / `FREELLMAPI_API_KEY` / `XFYUN_MAAS_API_KEY` / `AGNES_API_KEY` / `ANTHROPIC_API_KEY`
 
 ## 常用命令
 
@@ -45,17 +45,30 @@ mvn test -DskipTests=false                  # 全量回归
 
 ## 架构概览
 
-三条主执行路径，共享 ToolRegistry / MemoryManager / SnapshotService：
+两条主执行路径，共享 ToolRegistry / MemoryManager / SnapshotService：
+
+（Multi-Agent 编排 `/team` 已于 2026-09-06 下线，上下文隔离的价值改由 `spawn_agent` 的只读探索子 Agent 承担。）
 
 | 路径 | 入口 | 触发 |
 |------|------|------|
 | ReAct | `Agent.java` | 默认模式 |
 | Plan-and-Execute | `PlanExecuteAgent.java` | `/plan` |
-| Multi-Agent | `AgentOrchestrator.java` | `/team` |
 
-核心内置工具 11 个：`read_file` / `write_file` / `list_dir` / `glob_files` / `grep_code` / `execute_command` / `create_project` / `search_code` / `web_search` / `web_fetch` / `revert_turn`
+两个 Agent 入口的双参 `run()` 收的是类型而不是 String：`run(ExpandedInput delivered, SubmittedInput submitted)`。`TurnToolPolicy.fromUserInput` 只接受 `SubmittedInput`，String 重载是**包私有**的、仅供 `com.paicli.tool` 内的测试使用。这样「工具权限只来自用户亲手提交的原文」由编译器保证，而不是靠调用方记得传对参数——这条不变量历史上漏过一次（`storeExplicitBrowserMemoryHint` 收到过展开后的文本）。结构性前提由 `TurnInputTypesTest` 反射锁定，改回 String 或把包私有重载转 public 都会让它失败。
 
-代码库理解默认走 Claude Code 式实时探索：`glob_files` 找候选文件、`grep_code` 精确定位符号或字符串、`read_file` 按需读取具体行段。`grep_code` 优先使用本机 `ripgrep`，不可用时回退到 Java 扫描；结果受 `max_results` / `head_limit` / `max_chars` 预算约束，返回 `partial: true` 或 `suggested_reads` 时应继续缩小搜索范围或按建议读取行段。`search_code` 是 RAG 语义辅助，适合模糊自然语言、关键词不明确、常规搜索无果、巨型/跨知识检索场景，不作为精确代码定位的首选。
+`Agent` 的 `ReAct run finished` 日志带 `iterations=`，这是定预算阈值的唯一数据来源（Plan / SubAgent 路径目前没有等价的 run 级收尾日志）。
+
+核心内置工具 10 个：`read_file` / `write_file` / `list_dir` / `glob_files` / `grep_code` / `execute_command` / `create_project` / `web_search` / `web_fetch` / `revert_turn`
+
+长期记忆走「注入索引 + 按需取全文」，不做关键词打分预筛：system prompt 注入的是全部可见记忆的索引（id + 内容或摘要），相关性判断交给模型，需要全文时调 `recall_memory`。短条目（≤60 token）整条进索引，模型不必再调工具；只有标 `[需展开]` 的才要取。老实现按 `keywordScore × timeDecay` 打分挑记忆，`matchedWords == 0` 直接返回 0——查询词与记忆用词零重叠时永远召回不到（「上次那个发布的事」召不回「生产环境用蓝绿部署」），已于 2026-09-07 换掉。**不要重新引入 embedding**：记忆规模是几十到几百条，索引本身才几百 token。
+
+另有 `spawn_agent`：派只读子 Agent 做宽范围探索，只返回摘要。它是条件注册的——`ToolRegistry.setSubAgentSpawner()` 注入 `ReadOnlyExplorer` 之后才进 `getToolDefinitions()`，未注入时模型看不见。子 Agent 走 `AgentRole.EXPLORER` + `PromptMode.SUBAGENT_EXPLORER`，工具白名单为 `read_file` / `list_dir` / `glob_files` / `grep_code`。白名单在两处生效：过滤发给模型的工具定义，以及在执行前拒绝名单外的调用。白名单不含 `spawn_agent`，这就是递归防护的全部机制。硬轮数上限 12（`ReadOnlyExplorer.MAX_ITERATIONS`），命中后照常做部分结果收尾。
+
+子 Agent 专用模型：`/config subagent --provider <p> --model <m> [--base-url <url>]` 写进 `~/.paicli/config.json` 的 `subAgent` 段，`off` 清除。`Main.resolveSubAgentClient(config, mainClient)` 在每次派生时解析，未配置或构造失败都回退主 Agent 当前客户端。走 `LlmClientFactory.createExplicit()` 而不是 `create()`——后者会把 config 里该 provider 的默认模型盖回来，那样会连主 Agent 一起改。注意 `GLMClient.selectApiUrl()` 把非 `glm-5v*` 模型一律路由到 Coding Plan 端点，标准推理端点的资源包必须显式配 `--base-url`。
+
+多模型前置项已修：`ToolRegistry` 上的 `currentProvider` / `currentModel` 是共享单例字段，后构造的 Agent 会覆盖先构造的。子 Agent 执行期间用 `ModelContext.bind()` 绑定自己的 provider/model，`shouldPreferStepSearch()` 优先读作用域绑定、没有才回退字段。写法与 `CancellationContext` 一致（InheritableThreadLocal，使 `executeTools()` 派生的工作线程能继承）。
+
+代码库理解默认走 Claude Code 式实时探索：`glob_files` 找候选文件、`grep_code` 精确定位符号或字符串、`read_file` 按需读取具体行段。`grep_code` 优先使用本机 `ripgrep`，不可用时回退到 Java 扫描；结果受 `max_results` / `head_limit` / `max_chars` 预算约束，返回 `partial: true` 或 `suggested_reads` 时应继续缩小搜索范围或按建议读取行段。**不提供向量/语义检索**：RAG 相关能力（`search_code` 工具、`/index` `/search` `/graph` 命令、`rag` 包、Embedding 配置）已于 2026-08-31 整体下线。索引天然滞后于代码改动，且与实时探索职责重叠；需要理解代码库时靠多轮 `glob_files` / `grep_code` / `read_file` 迭代，不要重新引入索引层。
 
 MCP 动态工具：`mcp__{server}__{tool}`（+ resources 虚拟工具）
 
@@ -69,19 +82,32 @@ OpenAI-compatible LLM 请求统一由 `LlmRetryPolicy` 做有限重试：默认�
 讯飞星辰 MaaS provider 名为 `xfyun`，默认 Base URL 为 `https://maas-api.cn-huabei-1.xf-yun.com/v2`。`model` 必须使用服务管控页展示的 `modelId`；公开模型名 / Hugging Face 仓库名不一定可直接调用。微调模型用 `/config provider xfyun --lora-id <resourceId>` 配置服务卡片上的 resourceId，PaiCLI 会作为 HTTP header `lora_id` 发出。`xfyun` 当前按 MaaS 文档走纯对话请求，不向上游发送 PaiCLI 内置工具列表。
 Agnes provider 名为 `agnes`，默认 Base URL 为 `https://apihub.agnes-ai.com/v1`，默认模型 `agnes-2.0-flash`，走 OpenAI-compatible Chat Completions，默认 1M context window，支持流式输出和 tools。
 
+Anthropic provider 名为 `anthropic`（别名 `claude`），默认模型 `claude-opus-5`，**是唯一不走 OpenAI-compatible 的 provider**：直接实现 `LlmClient`，不继承 `AbstractOpenAiCompatibleClient`，依赖官方 `com.anthropic:anthropic-java` SDK。消息层四处结构性差异集中在 `AnthropicMessageConverter`：
+
+1. `system` 不是消息角色，要提到顶层 `system` 字段，多条按顺序拼接
+2. `assistant.tool_calls` → content 里的 `tool_use` block，且 `arguments` 从 JSON **字符串**变成已解析的**对象**
+3. `role="tool"` 没有对应角色，要变成 **user** 消息里的 `tool_result` block
+4. 角色必须 user/assistant 交替，转换后要合并相邻同角色消息——**`ToolRegistry` 默认 4 并发，一轮产生的多条 `role="tool"` 必须合并进同一条 user 消息**；拆开不报错，但会让模型逐渐放弃并行调用
+
+其他差异：`max_tokens` 必填；`claude-opus-5` 不接受 `temperature` / `top_p` / `top_k`（传了 400），深度用 `output_config.effort` 控制；thinking 用 `{"type":"adaptive"}` 且设 `display=summarized`（默认 `omitted` 会让 reasoning 文本为空，UI 表现为长时间无输出）；`stop_reason=refusal` 是 HTTP 200 + 空/半截 content，读 `content[0]` 前必须先判断。
+
+已知边界：`Message.reasoningContent` 只存纯文本，无法还原带签名的 thinking block，因此历史回灌**不发送** thinking block。这与 DeepSeek / Kimi 必须回灌 `reasoning_content` 的规则相反，不要互相套用。
+
+JVM 系统属性：`paicli.anthropic.max.tokens`（默认 32000）/ `paicli.anthropic.effort`（不设则用 API 默认 high）/ `paicli.anthropic.thinking=off`。
+
 ## 仓库结构
 
 ```
 src/main/java/com/paicli/
-├── agent/       Agent.java, PlanExecuteAgent.java, SubAgent.java, AgentOrchestrator.java
+├── agent/       Agent.java, PlanExecuteAgent.java, SubAgent.java, ReadOnlyExplorer.java
 ├── cli/         Main.java, CliCommandParser.java, PlanReviewInputParser.java
 ├── browser/     BrowserSession, BrowserGuard, SensitivePagePolicy
-├── llm/         GLMClient, DeepSeekClient, StepClient, KimiClient, FreeLlmApiClient, AgnesClient
+├── llm/         GLMClient, DeepSeekClient, StepClient, KimiClient, FreeLlmApiClient, AgnesClient,
+│               XfyunMaaSClient, AnthropicClient(+AnthropicMessageConverter, 非 OpenAI-compatible)
 ├── context/     ContextProfile, ContextMode, TokenUsageFormatter
 ├── history/     ConversationLedger（原始会话 append-only JSONL 账本）
 ├── memory/      MemoryManager, ConversationHistoryCompactor, LongTermMemory
 ├── plan/        Planner, ExecutionPlan, Task
-├── rag/         CodeIndex, CodeRetriever, VectorStore, CodeChunker
 ├── lsp/         LspManager, LspDiagnosticFormatter
 ├── prompt/      PromptAssembler, PromptContext, PromptRepository
 ├── image/       ImageReferenceParser
@@ -104,9 +130,9 @@ src/main/java/com/paicli/
 - inline 模式使用 JLine 4 的 LineReader 编辑能力，默认提示符是 `* `，右提示显示 `message / @path / @image`。
 - 默认 CLI 启动路径应先 `Renderer.start()` 并初始化底部 dock；inline 首屏不要在 `readLine` 前裸写 stdout，而是通过 `InlineRenderer.installStartupScreen(...)` 挂到 `LineReader.CALLBACK_INIT`，首次进入输入时用 `printAbove` 一次性显示完整 Banner + tips，避免 logo 被 LineReader 首次重绘滚出可视区域。
 - `BottomStatusBar` 现在是 JLine `Status` 托管的底部 dock：由 JLine 维护滚动区域和状态行位置，不再手写 `\n` / `moveUp` / `CLEAR_TO_EOS` 清屏。输入期会把 LineReader 光标定位到 dock 上方一行，让 `*` 输入行和 Status 同处底部区域；dock 保留两类信息：上层模式 + MCP/Skill 摘要，下层 Auto Model / model / phase / ctx 百分比与 token / cost / elapsed / cwd。关键字段可用克制的 JLine `AttributedString` 彩色样式突出，但纯文本格式和宽度裁剪逻辑要保持稳定。`ctx` 表示当前仍会带入下一轮请求的上下文估算；`in/out/cache` 表示最近任务的 LLM 调用统计，二者不要混用。
-- 普通任务和斜杠命令提交后，`Main` 会把本轮原始输入以暗色整行块写回 transcript：输入态左提示仍是 `* `，提交回显左提示改为 `>`；单行输入只占一行，不额外追加空白行。普通任务随后再展开 MCP resource / 本地 `@path` 并进入 Agent；不要只依赖 JLine 提交行残留，否则 activity 重绘或 dock 刷新可能让用户输入从可见历史里消失。`/clear` 清空 conversationHistory、shortTermMemory、待注入 Skill buffer，并重建不含上一轮检索记忆的 system prompt；长期记忆保留。`/compact` 会手动压缩当前 ReAct conversationHistory，不等待上下文阈值触发，保留最近 1 个 user 轮次和 tool_call/tool_result 边界。
+- 普通任务和斜杠命令提交后，`Main` 会把本轮原始输入以暗色整行块写回 transcript：输入态左提示仍是 `* `，提交回显左提示改为 `>`；单行输入只占一行，不额外追加空白行。普通任务随后再展开 MCP resource / 本地 `@path` 并进入 Agent；不要只依赖 JLine 提交行残留，否则 activity 重绘或 dock 刷新可能让用户输入从可见历史里消失。`/clear` 清空 conversationHistory、待注入 Skill buffer，并重建不含上一轮检索记忆的 system prompt；长期记忆保留。`/compact` 会手动压缩当前 ReAct conversationHistory，不等待上下文阈值触发，保留最近 1 个 user 轮次和 tool_call/tool_result 边界。
 - ReAct LLM 调用期间，inline renderer 使用固定高度 live thinking 区动态显示 `Thinking...` 和灰色竖线 reasoning 预览；该区域只能清理自己刚打印的几行，不能用独立 JLine `Display.update()` / `CLEAR_TO_EOS` 向上覆盖 transcript。content 或 tool call 开始前先清掉 live 区，再把完整 reasoning 引用块落到正文区，正文回答用低调标记起始，不再刷强标题。
-- 交互期输出应优先走 `Renderer.stream()`；`Main`、`PlanExecuteAgent`、`Planner`、`AgentOrchestrator` 都支持把输出流接到 inline renderer，避免直接争抢 stdout。`CodeIndex` 的索引进度通过 `ProgressListener` 注入，`/index` 应绑定到当前 renderer 输出流。
+- 交互期输出应优先走 `Renderer.stream()`；`Main`、`PlanExecuteAgent`、`Planner` 都支持把输出流接到 inline renderer，避免直接争抢 stdout。
 - Phase 22 开始，`InlineRenderer` 可绑定当前 `LineReader`；当 `LineReader.isReading()` 为 true 时，`Renderer.stream()` 的完整行输出优先通过 `LineReader#printAbove` 显示在输入行上方，未绑定 / 非读取态 / 测试路径回退到原 `PrintStream`。
 - Markdown 表格渲染要按当前终端列宽分配列宽；长内容在单元格内部换行，不能依赖终端自动折行把整行表格打散。
 - ReAct 正常结束后不再把 `📊 Token: ...` 打进正文区；token/cost/elapsed 会保留在底部强状态行，phase 回到 `idle`。
@@ -120,7 +146,7 @@ src/main/java/com/paicli/
 - `/init` 会根据当前项目生成短 `PAI.md`，只放 commands / project positioning / architecture / pitfalls / don'ts；默认不覆盖已有文件。
 - `/export` 导出当前 ReAct `conversationHistory` 为 Markdown 到 `~/.paicli/exports/session-*.md`；只支持无参数命令，包含完整 system prompt，便于检查 LLM 实际接收前的指令。
 - `/better-harness` 走 PaiCLI 原生四阶段审查：确定性脱敏证据快照 → 三路无工具 specialist 并行分析 → lead 汇总 → Java 确定性渲染。终端必须实时显示 5 个确定性工作单元、先完成先反馈的三路审查进度、累计耗时和 ESC 取消提示，不能只打印启动文案后静默等待；最终 Markdown 必须经过 `TerminalMarkdownRenderer` 按当前终端宽度渲染，不能直接输出 `#` / `**` 等源码标记。默认只读取当前 ledger 元数据和项目内公开工程资产，不读取消息正文、工具参数/结果、Memory 正文或用户目录配置；`--inline` 不写文件。
-- 默认 CLI 会创建一个 `ConversationLedger` 并在 ReAct / Plan / Team 三条路径间共享，原始 `LlmClient.Message` 以 append-only JSONL 写入 `~/.paicli/history/raw/session-*.jsonl`。记录包含 mode / actor / source，以及完整 system / user / assistant / tool_call / tool_result（含 reasoning、工具参数和结果、图片 payload）；`/clear`、图片裁剪和 conversationHistory 压缩只改发送视图，只能向账本追加边界事件，不能改写或删除旧行。该目录在 POSIX 上使用 0700、文件使用 0600；内容可能敏感，不要提交或随意分享。
+- 默认 CLI 会创建一个 `ConversationLedger` 并在 ReAct / Plan 两条路径间共享，原始 `LlmClient.Message` 以 append-only JSONL 写入 `~/.paicli/history/raw/session-*.jsonl`。记录包含 mode / actor / source，以及完整 system / user / assistant / tool_call / tool_result（含 reasoning、工具参数和结果、图片 payload）；`/clear`、图片裁剪和 conversationHistory 压缩只改发送视图，只能向账本追加边界事件，不能改写或删除旧行。该目录在 POSIX 上使用 0700、文件使用 0600；内容可能敏感，不要提交或随意分享。
 - JLine 交互升级计划记录在 `docs/phase-22-jline-interaction-upgrade.md`。
 
 ## 关键行为约束（Agent 必读）
@@ -132,9 +158,13 @@ src/main/java/com/paicli/
 - 长期记忆只保存跨会话稳定事实，不保存临时指令；默认项目级作用域，跨项目通用偏好才用 global
 - 长期记忆去重以 `type + scope + project` 为边界，只做确定性的 Unicode/格式规范化与保守语法助词近似匹配；不要把它描述成事实冲突消解
 - 长期记忆必须可审计和可删除：`/memory list` / `/memory search <关键词>` / `/memory delete <id>` / `/memory clear`
-- 两道压缩不要混淆：shortTermMemory 压缩 vs conversationHistory 压缩（后者是防 window 超限的关键）
+- 只有一道压缩：`ConversationHistoryCompactor` 压 `conversationHistory`（真正发给 LLM 的消息）。短期记忆「记事本」及其 `ContextCompressor` 已于 2026-09-07 删除：它与 conversationHistory 并行维护、模型看不见，压它不减少任何 input token，却要花真实 LLM 调用
+- 长期记忆的类型是 `user` / `feedback` / `project` / `reference`（对齐 Claude Code）。这四类是**写入质量的抓手**——回答「什么值得存」，不是检索用的分类。与 `scope`（project / global）部分重叠但不等价：USER 通常 global、PROJECT 通常 project，而 FEEDBACK / REFERENCE 两种 scope 都合理。老数据里的 `FACT` / `CONVERSATION` 等由 `MemoryType.parseOrDefault` 归到 `PROJECT`，**不能改回 `valueOf`**——解析失败会让老记忆在加载时被静默丢弃
 - 自动压缩阈值按 Claude Code 风格预留摘要输出和安全缓冲：大窗口使用 `window - 20k - 13k`，例如 200k 窗口约 167k 触发、1M 窗口约 967k 触发；小窗口按比例缩小预留。
 - ReAct、Plan 单任务和 SubAgent 默认不设固定迭代上限；`paicli.react.hard.max.iterations` 仅在显式配置正整数时启用。显式轮数/Token 预算或停滞检测命中后必须禁用工具并做一次最佳努力收尾，返回“部分完成”结果，不能直接丢弃已有工作。
+- 停滞检测识别周期 1~3 的循环节（`AgentBudget.MAX_STAGNATION_PERIOD`）：周期 1 是连续 N 轮完全相同，周期 2 抓 A→B→A→B 交替打转，周期 3 抓三步循环。参与比对的参数先做 JSON 规范化（递归按键排序），模型不调工具的那一轮记哨兵签名而不是清空窗口——否则「调用 → 解释两句 → 再调用」这种边说边重试的循环永远攒不满。
+- 停滞**首次**命中时三条路径都要先调 `AgentBudget.consumeStagnationNudge()` 往历史追加一条提醒（actor 标签 `stagnation_nudge`）再继续循环，而不是立刻收尾；提醒每次 run 只发一次，之后再次攒满循环节才真正走收尾。误杀比漏杀贵——合法的重试、轮询会被当成死循环干掉，而用户只看到「任务莫名中断」。`check()` 的契约不变，nudge 由调用点显式消费。
+- 三个安全阀参数由 `/budget` 在会话内开关（`tokens` / `iterations` / `stagnation`），落到系统属性并持久化进 `~/.paicli/config.json` 的 `agentBudget` 段。系统属性是 `AgentBudget` 唯一的读取来源，且每条任务开始时重新构造，所以改完下一条任务即生效。优先级：启动 `-D` > `config.json` > 内置默认；启动回填不覆盖已显式给出的 `-D`。停滞检测不可关闭，窗口最小 2（低于 2 会让 `AgentBudget` 构造器抛异常）。
 
 ### HITL + 策略层
 
@@ -160,7 +190,7 @@ src/main/java/com/paicli/
 - 每轮 system prompt 会注入当前日期/时区，用于相对日期理解；不做基于“最新/当前/今天”等关键词的自动 freshness 预检。模型只能在顶层用户目标明确时选择联网工具，用户明确要求不要联网时优先遵从。
 - 当前顶层输入只是裸标题、主题或摘录，没有动作、问题或目标时，先澄清，本轮不调用任何工具；不得自行猜测 URL。
 - 用户明确要求查找但没有提供 URL 时，先 `web_search` 再基于结果继续；`web_fetch` 与浏览器导航 URL 只能来自用户实际提交的顶层原文（不含 `@path` / MCP resource 展开正文），或本执行分支成功完成的 `web_search` 结构化 `discoveredUrls`。搜索正文、snippet、query 回显、错误提示、`web_fetch` 正文、浏览器导航/快照/网络列表、普通本地工具输出、模型 reasoning / 回复 / tool arguments 都不能扩充 URL 授权；当前 StepSearch MCP 的非结构化文本不会生成 URL 凭据。
-- 运行时 `TurnToolPolicy` 覆盖 ReAct / Plan / Team，在 StepSearch、内置 Web provider 或 MCP / Chrome 路由之前执行；Plan 审阅补充会重建策略。Plan 并行任务和 Team worker 各用独立策略副本，不能跨分支共享新发现的 URL；只有 DAG 中声明的后继依赖才会继承前置分支的类型化 `web_search` URL 凭据，不从任务回复文本重新提取。grounded URL 只开放导航，成功导航只建立当前页的读取上下文；读取结果不产生新 URL 授权，点击/填写等交互仍需顶层原文明确授权。shared Chrome 状态必须从真实 `BrowserSession` 跨轮读取，非 PaiCLI 创建的标签页只能在用户明确要求时只读，不能由 Agent 导航、改写或关闭；导航结果不得把完整标签页清单回灌模型。策略拒绝不得通过换工具或换 provider 绕过。
+- 运行时 `TurnToolPolicy` 覆盖 ReAct / Plan，在 StepSearch、内置 Web provider 或 MCP / Chrome 路由之前执行；Plan 审阅补充会重建策略。Plan 并行任务各用独立策略副本，不能跨分支共享新发现的 URL；只有 DAG 中声明的后继依赖才会继承前置分支的类型化 `web_search` URL 凭据，不从任务回复文本重新提取。grounded URL 只开放导航，成功导航只建立当前页的读取上下文；读取结果不产生新 URL 授权，点击/填写等交互仍需顶层原文明确授权。shared Chrome 状态必须从真实 `BrowserSession` 跨轮读取，非 PaiCLI 创建的标签页只能在用户明确要求时只读，不能由 Agent 导航、改写或关闭；导航结果不得把完整标签页清单回灌模型。策略拒绝不得通过换工具或换 provider 绕过。
 - “当前项目/当前 README/当前文件/当前代码”等表达属于本地上下文任务，通常应由模型选择 `glob_files` / `grep_code` / `read_file`，而不是联网工具。
 - 当前模型为 `step-3.7-flash*` 且自动/显式 `step_search` MCP 的 `web_search` / `web_fetch` 已就绪时，内置 `web_search` / `web_fetch` 会优先转调 StepSearch MCP；未就绪或调用失败时回退到原 SearchProvider / WebFetcher。
 - 有可信来源的已知 URL 先 `web_fetch`，SPA/防爬墙 fallback 到 Chrome DevTools MCP
@@ -196,7 +226,6 @@ src/main/java/com/paicli/
 
 对应 Client + `LlmClientFactory.java` + `.env.example` + 文档
 
-### 5.1 改 Embedding → `EmbeddingClient` + `VectorStore` + `.env.example` + 文档
 
 ### 5.2 改 Web/搜索 → `web/` 相关 + ToolRegistry + `.env.example` + 文档 + 测试
 
@@ -217,9 +246,7 @@ src/main/java/com/paicli/
 | 代码搜索工具 | `mvn test -Dtest=ToolRegistryTest,CodeSearchGoldenSetTest,ApprovalPolicyTest` |
 | 命令解析 | `mvn test -Dtest=CliCommandParserTest,PlanReviewInputParserTest,MainInputNormalizationTest` |
 | DAG/Plan | `mvn test -Dtest=ExecutionPlanTest` |
-| Multi-Agent | `mvn test -Dtest=AgentRoleTest,AgentMessageTest,AgentOrchestratorTest` |
 | TUI/终端 | `mvn test -Pphase16-smoke` |
-| RAG | `mvn test -Dtest=CodeChunkerTest,CodeAnalyzerTest,VectorStoreTest,CodeIndexTest` |
 | 常规回归 | `mvn test -Pquick` |
 
 ## 给新线程的导航
@@ -233,8 +260,6 @@ src/main/java/com/paicli/
 | 工具调用 | ToolRegistry.java + Agent.java |
 | 代码搜索 | ToolRegistry.java (`glob_files` / `grep_code` / `read_file`) |
 | 模型/API | llm/*Client.java + LlmClientFactory.java |
-| RAG 语义辅助 | CodeRetriever.java + CodeIndex.java + VectorStore.java |
-| Multi-Agent | AgentOrchestrator.java + SubAgent.java |
 | Better Harness | BetterHarnessRunner.java + BetterHarnessEvidenceCollector.java |
 | LLM-as-a-Judge | eval/LlmJudge.java + eval/PositionBalancedPairwiseJudge.java |
 | MCP | McpServerManager.java + McpClient.java |

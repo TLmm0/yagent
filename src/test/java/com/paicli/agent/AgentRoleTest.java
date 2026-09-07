@@ -6,19 +6,28 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class AgentRoleTest {
 
+    /**
+     * 目前只有 spawn_agent 的 explorer 一种角色。
+     * 枚举保留下来是因为再加一类子 Agent（比如只读调研）时这里是自然的扩展点。
+     */
     @Test
-    void shouldHaveThreeRoles() {
+    void shouldHaveOnlyExplorerRole() {
         AgentRole[] roles = AgentRole.values();
-        assertEquals(3, roles.length);
+        assertEquals(1, roles.length);
+        assertSame(AgentRole.EXPLORER, roles[0]);
     }
 
+    /**
+     * 角色显示名正确。
+     */
     @Test
     void shouldHaveCorrectDisplayNames() {
-        assertEquals("规划者", AgentRole.PLANNER.getDisplayName());
-        assertEquals("执行者", AgentRole.WORKER.getDisplayName());
-        assertEquals("检查者", AgentRole.REVIEWER.getDisplayName());
+        assertEquals("探索者", AgentRole.EXPLORER.getDisplayName());
     }
 
+    /**
+     * 每个角色都有非空描述（会进提示词）。
+     */
     @Test
     void shouldHaveNonEmptyDescriptions() {
         for (AgentRole role : AgentRole.values()) {
@@ -27,10 +36,11 @@ class AgentRoleTest {
         }
     }
 
+    /**
+     * 按名字反查角色。
+     */
     @Test
     void shouldValueOfByName() {
-        assertSame(AgentRole.PLANNER, AgentRole.valueOf("PLANNER"));
-        assertSame(AgentRole.WORKER, AgentRole.valueOf("WORKER"));
-        assertSame(AgentRole.REVIEWER, AgentRole.valueOf("REVIEWER"));
+        assertSame(AgentRole.EXPLORER, AgentRole.valueOf("EXPLORER"));
     }
 }

@@ -31,6 +31,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Supplier;
@@ -57,6 +58,9 @@ public class SubAgent {
     private ConversationLedger conversationLedger = ConversationLedger.disabled();
     private TurnToolPolicy turnToolPolicy;
     private final PromptAssembler promptAssembler = PromptAssembler.createDefault();
+    /** 非 null 时把这个子 Agent 能看见、能执行的工具限定在集合内；null 表示不限制。 */
+    private Set<String> allowedTools;
+    private Supplier<AgentBudget> budgetSupplier;
 
     public SubAgent(String name, AgentRole role, LlmClient llmClient, ToolRegistry toolRegistry) {
         this.name = name;
@@ -102,6 +106,24 @@ public class SubAgent {
     }
 
     /**
+     * 限定这个子 Agent 可用的工具。白名单同时作用于两处：发给模型的工具定义只保留集合内的，
+     * 模型仍然请求集合外的工具时在执行前就拒掉。
+     *
+     * <p>递归防护也靠它——白名单里不放 {@code spawn_agent}，子 Agent 就派生不出孙 Agent，
+     * 不需要额外的深度计数。</p>
+     */
+    public void setAllowedTools(Set<String> allowedTools) {
+        this.allowedTools = allowedTools == null || allowedTools.isEmpty()
+                ? null
+                : Set.copyOf(allowedTools);
+    }
+
+    /** 覆盖这个子 Agent 的安全阀；不设置时与主 Agent 一样读系统属性。 */
+    public void setBudgetSupplier(Supplier<AgentBudget> budgetSupplier) {
+        this.budgetSupplier = budgetSupplier;
+    }
+
+    /**
      * 根据角色获取系统提示词
      */
     private String getSystemPrompt() {
@@ -115,9 +137,7 @@ public class SubAgent {
 
     private PromptMode promptMode() {
         return switch (role) {
-            case PLANNER -> PromptMode.TEAM_PLANNER;
-            case WORKER -> PromptMode.TEAM_WORKER;
-            case REVIEWER -> PromptMode.TEAM_REVIEWER;
+            case EXPLORER -> PromptMode.SUBAGENT_EXPLORER;
         };
     }
 
@@ -154,15 +174,6 @@ public class SubAgent {
             log.warn("[{}] failed to build skill index", name, e);
             return "";
         }
-    }
-
-    private String prependSkillBodies(String content) {
-        if (skillContextBuffer == null || skillContextBuffer.isEmpty()) {
-            return content;
-        }
-        String drained = skillContextBuffer.drain();
-        if (drained.isEmpty()) return content;
-        return drained + "\n" + content;
     }
 
     private void refreshSystemPrompt() {
@@ -228,7 +239,7 @@ public class SubAgent {
         Objects.requireNonNull(activeToolPolicy, "activeToolPolicy");
         pruneHistoricalImagePayloads();
         refreshSystemPrompt();
-        String taskContent = prependSkillBodies(task.content());
+        String taskContent = SkillContextBuffer.prependTo(skillContextBuffer, task.content());
 
         // 将任务注入对话
         appendConversationMessage(ImageReferenceParser.userMessage(
@@ -237,11 +248,23 @@ public class SubAgent {
 
         SubAgentStreamRenderer streamRenderer = new SubAgentStreamRenderer(name, role, out);
 
-        AgentBudget budget = AgentBudget.fromLlmClient(llmClient);
+        AgentBudget budget = budgetSupplier == null
+                ? AgentBudget.fromLlmClient(llmClient)
+                : budgetSupplier.get();
 
         // 与 Agent.java 对称：主退出条件 = LLM 自决，默认不限制轮数；budget 只承担安全阀职责。
         while (true) {
             AgentBudget.ExitReason exitReason = budget.check();
+            if (exitReason == AgentBudget.ExitReason.STAGNATION_DETECTED
+                    && budget.consumeStagnationNudge()) {
+                // 与 Agent.java 对称：首次打转先提醒一次，每次 run 只发一次，再次命中才收尾。
+                log.info("[{}] stagnation detected; nudging model once before finalizing", name);
+                appendConversationMessage(
+                        LlmClient.Message.user(
+                                budget.stagnationNudgeInstruction(budget.stagnationWindow())),
+                        "stagnation_nudge");
+                exitReason = budget.check();
+            }
             if (exitReason != AgentBudget.ExitReason.WITHIN_BUDGET) {
                 return finalizePartialResult(exitReason, budget, streamRenderer, out);
             }
@@ -254,7 +277,7 @@ public class SubAgent {
 
             try {
                 List<LlmClient.Tool> toolDefinitions = shouldUseTools() && llmClient.supportsTools()
-                        ? toolRegistry.getToolDefinitions()
+                        ? filterAllowedTools(toolRegistry.getToolDefinitions())
                         : null;
                 TurnToolPolicy.ToolExposure toolExposure = activeToolPolicy.expose(toolDefinitions);
                 LlmClient.ChatResponse response = llmClient.chat(
@@ -452,7 +475,50 @@ public class SubAgent {
      * 只有执行者需要工具；规划者和检查者都只输出分析结果。
      */
     private boolean shouldUseTools() {
-        return role == AgentRole.WORKER;
+        return role == AgentRole.EXPLORER;
+    }
+
+    /** 白名单生效时只把集合内的工具定义发给模型。 */
+    private List<LlmClient.Tool> filterAllowedTools(List<LlmClient.Tool> definitions) {
+        if (allowedTools == null || definitions == null) {
+            return definitions;
+        }
+        return definitions.stream()
+                .filter(tool -> allowedTools.contains(tool.name()))
+                .toList();
+    }
+
+    /**
+     * 模型仍然请求了白名单外的工具时，整批都不执行，直接回合成的拒绝结果。
+     * 返回 null 表示本批全部合法，交给正常执行路径。
+     */
+    private List<ToolExecutionResult> denyDisallowedTools(List<ToolInvocation> invocations) {
+        if (allowedTools == null) {
+            return null;
+        }
+        List<String> blocked = invocations.stream()
+                .map(ToolInvocation::name)
+                .filter(toolName -> !allowedTools.contains(toolName))
+                .distinct()
+                .toList();
+        if (blocked.isEmpty()) {
+            return null;
+        }
+        log.warn("[{}] blocked tools outside allowlist: {}", name, blocked);
+        return invocations.stream()
+                .map(invocation -> new ToolExecutionResult(
+                        invocation.id(),
+                        invocation.name(),
+                        invocation.argumentsJson(),
+                        allowedTools.contains(invocation.name())
+                                ? "未执行：同一批里有不被允许的工具 " + blocked
+                                : "拒绝执行：" + invocation.name()
+                                        + " 不在本子 Agent 的工具白名单内，可用工具为 "
+                                        + allowedTools.stream().sorted().toList(),
+                        0L,
+                        false,
+                        List.of()))
+                .toList();
     }
 
     private void injectPendingLspDiagnostics(PrintStream out) {
@@ -481,6 +547,10 @@ public class SubAgent {
 
         if (invocations.size() > 1) {
             log.info("[{}] executing {} tool calls in parallel", name, invocations.size());
+        }
+        List<ToolExecutionResult> denied = denyDisallowedTools(invocations);
+        if (denied != null) {
+            return denied;
         }
         return activeToolPolicy.execute(toolRegistry, invocations, toolExposure);
     }
@@ -532,7 +602,6 @@ public class SubAgent {
             case "list_dir" -> "📂 列出 " + count + " 个目录";
             case "execute_command" -> "⚡ 执行 " + count + " 条命令";
             case "create_project" -> "🏗️ 创建 " + count + " 个项目";
-            case "search_code" -> "🔍 搜索代码 " + count + " 次";
             case "web_search" -> "🌐 联网搜索 " + count + " 次";
             case "web_fetch" -> "📰 抓取 " + count + " 个网页";
             case "save_memory" -> "💾 保存长期记忆 " + count + " 条";
@@ -557,7 +626,7 @@ public class SubAgent {
                 case "read_file", "write_file", "list_dir" -> "path";
                 case "execute_command" -> "command";
                 case "create_project" -> "name";
-                case "search_code", "web_search" -> "query";
+                case "web_search" -> "query";
                 case "web_fetch" -> "url";
                 case "save_memory" -> "fact";
                 default -> null;
@@ -664,19 +733,14 @@ public class SubAgent {
 
         private String reasoningLabel() {
             return switch (role) {
-                case PLANNER -> "规划思考";
-                case WORKER -> "执行思考";
-                case REVIEWER -> "审查思考";
+                case EXPLORER -> "探索思考";
             };
         }
 
         private String contentLabel() {
-            // 故意区分：PLANNER/REVIEWER 不调用工具，content 一定是最终输出，用"结果"；
-            // WORKER 可能在 tool_calls 前先 narrate，用"输出"避免"结果"暗示已经完成。
             return switch (role) {
-                case PLANNER -> "规划结果";
-                case WORKER -> "执行输出";
-                case REVIEWER -> "审查结果";
+                // EXPLORER 可能先叙述再调工具，用"输出"而不是"结果"，避免暗示已经完成。
+                case EXPLORER -> "探索输出";
             };
         }
 

@@ -6,6 +6,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ConversationSnapshotTest {
 
+    /**
+     * 追加用户与助手消息到快照。
+     */
     @Test
     void appendsUserAndAssistantMessages() {
         ConversationSnapshot snapshot = new ConversationSnapshot("test-session");
@@ -22,6 +25,9 @@ class ConversationSnapshotTest {
         assertEquals("Hi there!", snapshot.getMessages().get(1).content());
     }
 
+    /**
+     * 会话 id 唯一。
+     */
     @Test
     void generatesUniqueSessionIds() {
         String id1 = ConversationSnapshot.generateSessionId();

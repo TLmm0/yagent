@@ -18,6 +18,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class AuditLogTest {
 
+    /**
+     * 审计条目以 JSONL 逐行写入当天的文件。
+     */
     @Test
     void writesEntryAsJsonLineToTodayFile(@TempDir Path tempDir) throws Exception {
         AuditLog log = new AuditLog(tempDir);
@@ -33,6 +36,9 @@ class AuditLogTest {
         assertTrue(lines.get(0).contains("\"outcome\":\"allow\""));
     }
 
+    /**
+     * 所有结果类型都能记录。
+     */
     @Test
     void recordsAllOutcomeKinds(@TempDir Path tempDir) {
         AuditLog log = new AuditLog(tempDir);
@@ -49,6 +55,9 @@ class AuditLogTest {
         assertEquals("error", recent.get(3).outcome());
     }
 
+    /**
+     * 浏览器相关元数据可写可读。
+     */
     @Test
     void writesAndReadsBrowserMetadata(@TempDir Path tempDir) {
         AuditLog log = new AuditLog(tempDir);
@@ -66,6 +75,10 @@ class AuditLogTest {
         assertEquals("https://github.com/settings/profile", entry.metadata().targetUrl());
     }
 
+    /**
+     * 能读旧版七字段格式的审计记录。
+     * 向后兼容：升级后不能读不了历史审计。
+     */
     @Test
     void readsOldSevenFieldAuditJson(@TempDir Path tempDir) throws Exception {
         String today = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
@@ -81,6 +94,9 @@ class AuditLogTest {
         assertNull(entry.metadata());
     }
 
+    /**
+     * 读取最近 N 条。
+     */
     @Test
     void readRecentReturnsLastN(@TempDir Path tempDir) {
         AuditLog log = new AuditLog(tempDir);
@@ -94,12 +110,19 @@ class AuditLogTest {
         assertTrue(recent.get(2).args().contains("\"i\":9"));
     }
 
+    /**
+     * 文件不存在时返回空列表，不抛异常。
+     */
     @Test
     void readRecentReturnsEmptyWhenFileMissing(@TempDir Path tempDir) {
         AuditLog log = new AuditLog(tempDir);
         assertTrue(log.readRecent(5).isEmpty());
     }
 
+    /**
+     * 超大参数截断后再写入。
+     * 避免一次大文件写入把审计日志撑爆。
+     */
     @Test
     void truncatesOversizedArgs(@TempDir Path tempDir) {
         AuditLog log = new AuditLog(tempDir);
@@ -113,6 +136,10 @@ class AuditLogTest {
         assertTrue(entry.args().length() < big.length());
     }
 
+    /**
+     * 写入前脱敏，API Key 之类不能落进审计文件。
+     * 审计日志会长期留存，泄漏面比内存里大得多。
+     */
     @Test
     void sanitizesSecretsBeforeWriting(@TempDir Path tempDir) {
         AuditLog log = new AuditLog(tempDir);
@@ -128,6 +155,10 @@ class AuditLogTest {
         assertTrue(entry.args().contains("***"));
     }
 
+    /**
+     * 并发写入不会互相穿插成半行。
+     * 并行工具执行下多个线程会同时写审计，交错会毁掉 JSONL 格式。
+     */
     @Test
     void concurrentWritesDoNotInterleave(@TempDir Path tempDir) throws Exception {
         AuditLog log = new AuditLog(tempDir);
@@ -165,6 +196,9 @@ class AuditLogTest {
         }
     }
 
+    /**
+     * null 条目被忽略，不写入也不崩。
+     */
     @Test
     void ignoresNullEntry(@TempDir Path tempDir) {
         AuditLog log = new AuditLog(tempDir);

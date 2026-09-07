@@ -18,6 +18,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AgentBudgetFinalizationTest {
 
+    /**
+     * 轮数上限触发后，用一次不带工具的调用做收尾总结。
+     * 不带工具是关键：否则模型会继续发起调用，永远收不了尾。
+     */
     @Test
     void explicitIterationLimitUsesOneToolFreeFinalizationCall(@TempDir Path tempDir) {
         String old = System.getProperty("paicli.react.hard.max.iterations");

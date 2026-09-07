@@ -7,6 +7,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WechatCommandParserTest {
+    /**
+     * 控制类命令直通处理，不进任务队列。
+     * 比如查状态、取消 —— 排队会让它们失去意义。
+     */
     @Test
     void parsesBypassControlCommands() {
         WechatCommandParser.Command stop = WechatCommandParser.parse("/stop");
@@ -18,6 +22,9 @@ class WechatCommandParserTest {
         assertTrue(status.bypassQueue());
     }
 
+    /**
+     * 业务类命令进队列排队执行。
+     */
     @Test
     void parsesQueuedBusinessCommands() {
         WechatCommandParser.Command compact = WechatCommandParser.parse("/compact");
@@ -25,6 +32,9 @@ class WechatCommandParserTest {
         assertFalse(compact.bypassQueue());
     }
 
+    /**
+     * 未知斜杠命令拒绝。
+     */
     @Test
     void rejectsUnknownSlashCommands() {
         WechatCommandParser.Command command = WechatCommandParser.parse("/mcp restart chrome-devtools");

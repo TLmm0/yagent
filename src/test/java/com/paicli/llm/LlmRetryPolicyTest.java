@@ -21,6 +21,10 @@ class LlmRetryPolicyTest {
     private static final Clock FIXED_CLOCK = Clock.fixed(
             Instant.parse("2026-07-23T00:00:00Z"), ZoneOffset.UTC);
 
+    /**
+     * 指数退避加有界抖动。
+     * 抖动避免多个并发请求在同一时刻一起重试，把服务端再打垮一次。
+     */
     @Test
     void appliesExponentialBackoffWithBoundedJitter() {
         LlmRetryPolicy policy = policy(4, 500L, 10_000L, 0.5d);
@@ -30,6 +34,10 @@ class LlmRetryPolicyTest {
         assertEquals(2_000L, policy.delayMillis(3, null));
     }
 
+    /**
+     * 遵守 Retry-After（秒数与 HTTP 日期两种格式），但有安全上限。
+     * 上限防止服务端返回一个荒谬的等待时间把客户端挂死。
+     */
     @Test
     void honorsRetryAfterSecondsAndHttpDateWithinSafetyCap() {
         LlmRetryPolicy policy = policy(3, 500L, 30_000L, 0.5d);
@@ -40,6 +48,9 @@ class LlmRetryPolicyTest {
         assertEquals(30_000L, policy.delayMillis(1, "120"));
     }
 
+    /**
+     * 区分临时性与永久性失败。
+     */
     @Test
     void classifiesTransientAndPermanentFailures() {
         LlmRetryPolicy policy = policy(3, 0L, 0L, 0.5d);
@@ -55,6 +66,10 @@ class LlmRetryPolicyTest {
         assertFalse(policy.isRetryableFailure(new IOException("Canceled")));
     }
 
+    /**
+     * 用户取消时退避等待立即中断。
+     * 否则按了取消还要等几十秒才停。
+     */
     @Test
     void retrySleepStopsWhenCancellationIsRequested() {
         AtomicBoolean cancelled = new AtomicBoolean(true);

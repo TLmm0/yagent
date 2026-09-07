@@ -25,6 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class InlineRendererTest {
 
+    /**
+     * 支持 ANSI 的终端才启用底部状态栏。
+     */
     @Test
     void onAnsiTerminalEnablesStatusBar() {
         Terminal terminal = Mockito.mock(Terminal.class);
@@ -41,6 +44,10 @@ class InlineRendererTest {
         }
     }
 
+    /**
+     * 终端过小时自动关闭状态栏。
+     * 窄小终端上状态栏会挤掉正文，不如不显示。
+     */
     @Test
     void onSmallTerminalDisablesStatusBar() {
         Terminal terminal = Mockito.mock(Terminal.class);
@@ -58,6 +65,9 @@ class InlineRendererTest {
         }
     }
 
+    /**
+     * 没有 LineReader 接管时，stream() 直接返回 System.out。
+     */
     @Test
     void streamReturnsSystemOut() {
         Terminal terminal = Mockito.mock(Terminal.class);
@@ -72,6 +82,10 @@ class InlineRendererTest {
         }
     }
 
+    /**
+     * LineReader 正在 readLine 时，输出必须走 printAbove。
+     * 直接写 stdout 会和输入行抢光标，把提示符冲乱。
+     */
     @Test
     void streamUsesPrintAboveWhenLineReaderIsReading() {
         Terminal terminal = Mockito.mock(Terminal.class);
@@ -95,6 +109,9 @@ class InlineRendererTest {
         }
     }
 
+    /**
+     * 流式代码块在 printAbove 路径下也要折叠成标题行。
+     */
     @Test
     void streamedCodeBlockUsesCollapsedHeaderWithPrintAbove() {
         Terminal terminal = Mockito.mock(Terminal.class);
@@ -126,6 +143,9 @@ class InlineRendererTest {
         }
     }
 
+    /**
+     * 提示符保持在 transcript 流里，不被重绘挤走。
+     */
     @Test
     void inlineRendererKeepsPromptInTranscriptFlow() {
         Terminal terminal = Mockito.mock(Terminal.class);
@@ -157,6 +177,10 @@ class InlineRendererTest {
         }
     }
 
+    /**
+     * thinking 面板渲染推理内容，结束后能清理干净。
+     * 只清自己刚打的那几行，不能用整屏刷新去覆盖上方的 transcript。
+     */
     @Test
     void thinkingPanelRendersJLineActivityReasoningAndClears() {
         Terminal terminal = Mockito.mock(Terminal.class);
@@ -194,6 +218,10 @@ class InlineRendererTest {
         }
     }
 
+    /**
+     * 不可取消的工作不显示取消提示。
+     * 别给用户一个按了没用的操作。
+     */
     @Test
     void activityPanelOmitsCancelHintForNonCancelableWork() {
         Terminal terminal = Mockito.mock(Terminal.class);
@@ -226,6 +254,9 @@ class InlineRendererTest {
         }
     }
 
+    /**
+     * 有确定进度的工作显示进度条和取消提示。
+     */
     @Test
     void activityPanelShowsDeterminateProgressAndCancelHint() {
         Terminal terminal = Mockito.mock(Terminal.class);
@@ -259,6 +290,9 @@ class InlineRendererTest {
         }
     }
 
+    /**
+     * 折叠/展开最后一个工具块时，只重绘该块周围的 transcript。
+     */
     @Test
     void toggleLastBlockRedrawsTranscriptAroundToolBlock() {
         Terminal terminal = Mockito.mock(Terminal.class);
@@ -287,6 +321,10 @@ class InlineRendererTest {
         }
     }
 
+    /**
+     * 重复 close 不出错。
+     * 关闭路径可能被 shutdown hook 和正常退出各调一次。
+     */
     @Test
     void closeIsIdempotent() {
         Terminal terminal = Mockito.mock(Terminal.class);
@@ -299,6 +337,9 @@ class InlineRendererTest {
         renderer.close();
     }
 
+    /**
+     * 审批提示委托给回退处理器。
+     */
     @Test
     void promptApprovalDelegatesToFallback() {
         Terminal terminal = Mockito.mock(Terminal.class);
@@ -318,6 +359,9 @@ class InlineRendererTest {
         }
     }
 
+    /**
+     * 命令面板在无输入时返回 -1（表示未选择）。
+     */
     @Test
     void openPaletteReturnsMinusOneOnNoInput() {
         Terminal terminal = Mockito.mock(Terminal.class);
@@ -336,6 +380,10 @@ class InlineRendererTest {
         return new LlmClient.ToolCall(name + "-id", new LlmClient.ToolCall.Function(name, args));
     }
 
+    /**
+     * 流式输出的代码块默认折叠成可展开的标题行。
+     * 长代码块会把对话流冲垮，默认折叠。
+     */
     @Test
     void streamedCodeBlockCollapsesIntoFoldableHeader() {
         Terminal terminal = Mockito.mock(Terminal.class);
@@ -368,6 +416,9 @@ class InlineRendererTest {
         }
     }
 
+    /**
+     * 重绘时代码块能切换到展开态。
+     */
     @Test
     void streamedCodeBlockTogglesToExpandedOnRedraw() {
         Terminal terminal = Mockito.mock(Terminal.class);
@@ -395,6 +446,9 @@ class InlineRendererTest {
         }
     }
 
+    /**
+     * 非代码的流式文本照常直通输出，不受折叠逻辑影响。
+     */
     @Test
     void nonCodeStreamingTextStillFlowsThrough() {
         Terminal terminal = Mockito.mock(Terminal.class);

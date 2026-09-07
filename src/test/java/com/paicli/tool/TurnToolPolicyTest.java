@@ -25,6 +25,10 @@ class TurnToolPolicyTest {
     private static final String HALLUCINATED_URL =
             "https://mp.weixin.qq.com/s/X1kQ_5tHZgO-zJfQrN1z2g";
 
+    /**
+     * 顶层输入只是一个标题时不暴露任何工具，且模型硬编出来的调用一律被拦。
+     * 场景：用户只粘了一条新闻标题，没有动作/问题/目标 —— 三次幻觉调用全部返回 [NO_ACTION]，registry 一次都没被执行。
+     */
     @Test
     void bareHeadlineExposesNoToolsAndBlocksEveryHallucinatedCall() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput(INCIDENT_TITLE);
@@ -44,6 +48,10 @@ class TurnToolPolicyTest {
         assertTrue(results.stream().allMatch(result -> result.result().contains("[NO_ACTION]")));
     }
 
+    /**
+     * 标题里出现的动词（打开、看看…）不能被误判成用户下达的指令。
+     * 场景：标题正文本身含动作词，仍必须判为不可执行。
+     */
     @Test
     void headlineWordsDoNotBecomeCommands() {
         List<String> headlines = List.of(
@@ -59,6 +67,10 @@ class TurnToolPolicyTest {
         }
     }
 
+    /**
+     * web_search 的结构化结果可以为下一轮授信 URL，但只授信那个精确 URL。
+     * 场景：第一轮只露 web_search（web_fetch 尚未授信）→ 搜到结果后第二轮才露 web_fetch → 抓已授信 URL 成功、抓模型猜的 URL 被 [UNGROUNDED_URL] 拦下。
+     */
     @Test
     void explicitSearchCanGroundOnlyTheExactUrlForTheNextIteration() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("帮我搜索这个标题的原文");
@@ -89,6 +101,10 @@ class TurnToolPolicyTest {
         assertEquals(2, registry.executed.size());
     }
 
+    /**
+     * 搜索结果里对 query 的回显不构成 URL 授信来源。
+     * 场景：模型把猜的 URL 塞进 query，搜索引擎原样回显 —— 不能借这个把幻觉 URL 洗白。
+     */
     @Test
     void searchQueryEchoCannotLaunderAModelGuessedUrl() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("帮我搜索这个标题的原文");
@@ -111,6 +127,9 @@ class TurnToolPolicyTest {
         assertEquals(1, registry.executed.size());
     }
 
+    /**
+     * 带类型的搜索元数据里，只有结构化结果字段可授信，query 回显字段不行。
+     */
     @Test
     void typedSearchMetadataDoesNotTrustQueryEchoes() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("帮我搜索这个标题的原文");
@@ -140,6 +159,10 @@ class TurnToolPolicyTest {
         assertEquals("fetched", allowed.get(0).result());
     }
 
+    /**
+     * 搜索返回的非结构化正文/snippet 与转义后的 query 都不能凭空造出 URL 授信。
+     * 场景：StepSearch MCP 这类返回纯文本的 provider。
+     */
     @Test
     void unstructuredSearchTextAndEscapedQueryCannotMintUrlAuthority() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("帮我搜索这个标题的原文");
@@ -159,6 +182,9 @@ class TurnToolPolicyTest {
         assertTrue(fetch.get(0).result().contains("[UNGROUNDED_URL]"));
     }
 
+    /**
+     * 用户当前这轮原文里出现的 URL 可以直接 web_fetch，不需要先搜索。
+     */
     @Test
     void currentUserUrlAllowsDirectFetch() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput(
@@ -174,6 +200,10 @@ class TurnToolPolicyTest {
         assertEquals(1, registry.executed.size());
     }
 
+    /**
+     * JSON 解码后的 URL 必须和用户给的完全一致才放行。
+     * 场景：防止靠 URL 编码变形绕过授信比对。
+     */
     @Test
     void decodedJsonUrlMustMatchTheExactUserProvidedUrl() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput(
@@ -193,6 +223,9 @@ class TurnToolPolicyTest {
         assertEquals(1, registry.executed.size());
     }
 
+    /**
+     * 纯本地任务不受联网授信规则影响，write_file 这类本地工具照常暴露与执行。
+     */
     @Test
     void explicitLocalTaskStillExposesAndExecutesLocalTools() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("写一个有语法问题的 Java 文件");
@@ -208,6 +241,10 @@ class TurnToolPolicyTest {
         assertEquals(1, registry.executed.size());
     }
 
+    /**
+     * 常见中文祈使句和疑问句必须判为可执行，不能被「只是个标题」这条规则误伤。
+     * 回归防线：actionable 判定过严会让正常任务拿不到任何工具。
+     */
     @Test
     void commonChineseCommandsAndQuestionsRemainActionable() {
         List<String> commands = List.of(
@@ -229,6 +266,9 @@ class TurnToolPolicyTest {
         }
     }
 
+    /**
+     * 先搜索再改写的任务不能被当成纯本地任务而藏掉 web_search。
+     */
     @Test
     void explicitSearchBeforeRewriteIsNotMistakenForLocalOnlyWork() {
         for (String request : List.of(
@@ -241,6 +281,10 @@ class TurnToolPolicyTest {
         }
     }
 
+    /**
+     * 本地工具（read_file 等）输出里的 URL 不构成授信来源。
+     * 场景：代码或文档里写着的链接，不等于用户要访问它。
+     */
     @Test
     void localToolOutputCannotGroundAUrl() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("读取 README.md 并总结");
@@ -256,6 +300,10 @@ class TurnToolPolicyTest {
         assertFalse(secondExposure.advertisedNames().contains("mcp__chrome-devtools__new_page"));
     }
 
+    /**
+     * 请求里提到浏览器相关代码/文件名，不等于要操作浏览器。
+     * 场景：让我看看 BrowserGuard 的实现 —— 该露的是文件读取工具，不是浏览器工具。
+     */
     @Test
     void browserCodeReferencesDoNotExposeBrowserCapabilities() {
         for (String request : List.of("修复 browser 模块", "分析 Chrome DevTools MCP")) {
@@ -266,6 +314,10 @@ class TurnToolPolicyTest {
         }
     }
 
+    /**
+     * 有授信 URL 时先只露导航（new_page），导航成功后才解锁读取（take_snapshot）。
+     * 分级暴露：没到那一步的能力一律不给，click 这类写操作始终不露。
+     */
     @Test
     void groundedUrlOnlyOpensBrowserNavigationUntilNavigationSucceeds() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("打开并总结 https://example.com/article");
@@ -288,6 +340,10 @@ class TurnToolPolicyTest {
         assertFalse(secondExposure.advertisedNames().contains("mcp__chrome-devtools__click"));
     }
 
+    /**
+     * 泛泛的浏览器请求且没有 URL 时，不能去窥探用户已打开的标签页。
+     * 隐私边界：这种情况只该给 web_search。
+     */
     @Test
     void genericBrowserRequestWithoutUrlCannotInspectExistingTabs() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("用浏览器看看这个公众号文章");
@@ -298,6 +354,10 @@ class TurnToolPolicyTest {
                 .noneMatch(name -> name.contains("chrome-devtools")));
     }
 
+    /**
+     * 浏览器返回的页面内容/标签列表不能为其它 URL 授信。
+     * 场景：快照里出现的第三方链接不等于用户要访问它。
+     */
     @Test
     void browserResultCannotGroundUrlsFromOtherTabs() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("打开并总结 https://example.com/article");
@@ -322,6 +382,10 @@ class TurnToolPolicyTest {
         assertEquals(1, registry.executed.size());
     }
 
+    /**
+     * 用户明确说了要看当前标签页，才解锁 list_pages / select_page / take_snapshot。
+     * 仍然不解锁 click 这类写操作。
+     */
     @Test
     void explicitlyRequestedCurrentTabMayExposeSessionReadTools() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("查看当前标签页的内容");
@@ -333,6 +397,10 @@ class TurnToolPolicyTest {
         assertFalse(exposure.advertisedNames().contains("mcp__chrome-devtools__click"));
     }
 
+    /**
+     * shared 模式下且 agent 没有自己的页面时，只给读操作，不给导航和写操作。
+     * 另外此时露 browser_disconnect 而不露 browser_connect（已经连着了）。
+     */
     @Test
     void sharedSessionWithoutOwnedPageAllowsExplicitReadsButNotNavigationOrWrites() {
         TurnToolPolicy.ToolExposure exposure = TurnToolPolicy.fromUserInput(
@@ -347,6 +415,10 @@ class TurnToolPolicyTest {
         assertFalse(exposure.advertisedNames().contains("browser_connect"));
     }
 
+    /**
+     * shared 模式下 agent 还没有自己的页面时，用 new_page 而不是 navigate_page。
+     * 避免把用户正在看的标签页导航走。
+     */
     @Test
     void sharedSessionUsesNewPageWhenNoAgentOwnedCurrentPageExists() {
         TurnToolPolicy.ToolExposure exposure = TurnToolPolicy.fromUserInput(
@@ -357,6 +429,9 @@ class TurnToolPolicyTest {
         assertFalse(exposure.advertisedNames().contains("mcp__chrome-devtools__take_snapshot"));
     }
 
+    /**
+     * 用户顶层明确说回到上一页、看看有哪些标签时，对应能力要放出来。
+     */
     @Test
     void topLevelHistoryAndTabManagementPhrasesAreActionable() {
         TurnToolPolicy.ToolExposure history = TurnToolPolicy.fromUserInput(
@@ -369,6 +444,9 @@ class TurnToolPolicyTest {
         assertTrue(tabs.advertisedNames().contains("mcp__chrome-devtools__select_page"));
     }
 
+    /**
+     * 读到登录墙时可以露 browser_connect（复用用户登录态），但不因此解锁窥探其它标签。
+     */
     @Test
     void loginPageReadEnablesBrowserConnectWithoutOpeningOtherTabs() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("打开 https://example.com/private");
@@ -393,6 +471,10 @@ class TurnToolPolicyTest {
         assertFalse(loginExposure.advertisedNames().contains("mcp__chrome-devtools__select_page"));
     }
 
+    /**
+     * 页面正文里偶然出现「登录后」字样，不构成需要连接浏览器的信号。
+     * 反例防线：避免被页面内容诱导切到 shared 模式。
+     */
     @Test
     void ordinaryPageTextMentioningAfterLoginDoesNotEnableBrowserConnect() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("打开 https://example.com/help");
@@ -409,6 +491,9 @@ class TurnToolPolicyTest {
         assertFalse(policy.expose(definitions()).advertisedNames().contains("browser_connect"));
     }
 
+    /**
+     * 浏览器后退/前进不需要新的授信 URL —— 它不产生新的访问目标。
+     */
     @Test
     void browserHistoryNavigationDoesNotRequireANewUrl() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("打开 https://example.com/article");
@@ -429,6 +514,9 @@ class TurnToolPolicyTest {
         assertEquals(2, registry.executed.size());
     }
 
+    /**
+     * 用户明确要求的那个浏览器控制动作才露出来，不搭售其它控制能力。
+     */
     @Test
     void explicitBrowserControlRequestsExposeOnlyRequestedControls() {
         TurnToolPolicy.ToolExposure connect = TurnToolPolicy.fromUserInput("连接 Chrome 浏览器")
@@ -446,6 +534,9 @@ class TurnToolPolicyTest {
                 .advertisedNames().contains("browser_status"));
     }
 
+    /**
+     * chrome:// 这类特殊 URL 同样要走授信检查，缺 URL 照样拒。
+     */
     @Test
     void chromeUrlNavigationStillRejectsMissingUrl() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("查看当前标签页的内容");
@@ -460,6 +551,10 @@ class TurnToolPolicyTest {
         assertTrue(registry.executed.isEmpty());
     }
 
+    /**
+     * Playwright 系 MCP 工具名要被正确归类成导航类还是读取类。
+     * 不同 MCP server 的工具命名不同，分级暴露依赖这个分类正确。
+     */
     @Test
     void playwrightActualNavigationAndReadAliasesAreClassified() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("打开并分析 https://example.com/app");
@@ -484,6 +579,9 @@ class TurnToolPolicyTest {
         assertFalse(back.get(0).result().contains("[UNGROUNDED_URL]"));
     }
 
+    /**
+     * Playwright 的标签读取意图只放行 list / select，不放行其它标签操作。
+     */
     @Test
     void playwrightTabsReadIntentAllowsOnlyListAndSelectActions() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("查看当前标签页的内容");
@@ -500,6 +598,9 @@ class TurnToolPolicyTest {
         assertTrue(close.get(0).result().contains("[TOOL_NOT_ADVERTISED]"));
     }
 
+    /**
+     * 用户明确选定某个共享标签后解锁读，但仍不解锁写。
+     */
     @Test
     void selectingAnExplicitSharedTabEnablesReadsButNotWrites() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("切换到第2个标签页", true, false);
@@ -515,6 +616,10 @@ class TurnToolPolicyTest {
         assertFalse(second.advertisedNames().contains("mcp__chrome-devtools__navigate_page"));
     }
 
+    /**
+     * 不认识的浏览器 server 工具在交互意图下保持隐藏。
+     * 默认拒绝：分类不出来的能力宁可不给。
+     */
     @Test
     void unknownBrowserServerToolStaysHiddenForInteractionIntent() {
         TurnToolPolicy.ToolExposure exposure = TurnToolPolicy.fromUserInput(
@@ -522,6 +627,10 @@ class TurnToolPolicyTest {
         assertFalse(exposure.advertisedNames().contains("mcp__browser__unknown_mutation"));
     }
 
+    /**
+     * 并行分支之间不共享各自发现的 URL 授信。
+     * 隔离性：A 分支搜到的链接不能让 B 分支直接抓取。
+     */
     @Test
     void parallelForksDoNotShareDiscoveredUrls() {
         TurnToolPolicy base = TurnToolPolicy.fromUserInput("帮我搜索这个标题的原文");
@@ -539,6 +648,10 @@ class TurnToolPolicyTest {
         assertFalse(secondBranch.expose(definitions()).advertisedNames().contains("web_fetch"));
     }
 
+    /**
+     * 同级分支争用浏览器时按租约串行化，释放后下一个才能拿到。
+     * 浏览器是独占资源，并行工具执行下必须排队。
+     */
     @Test
     void siblingBranchesSerializeBrowserUseUntilTheLeaseIsReleased() throws Exception {
         TurnToolPolicy root = TurnToolPolicy.fromUserInput(
@@ -592,6 +705,10 @@ class TurnToolPolicyTest {
         }
     }
 
+    /**
+     * 下游任务可以继承上游经 web_search 验证过的 URL 上下文，但不继承浏览器状态。
+     * 对应提示词里那条：依赖分支显式列出的已验证 URL 可用。
+     */
     @Test
     void dependencyMayInheritTypedSearchContextWithoutSharingBrowserState() {
         TurnToolPolicy root = TurnToolPolicy.fromUserInput("帮我搜索并抓取目标文章");
@@ -618,6 +735,10 @@ class TurnToolPolicyTest {
         assertFalse(sibling.expose(definitions()).advertisedNames().contains("web_fetch"));
     }
 
+    /**
+     * 用户说了不许联网时，继承来的搜索上下文也不能翻案。
+     * 用户约束优先级最高。
+     */
     @Test
     void inheritedSearchContextCannotOverrideExplicitNoWeb() {
         TurnToolPolicy source = TurnToolPolicy.fromUserInput("帮我搜索目标文章");
@@ -634,6 +755,9 @@ class TurnToolPolicyTest {
         assertFalse(noWeb.expose(definitions()).advertisedNames().contains("web_fetch"));
     }
 
+    /**
+     * 用户说不许联网时，即便他自己给了 URL、或命令本身要联网，也一律不放行。
+     */
     @Test
     void explicitNoWebOverridesAProvidedUrlAndNetworkCommand() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput(
@@ -650,6 +774,9 @@ class TurnToolPolicyTest {
         assertTrue(results.stream().allMatch(result -> result.result().contains("[WEB_FORBIDDEN]")));
     }
 
+    /**
+     * 各种别上网、不要联网的常见说法都要能识别并藏掉全部外部工具。
+     */
     @Test
     void commonNoWebPhrasesHideExternalTools() {
         for (String request : List.of(
@@ -674,6 +801,10 @@ class TurnToolPolicyTest {
         }
     }
 
+    /**
+     * 只说了不要联网但没给任务时，本地工具也不该暴露。
+     * 它仍然是一个没有动作目标的输入。
+     */
     @Test
     void aNoWebConstraintWithoutATaskDoesNotExposeLocalTools() {
         for (String request : List.of("不要联网", "请别用浏览器", "offline only")) {

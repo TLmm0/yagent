@@ -22,6 +22,9 @@ import static org.junit.jupiter.api.Assertions.*;
 class McpToolRegistrationTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * 注册 MCP 工具并把调用路由到对应 invoker。
+     */
     @Test
     void registersAndRoutesMcpToolToInvoker(@TempDir Path tempDir) throws Exception {
         withAuditDir(tempDir, () -> {
@@ -35,6 +38,10 @@ class McpToolRegistrationTest {
         });
     }
 
+    /**
+     * 结构化 MCP 输出经过批量执行后不丢失。
+     * 批量执行会重新包装结果，图片等结构化内容容易在这一步被压成纯文本。
+     */
     @Test
     void structuredMcpOutputSurvivesBatchExecution(@TempDir Path tempDir) throws Exception {
         withAuditDir(tempDir, () -> {
@@ -52,6 +59,10 @@ class McpToolRegistrationTest {
         });
     }
 
+    /**
+     * 注销要从工具表和定义列表两处都移除。
+     * 只删一处会导致模型看得见但调不动。
+     */
     @Test
     void unregisterRemovesMcpToolFromBothViews(@TempDir Path tempDir) throws Exception {
         withAuditDir(tempDir, () -> {
@@ -65,6 +76,9 @@ class McpToolRegistrationTest {
         });
     }
 
+    /**
+     * invoker 抛异常时报告为工具错误，registry 不崩。
+     */
     @Test
     void invokerExceptionsAreReportedAsToolErrorWithoutCrashingRegistry(@TempDir Path tempDir) throws Exception {
         withAuditDir(tempDir, () -> {
@@ -78,6 +92,9 @@ class McpToolRegistrationTest {
         });
     }
 
+    /**
+     * 注册时的 null 参数被拒绝。
+     */
     @Test
     void registerMcpToolRejectsNullArgs(@TempDir Path tempDir) throws Exception {
         withAuditDir(tempDir, () -> {
@@ -89,6 +106,10 @@ class McpToolRegistrationTest {
         });
     }
 
+    /**
+     * 按 server 替换工具集是原子的，且只影响该 server。
+     * 重启单个 server 不能波及其它 server 的工具。
+     */
     @Test
     void replaceMcpToolsForServerAtomicallyReplacesOnlyThatServer(@TempDir Path tempDir) throws Exception {
         withAuditDir(tempDir, () -> {

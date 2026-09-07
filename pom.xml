@@ -36,6 +36,14 @@
             <version>4.12.0</version>
         </dependency>
 
+        <!-- Anthropic 官方 SDK：Messages API 与 OpenAI-compatible 是两套 wire format，
+             流式事件（content_block_start/delta/stop）状态机交给 SDK 处理，不手写解析。 -->
+        <dependency>
+            <groupId>com.anthropic</groupId>
+            <artifactId>anthropic-java</artifactId>
+            <version>2.34.0</version>
+        </dependency>
+
         <!-- 日志 -->
         <dependency>
             <groupId>ch.qos.logback</groupId>
@@ -203,6 +211,10 @@
                                 <exclude>**/mcp/transport/StreamableHttpTransportTest.java</exclude>
                                 <exclude>**/tool/ToolRegistryTest.java</exclude>
                                 <exclude>**/web/WebFetcherTest.java</exclude>
+                                <!-- 手工断点用的对话调试台：会真的联网、真的计费，不进任何自动回归 -->
+                                <exclude>**/cli/AgentPlaygroundTest.java</exclude>
+                                <!-- 端到端代码检索评测要调真实模型，不属于回归测试。 -->
+                                <exclude>**/tool/CodeSearchEndToEndEvalTest.java</exclude>
                             </excludes>
                         </configuration>
                     </plugin>

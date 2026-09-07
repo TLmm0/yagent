@@ -15,6 +15,10 @@ class McpClientTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * 初始化要发握手请求，并在收到响应后补发 initialized 通知。
+     * 少发这条通知，不少 server 会一直不进入就绪态。
+     */
     @Test
     void initializeSendsHandshakeAndInitializedNotification() throws Exception {
         InMemoryTransport transport = new InMemoryTransport()
@@ -32,6 +36,10 @@ class McpClientTest {
         client.close();
     }
 
+    /**
+     * server 的工具列表转换成带 mcp__{server}__{tool} 命名空间的描述符。
+     * 加前缀是为了和内置工具区分，也是审批策略识别 MCP 的依据。
+     */
     @Test
     void listToolsConvertsServerToolsToNamespacedDescriptors() throws Exception {
         String toolsResponseJson = """
@@ -60,6 +68,10 @@ class McpClientTest {
         client.close();
     }
 
+    /**
+     * 工具 schema 里的 $ref 和 anyOf 要被清洗掉。
+     * 很多模型不接受这类复合 schema，不清洗会导致整个请求 400。
+     */
     @Test
     void listToolsSanitizesSchemaRefAndAnyOf() throws Exception {
         String toolsResponseJson = """
@@ -97,6 +109,9 @@ class McpClientTest {
         client.close();
     }
 
+    /**
+     * 调用返回的文本内容被格式化后交给模型。
+     */
     @Test
     void callToolReturnsFormattedTextContent() throws Exception {
         InMemoryTransport transport = new InMemoryTransport()
@@ -117,6 +132,9 @@ class McpClientTest {
         client.close();
     }
 
+    /**
+     * 调用结果里的图片内容要能带出来（用于截图类工具）。
+     */
     @Test
     void callToolOutputCarriesImageContent() throws Exception {
         InMemoryTransport transport = new InMemoryTransport()
@@ -138,6 +156,10 @@ class McpClientTest {
         client.close();
     }
 
+    /**
+     * server 标记 isError 的结果加显式错误前缀。
+     * 否则模型会把错误信息当成正常结果继续推理。
+     */
     @Test
     void callToolWrapsIsErrorWithExplicitPrefix() throws Exception {
         InMemoryTransport transport = new InMemoryTransport()
@@ -157,6 +179,9 @@ class McpClientTest {
         client.close();
     }
 
+    /**
+     * 非文本内容有兜底表示，不会丢失或崩溃。
+     */
     @Test
     void callToolFallsBackForNonTextContent() throws Exception {
         InMemoryTransport transport = new InMemoryTransport()
@@ -177,6 +202,10 @@ class McpClientTest {
         client.close();
     }
 
+    /**
+     * 初始化超时可通过系统属性调整。
+     * 首次 npx 拉包或 Chrome 冷启很慢时需要调长。
+     */
     @Test
     void initializeTimeoutCanBeOverriddenBySystemProperty() {
         String previous = System.getProperty("paicli.mcp.initialize.timeout.seconds");
@@ -192,6 +221,10 @@ class McpClientTest {
         }
     }
 
+    /**
+     * 关闭是尽力而为：server 不响应时不能把关闭流程阻塞住。
+     * 否则退出 CLI 时会卡死。
+     */
     @Test
     void closeIsBestEffortAndDoesNotBlockOnServerSilence() throws Exception {
         // close 不再发 shutdown notification（server 卡死时会让 PaiCLI 退出阻塞）。
@@ -213,6 +246,9 @@ class McpClientTest {
                 "close 不再发 shutdown 通知，sent 列表不应增长");
     }
 
+    /**
+     * 资源列表转换成内部结构。
+     */
     @Test
     void listResourcesConvertsServerResources() throws Exception {
         InMemoryTransport transport = new InMemoryTransport()
@@ -237,6 +273,10 @@ class McpClientTest {
         client.close();
     }
 
+    /**
+     * server 不支持 resources 时（method not found）按空列表处理，不当作错误。
+     * MCP 的能力是可选的，缺失是正常情况。
+     */
     @Test
     void listResourcesTreatsMethodNotFoundAsEmptyList() throws Exception {
         InMemoryTransport transport = new InMemoryTransport()
@@ -248,6 +288,9 @@ class McpClientTest {
         client.close();
     }
 
+    /**
+     * 读取资源返回文本内容。
+     */
     @Test
     void readResourceReturnsTextContents() throws Exception {
         InMemoryTransport transport = new InMemoryTransport()
@@ -266,6 +309,9 @@ class McpClientTest {
         client.close();
     }
 
+    /**
+     * prompts 列表格式化成摘要。
+     */
     @Test
     void listPromptsFormatsPromptSummaries() throws Exception {
         InMemoryTransport transport = new InMemoryTransport()

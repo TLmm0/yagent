@@ -10,6 +10,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class PaiCliHighlighterTest {
     private final PaiCliHighlighter highlighter = new PaiCliHighlighter();
 
+    /**
+     * 斜杠命令前缀高亮。
+     */
     @Test
     void highlightsSlashCommandPrefix() {
         AttributedString result = highlighter.highlight(null, "/model step");
@@ -19,6 +22,9 @@ class PaiCliHighlighterTest {
         assertDefault(result, 6);
     }
 
+    /**
+     * @image: 与剪贴板引用高亮。
+     */
     @Test
     void highlightsImageAndClipboardReferences() {
         AttributedString image = highlighter.highlight(null, "看 @image:<shot.png> 和 @clipboard");
@@ -27,6 +33,9 @@ class PaiCliHighlighterTest {
         assertStyled(image, image.toString().indexOf("@clipboard"));
     }
 
+    /**
+     * @ 引用高亮。
+     */
     @Test
     void highlightsAtReferences() {
         AttributedString result = highlighter.highlight(null, "读 @chrome-devtools:file:///tmp/a");
@@ -34,6 +43,10 @@ class PaiCliHighlighterTest {
         assertStyled(result, 2);
     }
 
+    /**
+     * 危险 shell 文本高亮警示。
+     * 在用户按回车之前就给出视觉提醒。
+     */
     @Test
     void highlightsDangerousShellText() {
         AttributedString result = highlighter.highlight(null, "执行 rm -rf /");
@@ -42,6 +55,9 @@ class PaiCliHighlighterTest {
         assertStyled(result, result.toString().indexOf("/"));
     }
 
+    /**
+     * 敏感词高亮。
+     */
     @Test
     void highlightsSensitiveWords() {
         AttributedString result = highlighter.highlight(null, "Authorization: Bearer abc");
@@ -50,6 +66,9 @@ class PaiCliHighlighterTest {
         assertStyled(result, result.toString().indexOf("Bearer"));
     }
 
+    /**
+     * 未闭合的图片尖括号标记出来。
+     */
     @Test
     void marksUnclosedImageAngle() {
         AttributedString result = highlighter.highlight(null, "看 @image:<shot.png");
@@ -57,6 +76,9 @@ class PaiCliHighlighterTest {
         assertStyled(result, result.toString().indexOf('<'));
     }
 
+    /**
+     * 空输入返回空样式串，不抛异常。
+     */
     @Test
     void emptyInputReturnsEmptyAttributedString() {
         AttributedString result = highlighter.highlight(null, "");

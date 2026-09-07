@@ -8,6 +8,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class BrowserConnectivityCheckTest {
 
+    /**
+     * /json/version 有响应时判定可连接。
+     */
     @Test
     void probeSucceedsWhenJsonVersionResponds() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
@@ -22,6 +25,9 @@ class BrowserConnectivityCheckTest {
         }
     }
 
+    /**
+     * HTTP 错误时判定不可连接。
+     */
     @Test
     void probeFailsForHttpError() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
@@ -35,6 +41,9 @@ class BrowserConnectivityCheckTest {
         }
     }
 
+    /**
+     * 非法端口直接拒绝，不发起探测。
+     */
     @Test
     void probeRejectsInvalidPort() {
         BrowserConnectivityCheck.ProbeResult result = new BrowserConnectivityCheck().probe(80);

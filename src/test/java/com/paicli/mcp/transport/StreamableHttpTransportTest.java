@@ -34,6 +34,9 @@ class StreamableHttpTransportTest {
         server.shutdown();
     }
 
+    /**
+     * 解析普通 JSON 响应并分发给监听者。
+     */
     @Test
     void parsesPlainJsonResponseAndDispatchesToListeners() throws Exception {
         server.enqueue(new MockResponse()
@@ -52,6 +55,9 @@ class StreamableHttpTransportTest {
         assertEquals("http", transport.transportName());
     }
 
+    /**
+     * 解析含多条 data 的 SSE 流。
+     */
     @Test
     void parsesSseStreamWithMultipleDataMessages() throws Exception {
         String sseBody = "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"step\":1}}\n\n"
@@ -72,6 +78,9 @@ class StreamableHttpTransportTest {
         assertEquals(2, received.get(1).path("result").path("step").asInt());
     }
 
+    /**
+     * 捕获并在后续请求里复用 session id header。
+     */
     @Test
     void capturesAndReusesSessionIdHeader() throws Exception {
         server.enqueue(new MockResponse()
@@ -94,6 +103,9 @@ class StreamableHttpTransportTest {
                 "拿到 session ID 后续请求必须带上");
     }
 
+    /**
+     * 关闭时带 session id 发 DELETE，通知 server 释放会话。
+     */
     @Test
     void closeIssuesDeleteWithSessionId() throws Exception {
         server.enqueue(new MockResponse()
@@ -114,6 +126,9 @@ class StreamableHttpTransportTest {
         assertEquals("session-xyz", deleteRequest.getHeader("Mcp-Session-Id"));
     }
 
+    /**
+     * 没有 session id 时跳过 DELETE。
+     */
     @Test
     void closeWithoutSessionIdSkipsDelete() throws Exception {
         // 没 send 过任何请求，自然没有 session
@@ -124,6 +139,9 @@ class StreamableHttpTransportTest {
         assertNull(server.takeRequest(500, TimeUnit.MILLISECONDS));
     }
 
+    /**
+     * 非成功响应抛 IOException。
+     */
     @Test
     void unsuccessfulResponseThrowsIoException() throws Exception {
         server.enqueue(new MockResponse().setResponseCode(401).setBody("unauthorized"));
@@ -136,6 +154,9 @@ class StreamableHttpTransportTest {
         assertTrue(ex.getMessage().contains("401"), "异常消息应含状态码: " + ex.getMessage());
     }
 
+    /**
+     * 自定义 header 透传给 server（远程 server 常需要 token）。
+     */
     @Test
     void customHeadersArePropagatedToServer() throws Exception {
         server.enqueue(new MockResponse()

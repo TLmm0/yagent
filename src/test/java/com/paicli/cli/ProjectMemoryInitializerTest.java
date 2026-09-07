@@ -14,6 +14,9 @@ class ProjectMemoryInitializerTest {
     @TempDir
     Path tempDir;
 
+    /**
+     * 生成简洁的项目记忆 PAI.md。
+     */
     @Test
     void generatesConcisePaiCliProjectMemory() throws Exception {
         Files.writeString(tempDir.resolve("README.md"), "# PaiCLI\n\nJava Agent CLI");
@@ -31,6 +34,10 @@ class ProjectMemoryInitializerTest {
         assertTrue(content.lines().count() < 45, content);
     }
 
+    /**
+     * 不带 --force 时不覆盖已有文件。
+     * PAI.md 里通常有人工编辑的团队约定，误覆盖代价高。
+     */
     @Test
     void doesNotOverwriteExistingFileWithoutForce() throws Exception {
         Files.writeString(tempDir.resolve("PAI.md"), "existing");
@@ -41,6 +48,9 @@ class ProjectMemoryInitializerTest {
         assertTrue(Files.readString(tempDir.resolve("PAI.md")).equals("existing"));
     }
 
+    /**
+     * 带 --force 时覆盖。
+     */
     @Test
     void forceOverwritesExistingFile() throws Exception {
         Files.writeString(tempDir.resolve("README.md"), "# PaiCLI\n");

@@ -15,6 +15,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ImageProcessorTest {
 
+    /**
+     * 小图直接作为 image block 附上。
+     */
     @Test
     void keepsSmallImageAsImageBlock(@TempDir Path tempDir) throws Exception {
         Path image = tempDir.resolve("small.png");
@@ -29,6 +32,10 @@ class ImageProcessorTest {
         assertTrue(processed.base64().length() <= ImageProcessor.API_IMAGE_MAX_BASE64_SIZE);
     }
 
+    /**
+     * 带透明通道的小 PNG 先压平背景。
+     * 透明区在部分模型侧会渲染成黑色，压平后更接近用户看到的样子。
+     */
     @Test
     void flattensSmallAlphaPngBeforeAttaching(@TempDir Path tempDir) throws Exception {
         Path image = tempDir.resolve("alpha.png");
@@ -53,6 +60,9 @@ class ImageProcessorTest {
         assertTrue(processed.base64().length() <= ImageProcessor.API_IMAGE_MAX_BASE64_SIZE);
     }
 
+    /**
+     * 大图只要在 API 限额内就保持无损 PNG。
+     */
     @Test
     void keepsLargeButUnderApiLimitImageAsLosslessPng(@TempDir Path tempDir) throws Exception {
         // 2600x1200 RGB PNG 单色压缩后只有几十 KB，远低于 5MB API 上限。
@@ -83,6 +93,10 @@ class ImageProcessorTest {
         assertTrue(metadata.contains("source: " + image), "图片元信息应保留本地路径，供 MCP media 工具兜底读取");
     }
 
+    /**
+     * 只有 PNG 超限时才退化成 JPEG。
+     * 有损压缩是最后手段：截图里的文字一压就糊。
+     */
     @Test
     void fallsBackToJpegOnlyWhenPngExceedsApiLimit(@TempDir Path tempDir) throws Exception {
         // 大尺寸 + 高熵噪声让 PNG 无法压缩进 5MB，强制走 JPEG fallback 分支。

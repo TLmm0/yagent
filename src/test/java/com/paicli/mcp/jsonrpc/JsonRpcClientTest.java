@@ -13,6 +13,10 @@ import static org.junit.jupiter.api.Assertions.*;
 class JsonRpcClientTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * 按数字 id 把响应配对到请求。
+     * 并发请求下配错就会把 A 的结果当成 B 的。
+     */
     @Test
     void pairsResponseByNumericId() throws Exception {
         LoopbackTransport transport = new LoopbackTransport("""
@@ -26,6 +30,9 @@ class JsonRpcClientTest {
         assertTrue(transport.sent.path("id").isNumber());
     }
 
+    /**
+     * JSON-RPC error 映射成异常。
+     */
     @Test
     void mapsJsonRpcErrorToException() {
         LoopbackTransport transport = new LoopbackTransport("""

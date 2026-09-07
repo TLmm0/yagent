@@ -6,9 +6,9 @@ import java.util.Optional;
 /**
  * Memory 接口 - 记忆系统的统一抽象
  *
- * 分为短期记忆（ShortTermMemory）和长期记忆（LongTermMemory）：
- * - 短期记忆：当前对话的上下文，包括消息历史和工具结果
- * - 长期记忆：跨对话持久化的关键信息，如用户偏好、项目事实
+ * 当前唯一的实现是 {@link LongTermMemory}：跨对话持久化的关键信息，如用户偏好、项目事实。
+ * 短期记忆（与 conversationHistory 并行的「记事本」）已于 2026-09-07 删除——
+ * 当前对话的上下文由 Agent 的 conversationHistory 直接承担，不需要第二份副本。
  */
 public interface Memory {
     /**

@@ -13,6 +13,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class NotificationRouterTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * 已注册的通知路由到对应处理器。
+     */
     @Test
     void routesRegisteredNotification() throws Exception {
         NotificationRouter router = new NotificationRouter();
@@ -30,6 +33,10 @@ class NotificationRouterTest {
         }
     }
 
+    /**
+     * 未知通知忽略，不报错。
+     * MCP 规范在演进，收到不认识的通知是正常的。
+     */
     @Test
     void ignoresUnknownNotification() throws Exception {
         NotificationRouter router = new NotificationRouter();
@@ -49,6 +56,9 @@ class NotificationRouterTest {
         }
     }
 
+    /**
+     * 带 id 的消息不是通知（是请求或响应），不走通知路由。
+     */
     @Test
     void ignoresMessagesWithIdBecauseTheyAreRequestsOrResponses() throws Exception {
         NotificationRouter router = new NotificationRouter();
@@ -67,6 +77,9 @@ class NotificationRouterTest {
         }
     }
 
+    /**
+     * 多条通知按顺序分发。
+     */
     @Test
     void dispatchesMultipleNotificationsInOrder() throws Exception {
         NotificationRouter router = new NotificationRouter();

@@ -11,6 +11,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class McpConfigLoaderTest {
 
+    /**
+     * 项目级 mcp.json 按 server 名覆盖用户级配置。
+     */
     @Test
     void projectConfigOverridesUserConfig(@TempDir Path tempDir) throws Exception {
         Path user = tempDir.resolve("user-mcp.json");
@@ -31,6 +34,9 @@ class McpConfigLoaderTest {
         assertEquals("${PROJECT_DIR}", configs.get("git").getArgs().get(2));
     }
 
+    /**
+     * 展开 ${PROJECT_DIR} 和 ${HOME} 内置变量。
+     */
     @Test
     void prepareExpandsProjectDirAndHomeBuiltins(@TempDir Path tempDir) throws Exception {
         Path user = tempDir.resolve("user-mcp.json");
@@ -47,6 +53,10 @@ class McpConfigLoaderTest {
         assertEquals(System.getProperty("user.home"), fs.getArgs().get(3));
     }
 
+    /**
+     * ${VAR} 可从项目 .env 取值。
+     * 让 MCP 配置能引用密钥而不必把密钥写进 mcp.json。
+     */
     @Test
     void prepareExpandsVariablesFromProjectDotEnv(@TempDir Path tempDir) throws Exception {
         Path user = tempDir.resolve("user-mcp.json");
@@ -63,6 +73,9 @@ class McpConfigLoaderTest {
         assertEquals("Bearer from_dotenv", remote.getHeaders().get("Authorization"));
     }
 
+    /**
+     * 检测到 STEP_API_KEY 时自动内置 step_search 远程 MCP。
+     */
     @Test
     void loadAddsBuiltInStepSearchWhenStepApiKeyExistsInProjectDotEnv(@TempDir Path tempDir) throws Exception {
         Path user = tempDir.resolve("user-mcp.json");
@@ -80,6 +93,10 @@ class McpConfigLoaderTest {
         assertEquals("Bearer test-step-key", configs.get("step_search").getHeaders().get("Authorization"));
     }
 
+    /**
+     * 用户显式配了同名 server 时不被内置配置覆盖。
+     * 显式配置优先，自动行为不能悄悄改掉用户的设置。
+     */
     @Test
     void loadDoesNotOverrideExplicitStepSearchConfig(@TempDir Path tempDir) throws Exception {
         Path user = tempDir.resolve("user-mcp.json");
@@ -95,6 +112,10 @@ class McpConfigLoaderTest {
         assertEquals("Bearer custom", configs.get("step_search").getHeaders().get("Authorization"));
     }
 
+    /**
+     * 引用了不存在的环境变量时明确拒绝。
+     * 静默展开成空串会让 server 带着空 token 启动，错误更难查。
+     */
     @Test
     void prepareRejectsMissingEnvironmentVariable(@TempDir Path tempDir) throws Exception {
         Path user = tempDir.resolve("user-mcp.json");
@@ -111,6 +132,9 @@ class McpConfigLoaderTest {
         assertTrue(ex.getMessage().contains("NO_SUCH_PAICLI_TOKEN"));
     }
 
+    /**
+     * 既没有 command 也没有 url 的配置直接拒绝。
+     */
     @Test
     void prepareRejectsConfigMissingBothCommandAndUrl(@TempDir Path tempDir) throws Exception {
         Path user = tempDir.resolve("user-mcp.json");

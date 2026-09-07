@@ -18,6 +18,10 @@ class PositionBalancedPairwiseJudgeTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * 只有正反两种排列都判同一个胜者才算数。
+     * 消除位置偏见：模型倾向于偏好排在前面的候选。
+     */
     @Test
     void acceptsCandidateOnlyWhenBothOrdersAgree() throws Exception {
         StubClient client = new StubClient(
@@ -40,6 +44,10 @@ class PositionBalancedPairwiseJudgeTest {
         assertEquals("baseline answer", client.payloads.get(1).path("answerB").asText());
     }
 
+    /**
+     * 两种顺序结论不一致时判为平局。
+     * 结论随位置翻转说明模型没有真实偏好。
+     */
     @Test
     void convertsPositionDependentJudgmentsToTie() throws Exception {
         StubClient client = new StubClient(

@@ -31,6 +31,9 @@ class WebFetcherTest {
         server.shutdown();
     }
 
+    /**
+     * 正常抓取 HTML 并提取正文。
+     */
     @Test
     void fetchesSuccessfulHtml() throws IOException {
         server.enqueue(new MockResponse()
@@ -45,6 +48,10 @@ class WebFetcherTest {
         assertNotNull(raw.contentType());
     }
 
+    /**
+     * 超出字节上限时截断。
+     * 防止一个大页面把上下文吃光。
+     */
     @Test
     void truncatesBodyOverMaxBytes() throws IOException {
         StringBuilder big = new StringBuilder("<html><body>");
@@ -63,6 +70,9 @@ class WebFetcherTest {
         assertTrue(raw.body().length() <= 1024);
     }
 
+    /**
+     * HTTP 错误抛异常。
+     */
     @Test
     void httpErrorThrows() {
         server.enqueue(new MockResponse().setResponseCode(404));
@@ -72,6 +82,9 @@ class WebFetcherTest {
         assertTrue(ex.getMessage().contains("404"));
     }
 
+    /**
+     * 超时抛异常，不无限等待。
+     */
     @Test
     void timeoutThrows() {
         // throttleBody 模拟服务器极慢；配合 1 秒读超时触发 timeout
@@ -89,6 +102,10 @@ class WebFetcherTest {
                 () -> fetcher.fetch(server.url("/slow").toString()));
     }
 
+    /**
+     * 按 Content-Type 里的字符集解码。
+     * 猜错编码会让中文页面整页乱码。
+     */
     @Test
     void respectsCharsetFromContentType() throws IOException {
         server.enqueue(new MockResponse()

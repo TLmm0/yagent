@@ -9,6 +9,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ExecutionPlanTest {
 
+    /**
+     * 执行顺序满足依赖拓扑。
+     */
     @Test
     void computeExecutionOrderRespectsDependencies() {
         ExecutionPlan plan = new ExecutionPlan("plan_1", "demo");
@@ -23,6 +26,9 @@ class ExecutionPlanTest {
         assertEquals(List.of("task_1", "task_2", "task_3"), plan.getExecutionOrder());
     }
 
+    /**
+     * 依赖未完成前任务不可执行。
+     */
     @Test
     void executableTasksWaitUntilDependenciesComplete() {
         ExecutionPlan plan = new ExecutionPlan("plan_2", "demo");
@@ -39,6 +45,9 @@ class ExecutionPlanTest {
         assertEquals(List.of(task2), plan.getExecutableTasks());
     }
 
+    /**
+     * 添加依赖会更新任务状态。
+     */
     @Test
     void addDependencyMutatesTaskState() {
         Task task = new Task("task_1", "read pom", Task.TaskType.FILE_READ);
@@ -48,6 +57,9 @@ class ExecutionPlanTest {
         assertEquals(List.of("task_0"), task.getDependencies());
     }
 
+    /**
+     * 添加任务时建立反向依赖关系。
+     */
     @Test
     void addTaskBuildsDependentRelationship() {
         ExecutionPlan plan = new ExecutionPlan("plan_3", "demo");
@@ -60,6 +72,9 @@ class ExecutionPlanTest {
         assertTrue(plan.getTask("task_1").getDependents().contains("task_2"));
     }
 
+    /**
+     * 同层无依赖任务作为并行批次暴露。
+     */
     @Test
     void executableTasksCanExposeParallelBatch() {
         ExecutionPlan plan = new ExecutionPlan("plan_4", "demo");
@@ -80,6 +95,10 @@ class ExecutionPlanTest {
         assertEquals(List.of(task3), plan.getExecutableTasks());
     }
 
+    /**
+     * 计划预览保持紧凑。
+     * Plan 审阅面板要在一屏内看完，太长用户就不看了。
+     */
     @Test
     void summarizeKeepsPlanPreviewCompact() {
         ExecutionPlan plan = new ExecutionPlan("plan_5",
@@ -100,6 +119,9 @@ class ExecutionPlanTest {
         assertTrue(!summary.contains("╔════════"));
     }
 
+    /**
+     * 执行批次按 DAG 分层。
+     */
     @Test
     void executionBatchesFollowDagLayers() {
         ExecutionPlan plan = new ExecutionPlan("plan_6", "demo");

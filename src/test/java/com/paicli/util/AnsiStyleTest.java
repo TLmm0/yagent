@@ -8,6 +8,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AnsiStyleTest {
 
+    /**
+     * 内容宽度正好等于可用宽度时不强制换行。
+     * 差一个字符就多折一行，视觉上很突兀。
+     */
     @Test
     void userMessageBlockDoesNotForceWrapWhenContentExactlyFits() {
         String line = AnsiStyle.userMessageBlock("abc", 8);
@@ -17,6 +21,9 @@ class AnsiStyleTest {
         assertFalse(stripAnsi(line).startsWith(" "), line);
     }
 
+    /**
+     * 用户显式输入的多行保持为多行。
+     */
     @Test
     void userMessageBlockKeepsExplicitMultilineInputAsRows() {
         String block = AnsiStyle.userMessageBlock("第一行\n第二行", 40);

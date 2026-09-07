@@ -18,6 +18,8 @@ import com.paicli.skill.SkillContextBuffer;
 import com.paicli.skill.SkillIndexFormatter;
 import com.paicli.skill.SkillRegistry;
 import com.paicli.util.AnsiStyle;
+import com.paicli.tool.ExpandedInput;
+import com.paicli.tool.SubmittedInput;
 import com.paicli.tool.ToolRegistry;
 import com.paicli.tool.ToolRegistry.ToolExecutionResult;
 import com.paicli.tool.ToolRegistry.ToolInvocation;
@@ -117,7 +119,7 @@ public class PlanExecuteAgent {
     private SkillRegistry skillRegistry;
     private SkillContextBuffer skillContextBuffer;
     private TurnToolPolicy turnToolPolicy = TurnToolPolicy.forExplicitTask("");
-    private String submittedPolicyInput = "";
+    private SubmittedInput submittedPolicyInput = SubmittedInput.of("");
     private final PromptAssembler promptAssembler = PromptAssembler.createDefault();
 
     public PlanExecuteAgent(LlmClient llmClient) {
@@ -156,7 +158,11 @@ public class PlanExecuteAgent {
         this.toolRegistry.setContextProfile(this.memoryManager.getContextProfile());
         this.toolRegistry.setCurrentModel(llmClient.getProviderName(), llmClient.getModelName());
         this.memoryManager.setProjectPath(this.toolRegistry.getProjectPath());
-        this.toolRegistry.setScopedMemorySaver(this.memoryManager::storeFact);
+        this.toolRegistry.setMemoryWriter(this.memoryManager::storeFact);
+        // 注入后 recall_memory 才出现在工具定义里：system prompt 注入的是记忆索引，
+        // 模型判断某条相关时用这个工具取全文。
+        this.toolRegistry.setMemoryRecaller(ToolRegistry.MemoryRecaller.of(
+                this.memoryManager::recallTextByIds, this.memoryManager::recallTextByQuery));
         this.planner.setProjectMemorySupplier(this::buildProjectMemoryContext);
     }
 
@@ -236,31 +242,23 @@ public class PlanExecuteAgent {
         }
     }
 
-    private String prependSkillBodies(String content) {
-        if (skillContextBuffer == null || skillContextBuffer.isEmpty()) {
-            return content;
-        }
-        String drained = skillContextBuffer.drain();
-        if (drained.isEmpty()) return content;
-        return drained + "\n" + content;
-    }
-
     /**
      * 运行任务（自动判断是否需要规划）
      */
     public String run(String userInput) {
-        return run(userInput, userInput);
+        SubmittedInput submitted = SubmittedInput.of(userInput);
+        return run(ExpandedInput.sameAs(submitted), submitted);
     }
 
-    /** Use submittedUserInput for policy decisions and userInput for expanded task context. */
-    public String run(String userInput, String submittedUserInput) {
-        log.info("Plan run started: inputLength={}", userInput == null ? 0 : userInput.length());
-        submittedPolicyInput = submittedUserInput == null ? "" : submittedUserInput;
+    /** 投喂内容用 deliveredInput，策略判定只认 submittedUserInput —— 两者类型不同，传反编译不过。 */
+    public String run(ExpandedInput deliveredInput, SubmittedInput submittedUserInput) {
+        String userInput = deliveredInput.text();
+        log.info("Plan run started: inputLength={}", userInput.length());
+        submittedPolicyInput = submittedUserInput;
         turnToolPolicy = TurnToolPolicy.fromUserInput(
                 submittedUserInput,
                 toolRegistry.isSharedBrowserSession(),
                 toolRegistry.hasAgentOwnedCurrentBrowserPage());
-        memoryManager.addUserMessage(userInput);
         conversationLedger.appendMessage(
                 "plan", "plan-agent", "user_input", LlmClient.Message.user(userInput));
         StreamState streamState = new StreamState();
@@ -272,7 +270,6 @@ public class PlanExecuteAgent {
             }
             PlanRunOutcome outcome = runWithPlan(userInput, streamState);
             if (outcome.persistAssistantMessage() && outcome.result() != null && !outcome.result().isBlank()) {
-                memoryManager.addAssistantMessage("[计划结果] " + outcome.result());
                 conversationLedger.appendMessage(
                         "plan",
                         "plan-agent",
@@ -286,7 +283,6 @@ public class PlanExecuteAgent {
         } catch (Exception e) {
             log.error("Plan run failed", e);
             String errorMessage = "❌ 执行失败: " + e.getMessage();
-            memoryManager.addAssistantMessage(errorMessage);
             conversationLedger.appendMessage(
                     "plan",
                     "plan-agent",
@@ -322,7 +318,9 @@ public class PlanExecuteAgent {
 
             out.println("📝 已收到补充要求，正在重新规划...\n");
             String revisedGoal = plan.getGoal() + "\n补充要求：" + feedback;
-            submittedPolicyInput = submittedPolicyInput + "\n补充要求：" + feedback;
+            // 补充要求也是用户亲手敲的，所以它可以合法地扩充策略输入；类型没变说明这一点是刻意的
+            submittedPolicyInput = SubmittedInput.of(
+                    submittedPolicyInput.text() + "\n补充要求：" + feedback);
             turnToolPolicy = TurnToolPolicy.fromUserInput(
                     submittedPolicyInput,
                     toolRegistry.isSharedBrowserSession(),
@@ -533,14 +531,13 @@ public class PlanExecuteAgent {
                 .build());
 
         // 注入长期记忆上下文
-        String memoryContext = memoryManager.buildContextForQuery(
-                task.getDescription(),
+        String memoryContext = memoryManager.buildMemoryIndex(
                 memoryManager.getContextProfile().memoryContextTokens());
         String taskInput = buildTaskContext(goal, plan, task, dependencyUrls);
         if (!memoryContext.isEmpty()) {
             taskInput = taskInput + "\n\n" + memoryContext;
         }
-        taskInput = prependSkillBodies(taskInput);
+        taskInput = SkillContextBuffer.prependTo(skillContextBuffer, taskInput);
 
         String actor = "task:" + task.getId();
         List<LlmClient.Message> messages = new ArrayList<>();
@@ -565,6 +562,15 @@ public class PlanExecuteAgent {
             }
 
             AgentBudget.ExitReason exitReason = budget.check();
+            if (exitReason == AgentBudget.ExitReason.STAGNATION_DETECTED
+                    && budget.consumeStagnationNudge()) {
+                // 与 Agent.java 对称：首次打转先提醒一次，每次任务只发一次，再次命中才收尾。
+                log.info("Task [{}] stagnation detected; nudging model once before finalizing",
+                        task.getId());
+                appendTaskMessage(messages, actor, "stagnation_nudge", LlmClient.Message.user(
+                        budget.stagnationNudgeInstruction(budget.stagnationWindow())));
+                exitReason = budget.check();
+            }
             if (exitReason != AgentBudget.ExitReason.WITHIN_BUDGET) {
                 return finalizePartialTask(
                         task,
@@ -624,13 +630,11 @@ public class PlanExecuteAgent {
                 if (!allResults.isEmpty() && (response.content() == null || response.content().isBlank())) {
                     String toolOnlyResult = allResults.toString().trim();
                     if (!toolOnlyResult.isBlank()) {
-                        memoryManager.addAssistantMessage("[计划任务 " + task.getId() + "] " + toolOnlyResult);
                     }
                     streamRenderer.finish();
                     return TaskRunResult.of(toolOnlyResult, streamRenderer.hasStreamedOutput(), taskToolPolicy);
                 }
                 if (response.content() != null && !response.content().isBlank()) {
-                    memoryManager.addAssistantMessage("[计划任务 " + task.getId() + "] " + response.content());
                 }
                 streamRenderer.finish();
                 return TaskRunResult.of(response.content(), streamRenderer.hasStreamedOutput(), taskToolPolicy);
@@ -652,7 +656,6 @@ public class PlanExecuteAgent {
             List<ToolExecutionResult> toolResults = executeToolCalls(
                     task.getId(), response.toolCalls(), taskToolPolicy, toolExposure);
             for (ToolExecutionResult toolResult : toolResults) {
-                memoryManager.addToolResult(toolResult.name(), toolResult.result());
                 allResults.append(toolResult.result()).append("\n");
                 appendTaskMessage(
                         messages,
@@ -705,7 +708,6 @@ public class PlanExecuteAgent {
             content = allResults.toString().trim();
         }
         String partialResult = formatPartialResult(description, content);
-        memoryManager.addAssistantMessage("[计划任务 " + task.getId() + "] " + partialResult);
         memoryManager.recordTokenUsage(
                 budget.totalInputTokens(),
                 budget.totalOutputTokens(),
@@ -842,7 +844,6 @@ public class PlanExecuteAgent {
             case "list_dir" -> "📂 列出 " + count + " 个目录";
             case "execute_command" -> "⚡ 执行 " + count + " 条命令";
             case "create_project" -> "🏗️ 创建 " + count + " 个项目";
-            case "search_code" -> "🔍 搜索代码 " + count + " 次";
             case "web_search" -> "🌐 联网搜索 " + count + " 次";
             case "web_fetch" -> "📰 抓取 " + count + " 个网页";
             case "save_memory" -> "💾 保存长期记忆 " + count + " 条";
@@ -867,7 +868,7 @@ public class PlanExecuteAgent {
                 case "read_file", "write_file", "list_dir" -> "path";
                 case "execute_command" -> "command";
                 case "create_project" -> "name";
-                case "search_code", "web_search" -> "query";
+                case "web_search" -> "query";
                 case "web_fetch" -> "url";
                 case "save_memory" -> "fact";
                 default -> null;

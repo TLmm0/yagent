@@ -14,6 +14,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ToolCallRendererTest {
 
+    /**
+     * 单组工具调用折叠时用中文标签作标题。
+     */
     @Test
     void singleGroupCollapsedHeaderUsesToolLabel() {
         var grouped = ToolCallRenderer.group(List.of(
@@ -25,6 +28,9 @@ class ToolCallRendererTest {
         assertTrue(header.contains("ctrl+o"), header);
     }
 
+    /**
+     * web_search 折叠标题显示查询词，而不是泛泛的工具名。
+     */
     @Test
     void singleWebSearchCollapsedHeaderShowsQuery() {
         var grouped = ToolCallRenderer.group(List.of(
@@ -36,6 +42,9 @@ class ToolCallRendererTest {
         assertTrue(header.contains("开发者 程序员 博主"), header);
     }
 
+    /**
+     * web_fetch 折叠标题显示 URL。
+     */
     @Test
     void singleWebFetchCollapsedHeaderShowsUrl() {
         var grouped = ToolCallRenderer.group(List.of(
@@ -47,6 +56,9 @@ class ToolCallRendererTest {
         assertTrue(header.contains("docs.example.com/about"), header);
     }
 
+    /**
+     * 多组时标题显示总次数。
+     */
     @Test
     void multipleGroupsCollapsedShowsTotalCount() {
         var grouped = ToolCallRenderer.group(List.of(
@@ -57,6 +69,9 @@ class ToolCallRendererTest {
         assertTrue(header.contains("2 次"), header);
     }
 
+    /**
+     * 展开后逐行显示工具标签与涉及的路径。
+     */
     @Test
     void expandedLinesIncludeToolLabelAndPaths() {
         var grouped = ToolCallRenderer.group(List.of(
@@ -66,6 +81,9 @@ class ToolCallRendererTest {
         assertTrue(lines.stream().anyMatch(l -> l.contains("README.md")), lines.toString());
     }
 
+    /**
+     * 渲染时创建并注册可折叠块，供后续展开/收起。
+     */
     @Test
     void rendererCreatesAndRegistersFoldableBlock() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -80,6 +98,9 @@ class ToolCallRendererTest {
         assertTrue(emitted.contains("⏵"), emitted);
     }
 
+    /**
+     * 空工具调用列表不产生任何输出。
+     */
     @Test
     void emptyToolCallsListIsNoOp() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -91,6 +112,9 @@ class ToolCallRendererTest {
         assertEquals("", sink.toString(StandardCharsets.UTF_8));
     }
 
+    /**
+     * 内置工具的标签映射。
+     */
     @Test
     void toolLabelRendersBuiltinTools() {
         assertEquals("📖 读取 1 个文件", ToolCallRenderer.toolLabel("read_file", 1));
@@ -98,18 +122,27 @@ class ToolCallRendererTest {
         assertEquals("⚡ 执行 1 条命令", ToolCallRenderer.toolLabel("execute_command", 1));
     }
 
+    /**
+     * MCP 工具的标签映射（带 server 名）。
+     */
     @Test
     void toolLabelRendersMcpTool() {
         assertEquals("🔌 调用 MCP 工具 chrome-devtools.click",
                 ToolCallRenderer.toolLabel("mcp__chrome-devtools__click", 1));
     }
 
+    /**
+     * 从参数里提取关键字段（如 path）用于标题展示。
+     */
     @Test
     void extractKeyParamPullsOutPath() {
         assertEquals("README.md",
                 ToolCallRenderer.extractKeyParam("read_file", "{\"path\":\"README.md\"}"));
     }
 
+    /**
+     * 参数为 null 时返回空串，不抛异常。
+     */
     @Test
     void extractKeyParamReturnsEmptyForNullArgs() {
         assertEquals("", ToolCallRenderer.extractKeyParam("read_file", null));

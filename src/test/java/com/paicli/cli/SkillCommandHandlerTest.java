@@ -13,6 +13,10 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class SkillCommandHandlerTest {
 
+    /**
+     * 启动摘要只报数量，不铺陈每个 skill。
+     * 首屏空间有限。
+     */
     @Test
     void startupSummaryOnlyShowsCounts(@TempDir Path tempDir) throws IOException {
         SkillRegistry registry = registryWith(tempDir,
@@ -26,6 +30,9 @@ class SkillCommandHandlerTest {
         assertFalse(out.contains("联网决策"));
     }
 
+    /**
+     * /skill list 列出全部 skill 及启用状态。
+     */
     @Test
     void listShowsAllSkillsWithStatus(@TempDir Path tempDir) throws IOException {
         SkillRegistry registry = registryWith(tempDir,
@@ -38,6 +45,9 @@ class SkillCommandHandlerTest {
         assertTrue(out.contains("/skill show <name>"));
     }
 
+    /**
+     * 已禁用的 skill 有明确标记。
+     */
     @Test
     void listMarksDisabledSkill(@TempDir Path tempDir) throws IOException {
         Path stateFile = tempDir.resolve("skills.json");
@@ -54,6 +64,9 @@ class SkillCommandHandlerTest {
         assertTrue(out.contains("○ debug-helper") || out.contains("○  debug-helper"));
     }
 
+    /**
+     * show 不存在的 skill 时返回错误。
+     */
     @Test
     void showReturnsErrorForMissingSkill(@TempDir Path tempDir) throws IOException {
         SkillRegistry registry = registryWith(tempDir);
@@ -61,6 +74,9 @@ class SkillCommandHandlerTest {
         assertTrue(out.contains("Skill 未找到"));
     }
 
+    /**
+     * show 渲染 frontmatter 与正文。
+     */
     @Test
     void showRendersFrontmatterAndBody(@TempDir Path tempDir) throws IOException {
         SkillRegistry registry = registryWith(tempDir,
@@ -71,6 +87,10 @@ class SkillCommandHandlerTest {
         assertTrue(out.contains("body for web-access"));
     }
 
+    /**
+     * 启用/禁用会持久化到状态文件。
+     * 跨会话保持，不能重启就复原。
+     */
     @Test
     void enableAndDisableUpdateStateStore(@TempDir Path tempDir) throws IOException {
         Path stateFile = tempDir.resolve("skills.json");
@@ -87,6 +107,9 @@ class SkillCommandHandlerTest {
         assertFalse(state.disabled().contains("web-access"));
     }
 
+    /**
+     * 空名字或未知名字被拒绝。
+     */
     @Test
     void rejectsEmptyOrUnknownNames(@TempDir Path tempDir) throws IOException {
         SkillRegistry registry = registryWith(tempDir);

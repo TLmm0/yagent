@@ -15,6 +15,9 @@ class PromptAssemblerTest {
     @TempDir
     Path tempDir;
 
+    /**
+     * 内置 prompt 与动态段落（项目记忆、技能索引等）正确拼装。
+     */
     @Test
     void assemblesBuiltinPromptWithDynamicSections() {
         PromptAssembler assembler = PromptAssembler.createDefault();
@@ -39,6 +42,10 @@ class PromptAssemblerTest {
         assertTrue(prompt.indexOf("项目规则") < prompt.indexOf("用户偏好中文"));
     }
 
+    /**
+     * 内置 prompt 必须包含两条硬约束：无动作目标时先澄清、URL 必须有授信来源。
+     * 这两条是行为安全的基础，改 prompt 时不能被顺手删掉。
+     */
     @Test
     void builtinPromptRequiresClarificationAndGroundedWebUrls() {
         PromptAssembler assembler = PromptAssembler.createDefault();
@@ -57,6 +64,9 @@ class PromptAssemblerTest {
         assertTrue(prompt.contains("TurnToolPolicy"));
     }
 
+    /**
+     * 项目级 prompt 覆盖内置模式 prompt。
+     */
     @Test
     void projectOverrideReplacesBuiltinModePrompt() throws Exception {
         Path projectPrompts = tempDir.resolve("project");
@@ -74,6 +84,10 @@ class PromptAssemblerTest {
         assertTrue(prompt.contains("## Language"));
     }
 
+    /**
+     * 工具不可用时省略工具说明，改用禁止伪造工具标签的提示。
+     * 否则模型会照着说明编造 <toolcall> 标签。
+     */
     @Test
     void omitsToolInstructionsWhenToolsAreDisabled() {
         PromptAssembler assembler = PromptAssembler.createDefault();
@@ -93,6 +107,9 @@ class PromptAssemblerTest {
         assertFalse(prompt.contains("当需要操作文件、执行命令或创建项目时，请使用工具调用"));
     }
 
+    /**
+     * 覆盖 base prompt 时必须保留语言段落，否则校验失败。
+     */
     @Test
     void baseOverrideMustKeepLanguageSection() throws Exception {
         Path projectPrompts = tempDir.resolve("project");

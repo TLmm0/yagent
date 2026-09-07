@@ -50,6 +50,9 @@ class ZhipuSearchProviderTest {
         server.shutdown();
     }
 
+    /**
+     * 配了 API Key 才认为可用。
+     */
     @Test
     void readyWhenApiKeyConfigured() {
         assertTrue(new ZhipuSearchProvider("any-key").isReady());
@@ -57,6 +60,9 @@ class ZhipuSearchProviderTest {
         assertFalse(new ZhipuSearchProvider(null).isReady());
     }
 
+    /**
+     * 解析正常搜索响应。
+     */
     @Test
     void parsesSuccessResponse() throws IOException, InterruptedException {
         server.enqueue(new MockResponse()
@@ -99,6 +105,9 @@ class ZhipuSearchProviderTest {
         assertTrue(body.contains("\"count\":5"), body);
     }
 
+    /**
+     * 401 时抛出明确的鉴权错误信息，而不是笼统失败。
+     */
     @Test
     void unauthorizedThrowsClearMessage() {
         server.enqueue(new MockResponse().setResponseCode(401).setBody("{\"error\":\"invalid key\"}"));
@@ -108,6 +117,9 @@ class ZhipuSearchProviderTest {
         assertTrue(ex.getMessage().contains("无效或已过期"));
     }
 
+    /**
+     * 5xx 错误带上响应体片段，便于定位。
+     */
     @Test
     void serverErrorIncludesBodyPreview() {
         server.enqueue(new MockResponse().setResponseCode(500).setBody("{\"error\":\"内部错误\"}"));
@@ -117,6 +129,9 @@ class ZhipuSearchProviderTest {
         assertTrue(ex.getMessage().contains("500"));
     }
 
+    /**
+     * 空结果数组返回空列表。
+     */
     @Test
     void emptyResultArrayReturnsEmptyList() throws IOException {
         server.enqueue(new MockResponse()
@@ -128,6 +143,10 @@ class ZhipuSearchProviderTest {
         assertTrue(results.isEmpty());
     }
 
+    /**
+     * 字段畸形的条目跳过，不影响其余结果。
+     * 第三方返回不可控，单条坏数据不能毁掉整次搜索。
+     */
     @Test
     void malformedFieldsAreSkipped() throws IOException {
         server.enqueue(new MockResponse()
@@ -150,6 +169,9 @@ class ZhipuSearchProviderTest {
         assertEquals(1, results.get(0).position(), "position 应连续编号，跳过的不占位");
     }
 
+    /**
+     * 非法的搜索引擎参数退回默认引擎。
+     */
     @Test
     void invalidEngineFallsBackToDefault() throws IOException, InterruptedException {
         server.enqueue(new MockResponse()
@@ -165,6 +187,9 @@ class ZhipuSearchProviderTest {
                 "未知 engine 应回退到 search_std: " + body);
     }
 
+    /**
+     * 没有 Key 时调用直接抛错。
+     */
     @Test
     void searchWithoutKeyThrows() {
         ZhipuSearchProvider provider = new ZhipuSearchProvider("", "search_std", client);

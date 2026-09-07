@@ -29,11 +29,17 @@ class TerminalCapabilitiesTest {
         }
     }
 
+    /**
+     * terminal 为 null 时判为不支持 ANSI。
+     */
     @Test
     void nullTerminalIsNotAnsiCapable() {
         assertFalse(TerminalCapabilities.supportsAnsi(null));
     }
 
+    /**
+     * dumb 终端不支持 ANSI。
+     */
     @Test
     void dumbTerminalIsNotAnsiCapable() {
         Terminal terminal = Mockito.mock(Terminal.class);
@@ -41,6 +47,9 @@ class TerminalCapabilitiesTest {
         assertFalse(TerminalCapabilities.supportsAnsi(terminal));
     }
 
+    /**
+     * xterm 支持 ANSI。
+     */
     @Test
     void xtermTerminalIsAnsiCapable() {
         Terminal terminal = Mockito.mock(Terminal.class);
@@ -48,6 +57,9 @@ class TerminalCapabilitiesTest {
         assertTrue(TerminalCapabilities.supportsAnsi(terminal));
     }
 
+    /**
+     * 滚动区域需要终端达到最小尺寸才启用。
+     */
     @Test
     void scrollRegionRequiresMinimumSize() {
         Terminal small = Mockito.mock(Terminal.class);
@@ -56,6 +68,9 @@ class TerminalCapabilitiesTest {
         assertFalse(TerminalCapabilities.supportsScrollRegion(small));
     }
 
+    /**
+     * 正常尺寸终端启用滚动区域。
+     */
     @Test
     void scrollRegionTrueOnNormalTerminal() {
         Terminal normal = Mockito.mock(Terminal.class);
@@ -64,6 +79,9 @@ class TerminalCapabilitiesTest {
         assertTrue(TerminalCapabilities.supportsScrollRegion(normal));
     }
 
+    /**
+     * 显式关闭状态栏时同时禁用滚动区域。
+     */
     @Test
     void noStatusbarPropertyDisablesScrollRegion() {
         System.setProperty("paicli.no.statusbar", "true");
@@ -73,6 +91,9 @@ class TerminalCapabilitiesTest {
         assertFalse(TerminalCapabilities.supportsScrollRegion(normal));
     }
 
+    /**
+     * 尺寸为 null 时回退到安全默认值。
+     */
     @Test
     void safeSizeFallbackOnNullSize() {
         Terminal terminal = Mockito.mock(Terminal.class);
@@ -82,6 +103,10 @@ class TerminalCapabilitiesTest {
         assertEquals(24, size.getRows());
     }
 
+    /**
+     * 尺寸为 0 时回退到安全默认值。
+     * 某些终端在初始化早期会报 0，直接用会导致除零或排版崩坏。
+     */
     @Test
     void safeSizeFallbackOnZeroSize() {
         Terminal terminal = Mockito.mock(Terminal.class);

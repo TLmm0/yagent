@@ -1,18 +1,183 @@
 # CLAUDE.md
 
-兼容保留文件。
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-本仓库的协作入口已切换到根目录 `AGENTS.md`，后续规则和项目快照以 `AGENTS.md` 为准。
+## 文档优先级
 
-首次进入仓库时，请优先阅读：
+本仓库的协作规则以根目录 `AGENTS.md` 为准，本文件是 Claude Code 的入口摘要。
 
-1. `AGENTS.md`
-2. 与当前任务直接相关的源码文件
+信息可信度：**代码实际行为 > `AGENTS.md` > `PAI.md` > `README.md` > `ROADMAP.md` > `CLAUDE.md`**。
 
-可以实现类似的效果吗：Read 1 file, searched memories (ctrl+o to expand) Read 3 files (ctrl+o to expand)
+- `AGENTS.md`：完整协作规则、行为约束、渲染层约定（首读）
+- `docs/agents-reference.md`：配置读取顺序、各能力详细行为、核心文件说明
+- `PAI.md`：项目级记忆，PaiCLI 启动时自动注入自己的 system prompt
+- `ROADMAP.md`：**演进方向，不代表已交付**，不要读成现有能力
 
-![](https://cdn.tobebetterjavaer.com/example-docs/CLAUDE-2b7755723b1c47f8862bae4999504467.png)
+## 常用命令
 
-编辑文件的时候，也有对应的提示，类似git对比一样
+**本机 `mvn` 不在 PATH 上**（`which mvn` → not found）。可用的是 IntelliJ 内置 Maven 3.9.9，下面所有 `mvn` 都要替换成它，或先在当前 shell 里定义别名：
 
-![](https://cdn.tobebetterjavaer.com/example-docs/CLAUDE-b175c64d08c1408e95c4f10dcc91a77f.png)
+```bash
+alias mvn="/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin/mvn"
+```
+
+（路径含空格，直接调用时必须整体加引号。JDK 是 21，`pom.xml` 目标是 17。）
+
+```bash
+cp .env.example .env                      # 至少配置一个 API Key
+
+mvn clean package                         # 默认跳过测试，产出 target/paicli-1.0-SNAPSHOT.jar
+java -jar target/paicli-1.0-SNAPSHOT.jar  # 交互式 CLI（inline renderer）
+
+mvn test -Pquick                          # 常规回归（排除慢测试，见下）
+mvn test -Pphase16-smoke                  # 终端 / TUI / inline renderer 冒烟
+mvn test -Dtest=XxxTest -DskipTests=false # 单个测试类（-DskipTests=false 必带）
+mvn test -Dtest=XxxTest#methodName -DskipTests=false
+mvn test -DskipTests=false                # 全量回归，发版或大重构前跑
+```
+
+**`pom.xml` 里 `<skipTests>true</skipTests>` 是全局默认**，日常打包优先出可手工验收的 jar。任何不带 profile 的 `mvn test` 都会静默跳过全部测试——必须显式加 `-DskipTests=false`，否则会误判「测试通过」。
+
+`-Pquick` 排除了 5 个慢测试（外部进程 / 网络超时 / 命令超时路径）：`McpServerManagerTest`、`StdioTransportTest`、`StreamableHttpTransportTest`、`ToolRegistryTest`、`WebFetcherTest`。改到 MCP transport、ToolRegistry 或 web fetch 时，quick 通过不代表安全，要单独跑对应类。
+
+按改动范围选验证路径：
+
+| 改动范围 | 命令 |
+|----------|------|
+| 代码搜索工具 | `mvn test -Dtest=ToolRegistryTest,CodeSearchGoldenSetTest,ApprovalPolicyTest -DskipTests=false` |
+| 命令解析 | `mvn test -Dtest=CliCommandParserTest,PlanReviewInputParserTest,MainInputNormalizationTest -DskipTests=false` |
+| DAG / Plan | `mvn test -Dtest=ExecutionPlanTest -DskipTests=false` |
+| TUI / 渲染 | `mvn test -Pphase16-smoke` |
+
+### 非交互入口
+
+`Main.main()` 在进入交互循环前分流三种模式（`Main.java:201`）：
+
+```bash
+java -jar target/paicli-1.0-SNAPSHOT.jar wechat setup|start|status|daemon|help
+java -jar target/paicli-1.0-SNAPSHOT.jar wechat daemon start|stop|restart|status|logs
+java -jar target/paicli-1.0-SNAPSHOT.jar serve --http [--port 8080] # Runtime API
+```
+
+**agent 不要直接跑 `java -jar target/paicli-1.0-SNAPSHOT.jar`。** `Main` 没有 `--help` / `--version`：
+凡是不匹配 `wechat *` 或 `serve --http` 的 argv，一律落进交互循环阻塞在 `readLine`，在非 TTY 的工具调用里会一直挂到超时。
+要验证改动，用测试、`wechat help`（走 `WechatCommandMain`，立即返回）或 `serve --http`（后台起进程再打 HTTP）。
+交互形态只能交给用户手工验收。
+
+## 架构
+
+PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版本 `v16.1.0` 与 Maven 产物 `paicli-1.0-SNAPSHOT.jar` 不一致是正常状态。
+
+### 三条执行路径，一套共享底座
+
+| 路径 | 入口 | 触发 |
+|------|------|------|
+| ReAct | `agent/Agent.java` | 默认 |
+| Plan-and-Execute | `agent/PlanExecuteAgent.java` + `plan/Planner.java` | `/plan` |
+
+三条路径共享 `ToolRegistry` / `MemoryManager` / `SnapshotService`。**不要给某一条路径造孤立能力**——新增工具或记忆行为要让三条路径都能用。并行工具执行统一走 `ToolRegistry.executeTools()`（默认最多 4 并发，结果保持原始顺序），不要在 Agent 里手写 for-loop。
+
+### 关键文件锚点
+
+两个文件承载了绝大部分分支逻辑，不要靠通读定位：
+
+| 位置 | 内容 |
+|------|------|
+| `Main.java:201` | `main()` 三模式分流（wechat / serve --http / 交互） |
+| `Main.java:365` | 交互主循环 `while (true)` |
+| `Main.java:405` | 斜杠命令主 switch，84 个 `case` |
+| `Main.java:791` | `case NONE` —— 普通输入展开 mention 后进 Agent |
+| `Main.java:1527` | `slashCommandHints()`，补全与 slash palette 的唯一数据源 |
+| `ToolRegistry.java:1027` | `getToolDefinitions()`，发给模型的工具 schema |
+| `ToolRegistry.java:1100` | `executeTool()` 单个分发 |
+| `ToolRegistry.java:1196` | `executeTools()` 并行入口 |
+
+### 一次工具调用的完整链路
+
+```
+用户输入 (LineReader)
+  → CliCommandParser.parse()           斜杠命令在 CLI 层处理，未识别的 /xxx 直接报错，不回退给 Agent
+  → AtMentionExpander                  展开 MCP resource @server:uri
+  → LocalPathMentionExpander           展开本地 @path 为 <file> / <directory> 块
+  → Agent (ReAct 循环)
+  → HitlToolRegistry                   人工审批
+  → ToolRegistry                       工具分发 + 并行执行
+  → PathGuard / CommandGuard           策略拦截
+```
+
+拦截顺序是 **HitlToolRegistry → ToolRegistry → PathGuard/CommandGuard**，且**用户无法批准被策略拒绝的请求**。`PathGuard` 强制路径限定在项目根内，是主防线；`CommandGuard` 只是辅助黑名单。
+
+### 工具集
+
+内置 10 个核心工具：`read_file` / `write_file` / `list_dir` / `glob_files` / `grep_code` / `execute_command` / `create_project` / `web_search` / `web_fetch` / `revert_turn`，另有 `load_skill` / `save_memory` / `recall_memory` / `browser_*`。MCP 工具动态注册为 `mcp__{server}__{tool}`。
+
+`spawn_agent` 只在 `Main` 注入 `ReadOnlyExplorer` 之后才注册（`ToolRegistry.setSubAgentSpawner`），没注入时不出现在工具定义里。它派一个 `AgentRole.EXPLORER` 子 Agent，工具白名单硬编码为 `read_file` / `list_dir` / `glob_files` / `grep_code`——**不含 `spawn_agent` 本身，递归防护只靠这个白名单，没有深度计数器**。子 Agent 与主 Agent 共享同一个 ToolRegistry（PathGuard 照常生效），但有独立 `conversationHistory`，中间过程不回流，只返回摘要。硬轮数上限 12。
+
+子 Agent 可以跑在和主 Agent 不同的模型上：`/config subagent --provider glm --model glm-4.5-air` 写进 `config.json` 的 `subAgent` 段，`Main.resolveSubAgentClient()` 每次派生时重新解析（改完下次即生效）。provider 与 model 都填了才启用，构造失败静默回退主模型。`--base-url` 单独可配，用于同一 provider 有多条计费通道的情况——`GLMClient` 默认把非 `glm-5v*` 的模型路由到 Coding Plan 端点，走标准推理端点的资源包需要显式指定 `https://open.bigmodel.cn/api/paas/v4`。
+
+代码库理解走实时探索：`glob_files` 找候选 → `grep_code` 精确定位（优先本机 ripgrep，无则回退 Java 扫描）→ `read_file` 按行段读取。**没有向量检索**——RAG（`search_code` / `/index` / `/search` / `/graph` / `rag` 包）已于 2026-08-31 整体下线，索引天然滞后于代码且与实时探索职责重叠。
+
+### Provider 层
+
+`llm/LlmClientFactory.java` 按 provider 名分发，多数继承 `AbstractOpenAiCompatibleClient`：`glm` / `deepseek` / `step` / `kimi` / `freellmapi` / `xfyun` / `agnes`。工厂支持别名归一（`moonshot`→`kimi`、`iflytek`→`xfyun`、`claude`→`anthropic` 等），未配置默认 provider 时按固定顺序探测第一个有 Key 的。
+
+Provider 相关的坑：
+
+- **DeepSeek / Kimi thinking 模式**：assistant tool-call 消息的 `reasoning_content` 必须随下一轮请求带回历史；其他 provider 只写日志 / 展示。
+- **DeepSeek SSE 强制 HTTP/1.1**，规避部分网关把 HTTP/2 长流重置成 `stream was reset: INTERNAL_ERROR`。
+- **DeepSeek 按纯文本 provider 处理**：`supportsImageInput()` 返回 false，历史里的图片 `ContentPart` 序列化时会替换成文本提示，不能把 `image_url` block 发过去。
+- **xfyun**：`model` 必须填服务管控页的 `modelId`，不是公开模型名 / HF 仓库名；微调模型用 `/config provider xfyun --lora-id <resourceId>`，会作为 HTTP header `lora_id` 发出；当前不向上游发送内置工具列表。
+- **anthropic**（别名 `claude`）：唯一不走 `AbstractOpenAiCompatibleClient` 的 provider，直接实现 `LlmClient`，依赖官方 `com.anthropic:anthropic-java` SDK。消息层结构性差异集中在 `AnthropicMessageConverter`：`system` 提到顶层字段、`tool_calls`→`tool_use` block（`arguments` 是已解析对象不是字符串）、`role="tool"`→user 消息里的 `tool_result` block，且转换后必须合并相邻同角色消息（`ToolRegistry` 4 并发产生的多条 tool 结果要进同一条 user 消息，否则模型会逐渐放弃并行调用）。`max_tokens` 必填；`claude-opus-5` 不接受 `temperature`/`top_p`/`top_k`；`reasoningContent` 只存纯文本，历史回灌**不**发送 thinking block（与 DeepSeek/Kimi 的规则相反）。详见 `AGENTS.md`。
+
+### Prompt 分层
+
+`prompt/PromptAssembler.java` 按 `PromptMode` 组装。内置 prompt 在 `src/main/resources/prompts/`（`base.md` + `modes/` + `approvals/` + `context/` + `personalities/`），支持 `~/.paicli/prompts/` 和 `.paicli/prompts/` 覆盖。
+
+`prompt/ProjectMemoryLoader.java` 启动时按序注入 `~/.paicli/PAI.md` → 项目根 `PAI.md` → `.paicli/PAI.md` → `PAI.local.md` → `.paicli/PAI.local.md`，有字符预算上限。
+
+### 渲染层（改交互前必读）
+
+`render/RendererFactory.resolveMode()` 决定形态：`-Dpaicli.renderer` > `PAICLI_RENDERER` 环境变量 > 默认 `inline`；可选 `lanterna`（全屏 TUI）/ `plain`。
+
+硬约定：
+
+- **交互主路径不要新增裸 `System.out.println`**，一律走 `Renderer.stream()`。例外只有 fatal bootstrap / runtime API / legacy TUI 降级。
+- 启动顺序必须是 `Terminal → LineReader → Renderer`；inline 首屏通过 `InlineRenderer.installStartupScreen(...)` 挂到 `LineReader.CALLBACK_INIT`，不能在 `readLine` 前裸写 stdout，否则 logo 会被首次重绘滚出可视区。
+- `BottomStatusBar` 由 JLine `Status` 托管滚动区域，不要手写 `\n` / `moveUp` / `CLEAR_TO_EOS`。
+- live thinking 区只能清理自己刚打印的几行，不能用独立 `Display.update()` / `CLEAR_TO_EOS` 向上覆盖 transcript。
+- 状态栏 `ctx` = 仍会带入下一轮请求的上下文估算；`in/out/cache` = 最近一次任务的 LLM 调用统计。**两者语义不同，不要混用。**
+
+### MCP
+
+配置合并用户级 `~/.paicli/mcp.json` 与项目级 `.paicli/mcp.json`；`${VAR}` 可取系统环境变量、系统属性、项目 `.env`、用户 `~/.env`。检测到 `STEP_API_KEY` 时自动内置 `step_search` 远程 MCP（显式同名配置优先）。
+
+启动期 MCP 不阻塞首屏：最多等 8 秒（`PAICLI_MCP_STARTUP_WAIT_SECONDS` / `-Dpaicli.mcp.startup.wait.seconds`），超时后保留 `STARTING` 并后台继续初始化。
+
+## 改代码时的联动规则
+
+改行为必须同步 `AGENTS.md` / `README.md`，`ROADMAP.md` 仅在交付状态变化时更新。
+
+| 改动 | 必须一起改 |
+|------|------------|
+| 命令入口 | `CliCommandParser.CommandType` 枚举 + `parse()` **和** `Main.java:405` 的 switch **和** `Main.slashCommandHints()`（漏第三处 = 命令能跑但补全/palette 里看不见）+ 测试 + `README.md` + `AGENTS.md` |
+| Plan 审阅交互 | `Main.java` + `PlanReviewInputParser.java` + 测试 + 手工验证（含 raw mode 和回退路径） |
+| 工具集 | `ToolRegistry.java` + Agent/PlanExecuteAgent/SubAgent 提示词 + 可能的 Planner 提示词 + 文档 |
+| 模型 / 接口 | 对应 `*Client.java` + `LlmClientFactory.java` + `.env.example` + 文档 |
+| Web / 搜索 | `web/` + `ToolRegistry` + `.env.example` + 文档 + 测试 |
+| Memory | `MemoryManager` + `LongTermMemory` + `TokenBudget` + 测试 + 文档 |
+| HITL / 策略 | `policy/` + `ToolRegistry` + `HitlToolRegistry` + 提示词 + `.env.example` + 文档 + 测试 |
+| MCP | `mcp/` + `ToolRegistry` + HITL + `AuditLog` + 提示词 + 文档 + 测试 |
+
+## 其他关键约束
+
+- **记忆**：长期记忆只通过 `/save` 或用户明确要求保存，不自动提取事实；只存跨会话稳定事实，默认项目级作用域。检索走「索引 + `recall_memory` 按需取全文」，由模型判断相关性，不做关键词打分预筛（`MemoryIndexBuilder`）。`PAI.md` 管团队共享规则，不要把一次性协作经验写进去。
+- **只有一道压缩**：`ConversationHistoryCompactor` 压 `conversationHistory`，也就是真正发给 LLM 的消息列表。自动阈值按 `window - 20k - 13k` 预留摘要输出和缓冲。曾经并存的短期记忆「记事本」及其 `ContextCompressor` 已于 2026-09-07 删除——它是模型看不见的副本，压它不减少任何 input token。
+- **微信通道无审批面板**：必须走非交互式默认拒绝策略——只读工具默认允许，`execute_command` 精确命中白名单，`mcp__*` 命中 MCP 白名单，`revert_turn` 和浏览器会话切换默认拒绝。
+- **Plan 审阅按键**：`Enter` 执行 / `Ctrl+O` 展开 / `ESC` 取消 / `I` 补充重规划；方向键不能被误判为 ESC。
+- **浏览器**：已知 URL 先 `web_fetch`，SPA / 防爬墙才 fallback 到 Chrome DevTools MCP；读取优先 `take_snapshot` 而非 `take_screenshot`；公开页面不要提前切 shared 模式。
+- **不提交** `.env` / 真实 API Key / `target/` 产物。
+- **仓库根的 `demo/` `demo-*/` `landing/` `ppt/` `poster/` `output/` `img/` `tools/` 是演示与物料产物，不参与构建**（根 `pom.xml` 无 `<modules>`）。`demo/` 自带独立 pom，别在里面跑根项目的命令。
+
+## 未交付边界
+
+以下在 `ROADMAP.md` 但**尚未交付**：容器 / VM 沙箱、MCP OAuth、MCP sampling、MCP server 自动重启。

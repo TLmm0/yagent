@@ -17,6 +17,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class InlineActivityDisplayTest {
 
+    /**
+     * thinking 面板不把状态栏内容混进活动区。
+     * 活动区会被反复清理重绘，状态栏混进去会被一起擦掉。
+     */
     @Test
     void thinkingPanelKeepsStatusOutOfLiveArea() throws Exception {
         ByteArrayOutputStream terminalSink = new ByteArrayOutputStream();
@@ -46,6 +50,9 @@ class InlineActivityDisplayTest {
                 "thinking panel should show quoted reasoning: " + output);
     }
 
+    /**
+     * 没有状态栏时省略状态头部。
+     */
     @Test
     void thinkingPanelOmitsStatusHeaderWhenStatusBarMissing() throws Exception {
         ByteArrayOutputStream terminalSink = new ByteArrayOutputStream();
@@ -63,6 +70,9 @@ class InlineActivityDisplayTest {
         assertTrue(output.contains("Thinking"), output);
     }
 
+    /**
+     * 空闲时刷新是空操作。
+     */
     @Test
     void refreshIfActiveIsNoOpWhenIdle() throws Exception {
         ByteArrayOutputStream terminalSink = new ByteArrayOutputStream();

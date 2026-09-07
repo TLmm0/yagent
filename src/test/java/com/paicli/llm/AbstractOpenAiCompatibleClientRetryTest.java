@@ -21,6 +21,9 @@ class AbstractOpenAiCompatibleClientRetryTest {
             3, 0L, 0L, () -> 0.5d, millis -> {
             }, Clock.systemUTC());
 
+    /**
+     * 只对临时性状态码（429/5xx）重试。
+     */
     @Test
     void retriesOnlyTransientHttpStatuses() throws Exception {
         int[] transientStatuses = {408, 429, 500, 502, 503, 504};
@@ -40,6 +43,10 @@ class AbstractOpenAiCompatibleClientRetryTest {
         }
     }
 
+    /**
+     * 确定性错误（4xx 参数错等）不重试。
+     * 重试也不会变好，只会浪费时间和配额。
+     */
     @Test
     void doesNotRetryDeterministicHttpErrors() throws Exception {
         int[] deterministicStatuses = {400, 401, 403, 404, 501};
@@ -58,6 +65,9 @@ class AbstractOpenAiCompatibleClientRetryTest {
         }
     }
 
+    /**
+     * 响应到达前的连接失败可以重试。
+     */
     @Test
     void retriesConnectionFailureBeforeResponse() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
@@ -86,6 +96,9 @@ class AbstractOpenAiCompatibleClientRetryTest {
         }
     }
 
+    /**
+     * 流中断且还没有内容吐给用户时，可以整段重试。
+     */
     @Test
     void retriesIncompleteStreamWhenNoListenerConsumedOutput() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
@@ -100,6 +113,10 @@ class AbstractOpenAiCompatibleClientRetryTest {
         }
     }
 
+    /**
+     * 已经有内容吐给用户后不重放。
+     * 重放会让用户看到前半段重复出现两次。
+     */
     @Test
     void doesNotReplayIncompleteStreamAfterListenerConsumedOutput() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
@@ -123,6 +140,10 @@ class AbstractOpenAiCompatibleClientRetryTest {
         }
     }
 
+    /**
+     * 有 finish_reason 就算正常结束，不强求 [DONE] 标记。
+     * 部分 provider 不发这个标记。
+     */
     @Test
     void acceptsFinishReasonAsCompletionWithoutDoneSentinel() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
@@ -141,6 +162,10 @@ class AbstractOpenAiCompatibleClientRetryTest {
         }
     }
 
+    /**
+     * HTTP 200 的 SSE 流里出现可重试错误时也要重试。
+     * 错误藏在流里而不是状态码上，是这类网关的常见行为。
+     */
     @Test
     void retriesRetryableErrorInsideSuccessfulSseResponse() throws Exception {
         try (MockWebServer server = new MockWebServer()) {

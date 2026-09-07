@@ -9,6 +9,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 class ExplicitMemoryHintsTest {
 
+    /**
+     * 用户明确说记一下时，才从中提取浏览器登录态偏好。
+     */
     @Test
     void extractsYuqueLoginChromePreferenceFromExplicitRememberRequest() {
         String fact = ExplicitMemoryHints.browserLoginFact(
@@ -19,6 +22,10 @@ class ExplicitMemoryHintsTest {
         assertEquals("访问 yuque.com（语雀）时优先复用用户已登录的 Chrome 登录态。", fact);
     }
 
+    /**
+     * 没有明确保存意图时不提取。
+     * 长期记忆只通过 /save 或用户明确要求保存，不自动提取事实。
+     */
     @Test
     void ignoresBrowserPreferenceWithoutExplicitRememberIntent() {
         String fact = ExplicitMemoryHints.browserLoginFact(
@@ -29,6 +36,9 @@ class ExplicitMemoryHintsTest {
         assertNull(fact);
     }
 
+    /**
+     * 识别不出具体站点时退回通用的浏览器登录偏好。
+     */
     @Test
     void fallsBackToGenericBrowserLoginPreferenceWhenNoSiteIsKnown() {
         String fact = ExplicitMemoryHints.browserLoginFact(

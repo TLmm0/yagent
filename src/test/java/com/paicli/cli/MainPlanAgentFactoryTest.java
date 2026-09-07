@@ -17,6 +17,10 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 
 class MainPlanAgentFactoryTest {
 
+    /**
+     * Plan 模式复用 ReAct 的 ToolRegistry、MemoryManager 和会话账本，而不是各造一套。
+     * 三条执行路径共享同一套底座，否则切模式就等于换了个记忆和审批状态。
+     */
     @Test
     void planModeReusesReactToolRegistryMemoryManagerAndLedger(@TempDir Path tempDir)
             throws Exception {

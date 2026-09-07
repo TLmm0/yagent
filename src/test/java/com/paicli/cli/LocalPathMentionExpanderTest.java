@@ -14,6 +14,9 @@ class LocalPathMentionExpanderTest {
     @TempDir
     Path tempDir;
 
+    /**
+     * @path 本地文件展开成 <file> 上下文块。
+     */
     @Test
     void expandsLocalFileMentionIntoContextBlock() throws Exception {
         Files.writeString(tempDir.resolve("README.md"), "hello");
@@ -26,6 +29,9 @@ class LocalPathMentionExpanderTest {
         assertTrue(expanded.contains("hello"));
     }
 
+    /**
+     * @path 目录展开成 <directory> 块。
+     */
     @Test
     void expandsDirectoryMentionIntoDirectoryBlock() throws Exception {
         Files.createDirectory(tempDir.resolve("src"));
@@ -38,6 +44,10 @@ class LocalPathMentionExpanderTest {
         assertTrue(expanded.contains("- Main.java"));
     }
 
+    /**
+     * MCP 资源引用和图片引用不由本展开器处理。
+     * 三种 @ 语法各归各的展开器，职责不能交叉。
+     */
     @Test
     void leavesMcpAndImageMentionsUntouched() {
         LocalPathMentionExpander expander = new LocalPathMentionExpander(tempDir);
@@ -47,6 +57,10 @@ class LocalPathMentionExpanderTest {
         assertEquals("@clipboard", expander.expand("@clipboard"));
     }
 
+    /**
+     * 拒绝项目根之外的路径。
+     * 否则可以用 @ 引用把任意本地文件读进上下文。
+     */
     @Test
     void refusesPathOutsideProjectRoot() throws Exception {
         Path outside = Files.writeString(tempDir.getParent().resolve("outside.txt"), "secret");

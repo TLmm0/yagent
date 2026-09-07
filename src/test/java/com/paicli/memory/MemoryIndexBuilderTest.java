@@ -1,0 +1,193 @@
+package com.paicli.memory;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class MemoryIndexBuilderTest {
+    @TempDir
+    Path tempDir;
+
+    private LongTermMemory longTerm;
+    private MemoryIndexBuilder builder;
+
+    @BeforeEach
+    void setUp() {
+        longTerm = new LongTermMemory(tempDir.toFile());
+        builder = new MemoryIndexBuilder(longTerm);
+    }
+
+    /**
+     * 没有记忆时不注入任何东西，别在 system prompt 里留个空标题。
+     */
+    @Test
+    void shouldReturnEmptyWhenNoMemories() {
+        assertEquals("", builder.buildMemoryIndex(1000, "/repo/current"));
+    }
+
+    /**
+     * 短条目整条进索引，模型不需要再调 recall_memory。
+     * 这是常态——save_memory 本来就要求写入的事实精炼。
+     */
+    @Test
+    void shouldInlineShortEntriesWithoutExpandMarker() {
+        longTerm.store(new MemoryEntry("fact-short", "本机 mvn 不在 PATH，用 IntelliJ 内置 Maven",
+                MemoryEntry.MemoryType.PROJECT, Map.of("scope", "global"), 10));
+
+        String index = builder.buildMemoryIndex(1000, "/repo/current");
+
+        assertTrue(index.contains("fact-short"), index);
+        assertTrue(index.contains("本机 mvn 不在 PATH，用 IntelliJ 内置 Maven"), index);
+        assertFalse(index.contains("`fact-short` [global] " + MemoryIndexBuilder.EXPAND_MARKER), index);
+    }
+
+    /**
+     * 超长条目只给摘要并标记，全文留给 recall_memory。
+     */
+    @Test
+    void shouldTruncateLongEntriesAndMarkThemExpandable() {
+        String longContent = "这是一条很长的记忆。".repeat(40);
+        longTerm.store(new MemoryEntry("fact-long", longContent,
+                MemoryEntry.MemoryType.PROJECT, Map.of("scope", "global"),
+                MemoryEntry.estimateTokens(longContent)));
+
+        String index = builder.buildMemoryIndex(1000, "/repo/current");
+
+        assertTrue(index.contains(MemoryIndexBuilder.EXPAND_MARKER), index);
+        assertFalse(index.contains(longContent), "全文不该进索引，应该留给 recall_memory");
+        assertTrue(index.contains("fact-long"), index);
+    }
+
+    /**
+     * 写入时给了 summary 就用它，比截断内容更准。
+     */
+    @Test
+    void shouldPreferStoredSummaryOverTruncation() {
+        String longContent = "细节很多的一段内容。".repeat(40);
+        longTerm.store(new MemoryEntry("fact-sum", longContent, MemoryEntry.MemoryType.PROJECT,
+                Map.of("scope", "global", "summary", "部署流程的完整约定"),
+                MemoryEntry.estimateTokens(longContent)));
+
+        String index = builder.buildMemoryIndex(1000, "/repo/current");
+
+        assertTrue(index.contains("部署流程的完整约定"), index);
+    }
+
+    /**
+     * 索引是一行一条，内容里的换行不能破坏结构。
+     */
+    @Test
+    void shouldFlattenNewlinesInsideIndexLines() {
+        longTerm.store(new MemoryEntry("fact-nl", "第一行\n第二行", MemoryEntry.MemoryType.PROJECT,
+                Map.of("scope", "global"), 10));
+
+        String index = builder.buildMemoryIndex(1000, "/repo/current");
+
+        assertTrue(index.contains("第一行 第二行"), index);
+    }
+
+    /**
+     * 只注入 global 和当前项目的记忆。
+     * 其它项目的记忆不能串到当前会话里 —— 从 MemoryRetrieverTest 迁移，语义不变。
+     */
+    @Test
+    void shouldIndexOnlyGlobalAndCurrentProjectLongTermMemory() {
+        longTerm.store(new MemoryEntry("global", "默认用中文回答", MemoryEntry.MemoryType.PROJECT,
+                Map.of("scope", "global"), 10));
+        longTerm.store(new MemoryEntry("current", "当前项目使用 Java 17", MemoryEntry.MemoryType.PROJECT,
+                Map.of("scope", "project", "project", "/repo/current"), 10));
+        longTerm.store(new MemoryEntry("other", "其他项目使用 Python", MemoryEntry.MemoryType.PROJECT,
+                Map.of("scope", "project", "project", "/repo/other"), 10));
+
+        String index = builder.buildMemoryIndex(1000, "/repo/current");
+
+        assertTrue(index.contains("当前项目使用 Java 17"), index);
+        assertTrue(index.contains("默认用中文回答"), index);
+        assertFalse(index.contains("其他项目使用 Python"), index);
+    }
+
+    /**
+     * 关键回归：查询词与记忆用词零重叠时也必须出现在索引里。
+     * 老实现在这里必然失败 —— computeRelevanceScore 的 matchedWords == 0 直接返回 0，
+     * 「上次那个发布的事」永远召回不到「生产环境用蓝绿部署」。
+     */
+    @Test
+    void shouldIndexEntriesRegardlessOfQueryWordOverlap() {
+        longTerm.store(new MemoryEntry("fact-deploy", "生产环境用蓝绿部署",
+                MemoryEntry.MemoryType.PROJECT, Map.of("scope", "global"), 10));
+
+        String index = builder.buildMemoryIndex(1000, "/repo/current");
+
+        assertTrue(index.contains("生产环境用蓝绿部署"),
+                "索引不做关键词预筛，所有可见记忆都应列出，由模型判断相关性");
+    }
+
+    /**
+     * 预算不够时截断，但要告知还有多少条、怎么够到 —— 不能静默丢弃。
+     */
+    @Test
+    void shouldTruncateOnBudgetAndTellHowToReachTheRest() {
+        for (int i = 0; i < 40; i++) {
+            longTerm.store(new MemoryEntry("fact-" + i, "第 " + i + " 条长期记忆内容占位文本",
+                    MemoryEntry.MemoryType.PROJECT, Map.of("scope", "global"), 10));
+        }
+
+        String index = builder.buildMemoryIndex(60, "/repo/current");
+
+        assertTrue(index.contains("未列出"), index);
+        assertTrue(index.contains("recall_memory"), index);
+    }
+
+    /**
+     * 预算极小时至少留一条，否则索引退化成一个只有提示没有内容的空壳。
+     */
+    @Test
+    void shouldAlwaysRenderAtLeastOneEntryEvenWhenBudgetIsTiny() {
+        longTerm.store(new MemoryEntry("fact-a", "内容 A", MemoryEntry.MemoryType.PROJECT,
+                Map.of("scope", "global"), 10));
+        longTerm.store(new MemoryEntry("fact-b", "内容 B", MemoryEntry.MemoryType.PROJECT,
+                Map.of("scope", "global"), 10));
+
+        String index = builder.buildMemoryIndex(1, "/repo/current");
+
+        assertTrue(index.contains("fact-a") || index.contains("fact-b"), index);
+        assertTrue(index.contains("未列出"), index);
+    }
+
+    /**
+     * project scope 优先保留 —— 预算紧张时当前项目的记忆比 global 更相关。
+     */
+    @Test
+    void shouldPreferProjectScopedEntriesWhenBudgetIsTight() {
+        for (int i = 0; i < 20; i++) {
+            longTerm.store(new MemoryEntry("g-" + i, "全局记忆 " + i, MemoryEntry.MemoryType.PROJECT,
+                    Map.of("scope", "global"), 10));
+        }
+        longTerm.store(new MemoryEntry("p-1", "当前项目的关键约定", MemoryEntry.MemoryType.PROJECT,
+                Map.of("scope", "project", "project", "/repo/current"), 10));
+
+        String index = builder.buildMemoryIndex(40, "/repo/current");
+
+        assertTrue(index.contains("当前项目的关键约定"), index);
+    }
+
+    /**
+     * 索引里的 id 必须能原样喂给 recall_memory —— 防止两边格式漂移。
+     */
+    @Test
+    void indexedIdsShouldBeRecallable() {
+        longTerm.store(new MemoryEntry("fact-xyz", "可召回的内容", MemoryEntry.MemoryType.PROJECT,
+                Map.of("scope", "global"), 10));
+
+        String index = builder.buildMemoryIndex(1000, "/repo/current");
+
+        int start = index.indexOf('`') + 1;
+        String id = index.substring(start, index.indexOf('`', start));
+        assertTrue(longTerm.retrieve(id).isPresent(), "索引里的 id 取不回记忆: " + id);
+    }
+}

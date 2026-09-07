@@ -10,11 +10,17 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WechatRendererTest {
+    /**
+     * 微信不支持 markdown，标题和加粗标记要过滤掉。
+     */
     @Test
     void filtersMarkdownHeadingsAndBold() {
         assertEquals("**标题**\n**加粗**", WechatRenderer.filterMarkdown("#标题\n** 加粗 **"));
     }
 
+    /**
+     * markdown 表格转成手机微信可读的排版。
+     */
     @Test
     void formatsMarkdownTableForMobileWechat() {
         String markdown = """
@@ -32,6 +38,10 @@ class WechatRendererTest {
         assertEquals(expected, WechatRenderer.filterMarkdown(markdown));
     }
 
+    /**
+     * 把整段正文误包成代码块的围栏拆掉。
+     * 模型有时会把普通回答包进 ``` 里，微信端显示成一坨等宽字体。
+     */
     @Test
     void unwrapsProseFlowCodeFence() {
         String markdown = """
@@ -49,6 +59,10 @@ class WechatRendererTest {
         assertEquals(expected, WechatRenderer.filterMarkdown(markdown));
     }
 
+    /**
+     * 真正的代码围栏要保留。
+     * 与上一条是一对：拆错了会毁掉真代码的可读性。
+     */
     @Test
     void preservesRealCodeFenceMarkers() {
         String markdown = """
@@ -60,28 +74,45 @@ class WechatRendererTest {
         assertEquals(markdown.trim(), WechatRenderer.filterMarkdown(markdown));
     }
 
+    /**
+     * 微信不支持 markdown 图片语法，去掉。
+     */
     @Test
     void removesUnsupportedImageMarkdown() {
         assertEquals("前后", WechatRenderer.filterMarkdown("前![alt](https://example.com/a.png)后"));
     }
 
+    /**
+     * 过深的标题层级降级处理。
+     */
     @Test
     void downgradesUnsupportedDeepHeadings() {
         assertEquals("小标题\n**一级**", WechatRenderer.filterMarkdown("##### 小标题\n#一级"));
     }
 
+    /**
+     * 中文斜体标记去掉，加粗和行内代码保留。
+     * 中文没有斜体字形，星号会原样显示成乱码般的符号。
+     */
     @Test
     void stripsCjkItalicButKeepsBoldAndInlineCode() {
         assertEquals("中文强调 **加粗** `code` *ascii*",
                 WechatRenderer.filterMarkdown("*中文强调* **加粗** `code` *ascii*"));
     }
 
+    /**
+     * 修正实际微信截图里出现过的畸形标题与加粗写法。
+     * 回归用例：来自真实线上问题。
+     */
     @Test
     void normalizesMalformedHeadingAndBoldFromWechatScreenshots() {
         assertEquals("**2.微信小程序接入核心流程：**",
                 WechatRenderer.filterMarkdown("##2.微信小程序接入**核心流程： **"));
     }
 
+    /**
+     * 塌掉的表格转成键值列表，保证信息不丢。
+     */
     @Test
     void convertsCollapsedMarkdownTableIntoKeyValueList() {
         String raw = "|---|---|| AppID / AppSecret |每个微信应用的身份凭证 || Access Token |调用服务端 API 的短期凭证 |";
@@ -92,12 +123,20 @@ class WechatRendererTest {
         assertEquals(expected, WechatRenderer.filterMarkdown(raw));
     }
 
+    /**
+     * 去掉 ANSI 颜色码和终端专用的回答标记。
+     * 这些是给终端看的，发到微信是乱码。
+     */
     @Test
     void stripsAnsiAndTerminalAnswerMarker() {
         String raw = "\u001B[1m\u001B[32m■\u001B[0m 你好";
         assertEquals("你好", WechatRenderer.filterMarkdown(raw));
     }
 
+    /**
+     * 推理过程和工具进度不发到微信。
+     * 微信是消息通道，刷屏比信息量更伤体验。
+     */
     @Test
     void doesNotRenderReasoningOrToolProgressToWechat() {
         List<String> sent = new ArrayList<>();
@@ -111,6 +150,9 @@ class WechatRendererTest {
         assertTrue(sent.isEmpty());
     }
 
+    /**
+     * 缓冲到整轮结束再发，不逐字推送。
+     */
     @Test
     void buffersUntilTurnCompletes() {
         List<String> sent = new ArrayList<>();
@@ -121,6 +163,9 @@ class WechatRendererTest {
         assertEquals(List.of("第一段"), sent);
     }
 
+    /**
+     * 超长输出按微信单条消息上限切分。
+     */
     @Test
     void splitsLongOutputIntoWechatSizedChunks() {
         List<String> sent = new ArrayList<>();

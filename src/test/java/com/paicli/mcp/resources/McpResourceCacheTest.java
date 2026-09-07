@@ -7,6 +7,9 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class McpResourceCacheTest {
+    /**
+     * 新鲜 server 返回缓存的资源列表。
+     */
     @Test
     void returnsCachedResourcesForFreshServer() {
         McpResourceCache cache = new McpResourceCache();
@@ -16,6 +19,10 @@ class McpResourceCacheTest {
         assertEquals("file://README.md", cache.get("fs").get(0).uri());
     }
 
+    /**
+     * 失效后返回空，直到刷新。
+     * 宁可返回空也不能返回过期的资源列表。
+     */
     @Test
     void invalidatedServerReturnsEmptyUntilRefreshed() {
         McpResourceCache cache = new McpResourceCache();
@@ -27,6 +34,9 @@ class McpResourceCacheTest {
         assertTrue(cache.isServerStale("fs"));
     }
 
+    /**
+     * 追踪过期的资源 URI。
+     */
     @Test
     void tracksStaleResourceUris() {
         McpResourceCache cache = new McpResourceCache();
@@ -37,6 +47,10 @@ class McpResourceCacheTest {
         assertFalse(cache.isResourceStale("fs", "file://README.md"));
     }
 
+    /**
+     * 只返回新鲜资源且排序稳定。
+     * 顺序稳定才能让 prompt 前缀稳定、缓存可命中。
+     */
     @Test
     void allReturnsSortedFreshResourcesOnly() {
         McpResourceCache cache = new McpResourceCache();

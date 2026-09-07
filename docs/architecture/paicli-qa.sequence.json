@@ -1,0 +1,295 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "PaiCLI 一次问答全流程",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "column_fit": "spread",
+    "viewBox": [
+      1240,
+      660
+    ],
+    "views": [
+      {
+        "id": "intake",
+        "label": "接收与组装",
+        "focus": [
+          "user",
+          "cli",
+          "agent",
+          "memory"
+        ],
+        "note": "敲下回车之后、第一次调模型之前，都发生了什么。"
+      },
+      {
+        "id": "tool-round",
+        "label": "工具轮",
+        "focus": [
+          "agent",
+          "llm",
+          "hitl",
+          "tools"
+        ],
+        "note": "模型要调工具时，审批是同步阻塞的，人不点就卡在这。"
+      },
+      {
+        "id": "output",
+        "label": "输出通道",
+        "focus": [
+          "llm",
+          "render",
+          "user"
+        ],
+        "note": "token 直接流给渲染层，不等 Agent 的返回值。"
+      }
+    ]
+  },
+  "participants": [
+    {
+      "id": "user",
+      "type": "external",
+      "label": "用户"
+    },
+    {
+      "id": "cli",
+      "type": "frontend",
+      "label": "Main"
+    },
+    {
+      "id": "agent",
+      "type": "backend",
+      "label": "Agent"
+    },
+    {
+      "id": "memory",
+      "type": "database",
+      "label": "MemoryManager"
+    },
+    {
+      "id": "llm",
+      "type": "cloud",
+      "label": "LlmClient"
+    },
+    {
+      "id": "hitl",
+      "type": "security",
+      "label": "HitlToolRegistry"
+    },
+    {
+      "id": "tools",
+      "type": "messagebus",
+      "label": "ToolRegistry"
+    },
+    {
+      "id": "render",
+      "type": "frontend",
+      "label": "Renderer"
+    }
+  ],
+  "segments": [
+    {
+      "from": 165,
+      "to": 290,
+      "label": "接收与组装"
+    },
+    {
+      "from": 295,
+      "to": 495,
+      "label": "ReAct 循环（可能转很多轮）"
+    },
+    {
+      "from": 500,
+      "to": 590,
+      "label": "收尾与输出"
+    }
+  ],
+  "messages": [
+    {
+      "id": "type-line",
+      "from": "user",
+      "to": "cli",
+      "y": 190,
+      "label": "敲一行回车",
+      "variant": "emphasis"
+    },
+    {
+      "id": "enter-agent",
+      "from": "cli",
+      "to": "agent",
+      "y": 219,
+      "label": "run(展开后内容, 提交原文)",
+      "variant": "emphasis",
+      "note": "斜杠命令在 CLI 层就处理掉了"
+    },
+    {
+      "id": "recall",
+      "from": "agent",
+      "to": "memory",
+      "y": 248,
+      "label": "检索长期记忆",
+      "variant": "default"
+    },
+    {
+      "id": "recall-back",
+      "from": "memory",
+      "to": "agent",
+      "y": 277,
+      "label": "记忆上下文 → system prompt",
+      "variant": "return"
+    },
+    {
+      "id": "ask-model",
+      "from": "agent",
+      "to": "llm",
+      "y": 306,
+      "label": "chat(历史, 允许的工具)",
+      "variant": "emphasis"
+    },
+    {
+      "id": "want-tools",
+      "from": "llm",
+      "to": "agent",
+      "y": 335,
+      "label": "tool_calls",
+      "variant": "return"
+    },
+    {
+      "id": "ask-approve",
+      "from": "agent",
+      "to": "hitl",
+      "y": 364,
+      "label": "请求执行工具",
+      "variant": "security"
+    },
+    {
+      "id": "show-panel",
+      "from": "hitl",
+      "to": "user",
+      "y": 393,
+      "label": "审批面板",
+      "variant": "security"
+    },
+    {
+      "id": "approve",
+      "from": "user",
+      "to": "hitl",
+      "y": 422,
+      "label": "批准",
+      "variant": "return"
+    },
+    {
+      "id": "dispatch",
+      "from": "hitl",
+      "to": "tools",
+      "y": 451,
+      "label": "分发 → PathGuard 校验",
+      "variant": "emphasis"
+    },
+    {
+      "id": "tool-result",
+      "from": "tools",
+      "to": "agent",
+      "y": 480,
+      "label": "结果回填（最多 4 并发）",
+      "variant": "return"
+    },
+    {
+      "id": "ask-again",
+      "from": "agent",
+      "to": "llm",
+      "y": 509,
+      "label": "带结果再问一轮",
+      "variant": "emphasis"
+    },
+    {
+      "id": "final-stream",
+      "from": "llm",
+      "to": "render",
+      "y": 538,
+      "label": "不再调工具 → 流式回答",
+      "variant": "return"
+    },
+    {
+      "id": "on-screen",
+      "from": "render",
+      "to": "user",
+      "y": 567,
+      "label": "屏幕上看到的回答",
+      "variant": "return"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "cli",
+      "from": 185,
+      "to": 575,
+      "type": "frontend"
+    },
+    {
+      "participant": "agent",
+      "from": 214,
+      "to": 545,
+      "type": "backend"
+    },
+    {
+      "participant": "memory",
+      "from": 243,
+      "to": 282,
+      "type": "database"
+    },
+    {
+      "participant": "llm",
+      "from": 301,
+      "to": 545,
+      "type": "cloud"
+    },
+    {
+      "participant": "hitl",
+      "from": 359,
+      "to": 458,
+      "type": "security"
+    },
+    {
+      "participant": "tools",
+      "from": 446,
+      "to": 485,
+      "type": "messagebus"
+    },
+    {
+      "participant": "render",
+      "from": 533,
+      "to": 572,
+      "type": "frontend"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "谁在等谁",
+      "items": [
+        "Agent 的活跃条从进 run() 一直拉到最后一轮返回",
+        "审批是同步阻塞的：人不点，整个循环就停在 HitlToolRegistry",
+        "MemoryManager 只在开头被叫一次，检索结果拼进 system prompt"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "工具轮不是一次就完",
+      "items": [
+        "模型返回 tool_calls 就再转一圈，转几圈由它自己决定",
+        "分发和校验是一体的：ToolRegistry 派发，PathGuard 在执行前拦",
+        "被策略拒绝的请求，用户在审批面板上也批不了"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "输出走的是另一条路",
+      "items": [
+        "token 由 LlmClient 直接推给 Renderer，不经过 Agent 的返回值",
+        "所以交互式下 Agent.run() 返回空串，避免同一段话打印两遍",
+        "非流式入口（微信 / Runtime API）才拿完整字符串"
+      ]
+    }
+  ]
+}

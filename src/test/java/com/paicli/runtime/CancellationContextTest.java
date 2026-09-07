@@ -11,6 +11,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CancellationContextTest {
 
+    /**
+     * 父线程清理全局上下文后，子线程仍持有自己的运行令牌。
+     * 并行工具在子线程里执行，父线程收尾不能把它们误判成已取消。
+     */
     @Test
     void childThreadKeepsRunTokenAfterParentClearsGlobalContext() throws Exception {
         CancellationToken token = CancellationContext.startRun();

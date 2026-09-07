@@ -6,6 +6,10 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class SwitchableHitlHandlerTest {
 
+    /**
+     * 转发给当前委托的 handler，并同步会话级放行状态。
+     * 切换 handler（终端 / 渲染器 / 微信）时已批准的状态不能丢。
+     */
     @Test
     void delegatesToCurrentHandlerAndForwardsSessionStateOperations() {
         StubHitlHandler first = new StubHitlHandler(ApprovalResult.reject("first"));

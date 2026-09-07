@@ -12,6 +12,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class LoadSkillToolTest {
 
+    /**
+     * 加载已存在的 skill 正文进缓冲区。
+     */
     @Test
     void loadsExistingSkillIntoBuffer(@TempDir Path tempDir) throws IOException {
         SkillRegistry registry = registryWith(tempDir, "web-access", "决策手册",
@@ -30,6 +33,9 @@ class LoadSkillToolTest {
         assertTrue(drained.contains("已加载 Skill：web-access"));
     }
 
+    /**
+     * 未知 skill 名报错。
+     */
     @Test
     void failsForUnknownSkill(@TempDir Path tempDir) throws IOException {
         SkillRegistry registry = registryWith(tempDir, "real-one", "desc", "body");
@@ -43,6 +49,9 @@ class LoadSkillToolTest {
         assertTrue(buffer.isEmpty());
     }
 
+    /**
+     * 已禁用的 skill 拒绝加载。
+     */
     @Test
     void failsForDisabledSkill(@TempDir Path tempDir) throws IOException {
         Path stateFile = tempDir.resolve("skills.json");
@@ -64,6 +73,10 @@ class LoadSkillToolTest {
         assertTrue(buffer.isEmpty());
     }
 
+    /**
+     * 超长正文截断。
+     * skill 正文没有上限的话，一个大文件就能占满上下文。
+     */
     @Test
     void truncatesOversizedBody(@TempDir Path tempDir) throws IOException {
         StringBuilder big = new StringBuilder();
@@ -82,6 +95,9 @@ class LoadSkillToolTest {
         assertTrue(drained.contains("(skill body truncated"), "应包含截断标记");
     }
 
+    /**
+     * 缺 name 参数时报错。
+     */
     @Test
     void failsWhenNameMissing() {
         ToolRegistry tools = new ToolRegistry();

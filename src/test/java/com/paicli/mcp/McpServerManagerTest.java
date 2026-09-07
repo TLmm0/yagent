@@ -51,6 +51,9 @@ class McpServerManagerTest {
         if (webServer != null) webServer.shutdown();
     }
 
+    /**
+     * 启动全部 server 并把工具注册进 registry。
+     */
     @Test
     void startAllStartsHttpServerAndRegistersTools() throws Exception {
         enqueueInitialize();
@@ -65,6 +68,9 @@ class McpServerManagerTest {
         assertTrue(registry.hasTool("mcp__demo__echo"));
     }
 
+    /**
+     * server 声明 resources 能力时注册对应的虚拟资源工具。
+     */
     @Test
     void resourcesCapabilityRegistersVirtualResourceTools() throws Exception {
         enqueueInitialize("{\"resources\":{\"listChanged\":true},\"prompts\":{}}");
@@ -84,6 +90,10 @@ class McpServerManagerTest {
         assertTrue(manager.prompts("demo").contains("Review (review)"));
     }
 
+    /**
+     * 单个 server 启动失败不影响其它 server。
+     * 一个坏配置不该让整个 MCP 子系统瘫痪。
+     */
     @Test
     void singleServerFailureDoesNotBlockOthers() throws Exception {
         // 一个 OK 的 server + 一个引用未设置 ${VAR} 的 server
@@ -109,6 +119,10 @@ class McpServerManagerTest {
         assertTrue(registry.hasTool("mcp__good__ok"));
     }
 
+    /**
+     * 启动等待有上限：超时后先返回，慢 server 在后台继续初始化。
+     * 首屏不能被某个慢 server 拖住。
+     */
     @Test
     void boundedStartupWaitReturnsWhileSlowServerContinuesStarting() throws Exception {
         webServer.enqueue(new MockResponse()
@@ -131,6 +145,9 @@ class McpServerManagerTest {
         assertTrue(out.toString(StandardCharsets.UTF_8).contains("后台继续启动"));
     }
 
+    /**
+     * 禁用 server 时把它的工具从 registry 摘掉。
+     */
     @Test
     void disableRemovesToolsFromRegistry() throws Exception {
         enqueueInitialize();
@@ -148,6 +165,9 @@ class McpServerManagerTest {
         assertEquals(McpServerStatus.DISABLED, server.status());
     }
 
+    /**
+     * 失败后重启能重新注册工具。
+     */
     @Test
     void restartReregistersToolsAfterFailure() throws Exception {
         // 第一次启动：失败（401）
@@ -169,6 +189,9 @@ class McpServerManagerTest {
         assertTrue(registry.hasTool("mcp__demo__echo"));
     }
 
+    /**
+     * 带参数重启会更新 server 配置。
+     */
     @Test
     void restartWithArgsUpdatesServerConfig() {
         McpServerConfig config = new McpServerConfig();
@@ -183,6 +206,9 @@ class McpServerManagerTest {
         assertTrue(result.contains("重启失败"));
     }
 
+    /**
+     * 对未知 server 的操作返回友好错误而不是异常。
+     */
     @Test
     void unknownServerOperationsReturnFriendlyError() {
         loadServersFromMap(Map.of());

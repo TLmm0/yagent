@@ -20,9 +20,6 @@ public record AgentMessage(
     public enum Type {
         TASK,
         RESULT,
-        FEEDBACK,
-        APPROVAL,
-        REJECTION,
         ERROR
     }
 
@@ -38,27 +35,6 @@ public record AgentMessage(
      */
     public static AgentMessage result(String fromAgent, AgentRole role, String content) {
         return new AgentMessage(fromAgent, role, content, Type.RESULT);
-    }
-
-    /**
-     * 创建反馈消息（检查者 -> 主控）
-     */
-    public static AgentMessage feedback(String fromAgent, String content) {
-        return new AgentMessage(fromAgent, AgentRole.REVIEWER, content, Type.FEEDBACK);
-    }
-
-    /**
-     * 创建审批通过消息
-     */
-    public static AgentMessage approval(String fromAgent, String content) {
-        return new AgentMessage(fromAgent, AgentRole.REVIEWER, content, Type.APPROVAL);
-    }
-
-    /**
-     * 创建拒绝消息（检查者认为结果不合格）
-     */
-    public static AgentMessage rejection(String fromAgent, String content) {
-        return new AgentMessage(fromAgent, AgentRole.REVIEWER, content, Type.REJECTION);
     }
 
     /**

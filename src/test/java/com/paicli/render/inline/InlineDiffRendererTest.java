@@ -13,6 +13,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class InlineDiffRendererTest {
 
+    /**
+     * 新建文件所有行显示为新增。
+     */
     @Test
     void newFilePrintsAllLinesAsAdditions() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -24,6 +27,9 @@ class InlineDiffRendererTest {
         assertTrue(text.contains("@@ -0,0 +1,3 @@"), text);  // includes trailing empty line
     }
 
+    /**
+     * 删除文件所有行显示为删除。
+     */
     @Test
     void deleteFileShowsAllLinesAsRemovals() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -34,6 +40,10 @@ class InlineDiffRendererTest {
         assertTrue(text.contains("-beta"), text);
     }
 
+    /**
+     * 内容没变时不输出 diff。
+     * 写入了但内容相同的情况很常见，不该刷屏。
+     */
     @Test
     void unchangedContentSkipsDiffOutput() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -43,6 +53,9 @@ class InlineDiffRendererTest {
         assertTrue(text.contains("内容未变"));
     }
 
+    /**
+     * 修改显示为增删配对。
+     */
     @Test
     void modifiedFileShowsAddAndDeletePairs() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -53,6 +66,9 @@ class InlineDiffRendererTest {
         assertTrue(text.contains("+after"), text);
     }
 
+    /**
+     * 相同行产生 equal 操作。
+     */
     @Test
     void computeDiffProducesEqualOpsForIdenticalLines() {
         var ops = InlineDiffRenderer.computeDiff(new String[]{"a", "b"}, new String[]{"a", "b"});
@@ -60,6 +76,9 @@ class InlineDiffRendererTest {
         assertTrue(ops.stream().allMatch(o -> o.type() == InlineDiffRenderer.OpType.EQUAL));
     }
 
+    /**
+     * 插入被正确标记。
+     */
     @Test
     void computeDiffMarksInsertions() {
         var ops = InlineDiffRenderer.computeDiff(new String[]{"a"}, new String[]{"a", "b"});
@@ -68,12 +87,18 @@ class InlineDiffRendererTest {
         assertEquals(InlineDiffRenderer.OpType.ADD, ops.get(1).type());
     }
 
+    /**
+     * 删除被正确标记。
+     */
     @Test
     void computeDiffMarksDeletions() {
         var ops = InlineDiffRenderer.computeDiff(new String[]{"a", "b"}, new String[]{"a"});
         assertTrue(ops.stream().anyMatch(o -> o.type() == InlineDiffRenderer.OpType.DELETE && "b".equals(o.text())));
     }
 
+    /**
+     * 有变更时至少产生一个 hunk。
+     */
     @Test
     void groupIntoHunksProducesAtLeastOneHunkOnChange() {
         var ops = InlineDiffRenderer.computeDiff(

@@ -16,6 +16,10 @@ class SideGitManagerTest {
     @TempDir
     Path tempDir;
 
+    /**
+     * 恢复到本轮开始前的快照状态。
+     * 这是 revert_turn 的底座 —— 唯一的后悔药。
+     */
     @Test
     void restoresTrackedFilesToPreTurnSnapshot() throws Exception {
         Path project = tempDir.resolve("project");
@@ -39,6 +43,9 @@ class SideGitManagerTest {
         assertTrue(Files.exists(manager.gitDir().resolve("config")));
     }
 
+    /**
+     * 轮次结束后异步写快照，不阻塞用户继续输入。
+     */
     @Test
     void serviceWritesPostTurnSnapshotAsynchronously() throws Exception {
         Path project = tempDir.resolve("project");

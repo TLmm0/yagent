@@ -13,6 +13,10 @@ class WechatPolicyDeciderTest {
     @TempDir
     Path tempDir;
 
+    /**
+     * 微信通道默认拒绝 execute_command。
+     * 微信侧没有审批面板，只能用非交互式默认拒绝策略。
+     */
     @Test
     void deniesExecuteCommandByDefault() {
         WechatPolicyDecider decider = new WechatPolicyDecider(WechatPolicyConfig.forWorkspace(tempDir));
@@ -21,6 +25,9 @@ class WechatPolicyDeciderTest {
         assertTrue(decision.reason().contains("execute_command"));
     }
 
+    /**
+     * 只有精确命中白名单的命令才放行，不做前缀匹配。
+     */
     @Test
     void allowsOnlyExactWhitelistedCommand() {
         WechatPolicyDecider decider = new WechatPolicyDecider(
@@ -29,6 +36,9 @@ class WechatPolicyDeciderTest {
         assertFalse(decider.decide("execute_command", "{\"command\":\"git status && rm -rf src\"}").allowed());
     }
 
+    /**
+     * MCP 默认拒绝，只放行配置过的 server。
+     */
     @Test
     void deniesMcpByDefaultAndAllowsConfiguredServer() {
         WechatPolicyDecider denied = new WechatPolicyDecider(WechatPolicyConfig.forWorkspace(tempDir));
@@ -39,6 +49,10 @@ class WechatPolicyDeciderTest {
         assertTrue(allowed.decide("mcp__chrome-devtools__take_snapshot", "{}").allowed());
     }
 
+    /**
+     * 未明确归类的工具一律拒绝。
+     * 默认拒绝：新增工具时必须显式决定它在微信通道里的待遇。
+     */
     @Test
     void deniesToolsNotExplicitlyClassified() {
         WechatPolicyDecider decider = new WechatPolicyDecider(WechatPolicyConfig.forWorkspace(tempDir));

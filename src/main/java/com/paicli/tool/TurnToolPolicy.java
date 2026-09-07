@@ -188,15 +188,39 @@ public final class TurnToolPolicy {
     }
 
     /** Infer whether an ordinary ReAct input contains an actual task. */
-    public static TurnToolPolicy fromUserInput(String submittedUserInput) {
+    public static TurnToolPolicy fromUserInput(SubmittedInput submittedUserInput) {
         return fromUserInput(submittedUserInput, false, false);
     }
 
-    public static TurnToolPolicy fromUserInput(String submittedUserInput,
+    /**
+     * 包私有的字符串入口，只给本包内的测试用。
+     *
+     * <p>刻意不 public：生产代码在 {@code com.paicli.agent} 包里，够不到这个重载，
+     * 只能走 {@link SubmittedInput} 那条——于是"授权只来自用户原文"这条不变量
+     * 由编译期的可见性规则兜住，而不是靠 code review 盯着。</p>
+     */
+    static TurnToolPolicy fromUserInput(String submittedUserInput) {
+        return fromUserInput(SubmittedInput.of(submittedUserInput), false, false);
+    }
+
+    static TurnToolPolicy fromUserInput(String submittedUserInput,
+                                        boolean sharedBrowserSession,
+                                        boolean agentOwnedCurrentPage) {
+        return fromUserInput(SubmittedInput.of(submittedUserInput),
+                sharedBrowserSession, agentOwnedCurrentPage);
+    }
+
+    /**
+     * 参数类型是 {@link SubmittedInput} 而不是 String，是这条信任边界的编译期保障：
+     * 展开后的 {@link ExpandedInput} 传不进来，所以"授权只来自用户原文"这条不变量
+     * 不再依赖调用方记得传对参数。
+     */
+    public static TurnToolPolicy fromUserInput(SubmittedInput submittedUserInput,
                                                boolean sharedBrowserSession,
                                                boolean agentOwnedCurrentPage) {
         return new TurnToolPolicy(
-                submittedUserInput, false, sharedBrowserSession, agentOwnedCurrentPage);
+                submittedUserInput == null ? "" : submittedUserInput.text(),
+                false, sharedBrowserSession, agentOwnedCurrentPage);
     }
 
     /** Use for an already explicit task envelope while retaining no-web and URL rules. */

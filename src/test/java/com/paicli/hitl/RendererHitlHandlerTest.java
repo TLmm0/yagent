@@ -17,6 +17,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RendererHitlHandlerTest {
 
+    /**
+     * 审批提示委托给渲染器展示。
+     */
     @Test
     void delegatesPromptToRenderer() {
         StubRenderer stub = new StubRenderer();
@@ -29,6 +32,9 @@ class RendererHitlHandlerTest {
         assertEquals(1, stub.promptCount);
     }
 
+    /**
+     * 工具级全部放行命中后直接返回，不再打扰渲染器。
+     */
     @Test
     void approveAllByToolFastPathSkipsRenderer() {
         StubRenderer stub = new StubRenderer();
@@ -47,6 +53,9 @@ class RendererHitlHandlerTest {
         assertEquals(ApprovalResult.Decision.APPROVED_ALL, result.decision());
     }
 
+    /**
+     * server 级放行覆盖该 server 后续的 MCP 调用。
+     */
     @Test
     void approveAllByServerCoversFutureMcpCalls() {
         StubRenderer stub = new StubRenderer();
@@ -63,6 +72,9 @@ class RendererHitlHandlerTest {
         assertEquals(ApprovalResult.Decision.APPROVED_ALL_BY_SERVER, result.decision());
     }
 
+    /**
+     * 清空放行状态后恢复逐次审批。
+     */
     @Test
     void clearApprovedAllResetsState() {
         StubRenderer stub = new StubRenderer();
@@ -75,6 +87,9 @@ class RendererHitlHandlerTest {
         assertFalse(handler.isApprovedAllByTool("write_file"));
     }
 
+    /**
+     * 开关状态被正确记录。
+     */
     @Test
     void enabledFlagIsTracked() {
         RendererHitlHandler handler = new RendererHitlHandler(new StubRenderer(), false);
@@ -83,6 +98,9 @@ class RendererHitlHandlerTest {
         assertTrue(handler.isEnabled());
     }
 
+    /**
+     * 拒绝不会被误记成放行。
+     */
     @Test
     void rejectedResultDoesNotPersistApproval() {
         StubRenderer stub = new StubRenderer();
@@ -95,6 +113,10 @@ class RendererHitlHandlerTest {
         assertFalse(handler.isApprovedAllByTool("write_file"));
     }
 
+    /**
+     * 渲染器返回 null 时按拒绝处理。
+     * fail-safe：拿不到明确决定就不放行。
+     */
     @Test
     void nullResultFromRendererBecomesReject() {
         StubRenderer stub = new StubRenderer();

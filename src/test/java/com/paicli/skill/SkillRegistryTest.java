@@ -12,6 +12,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class SkillRegistryTest {
 
+    /**
+     * 从内置、用户级、项目级三层加载 skill。
+     */
     @Test
     void loadsSkillsFromAllThreeLayers(@TempDir Path tempDir) throws IOException {
         Path builtin = tempDir.resolve("builtin");
@@ -33,6 +36,9 @@ class SkillRegistryTest {
         assertEquals("web-access", all.get(2).name());
     }
 
+    /**
+     * 同名时项目级覆盖用户级、用户级覆盖内置。
+     */
     @Test
     void projectOverridesUserOverridesBuiltin(@TempDir Path tempDir) throws IOException {
         Path builtin = tempDir.resolve("builtin");
@@ -53,6 +59,9 @@ class SkillRegistryTest {
         assertEquals(Skill.Source.PROJECT, skill.source());
     }
 
+    /**
+     * 禁用的 skill 被过滤掉。
+     */
     @Test
     void disabledFiltersOutSkill(@TempDir Path tempDir) throws IOException {
         Path builtin = tempDir.resolve("builtin");
@@ -72,6 +81,9 @@ class SkillRegistryTest {
         assertNull(registry.findSkill("other"), "disabled skill 应不可通过 findSkill 取到");
     }
 
+    /**
+     * reload 能发现新增的 skill，无需重启。
+     */
     @Test
     void reloadPicksUpNewSkills(@TempDir Path tempDir) throws IOException {
         Path user = tempDir.resolve("user");
@@ -86,6 +98,10 @@ class SkillRegistryTest {
         assertEquals(1, registry.allSkills().size());
     }
 
+    /**
+     * frontmatter 畸形的文件跳过但不中断整体加载。
+     * 一个坏 skill 不该让所有 skill 都用不了。
+     */
     @Test
     void skipsFileWithMalformedFrontmatterButContinues(@TempDir Path tempDir) throws IOException {
         Path user = tempDir.resolve("user");

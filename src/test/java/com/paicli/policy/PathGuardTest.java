@@ -11,6 +11,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PathGuardTest {
 
+    /**
+     * 项目根内的相对路径放行。
+     */
     @Test
     void allowsRelativePathInsideRoot(@TempDir Path root) throws Exception {
         PathGuard guard = new PathGuard(root.toString());
@@ -19,6 +22,9 @@ class PathGuardTest {
         assertTrue(resolved.endsWith(Path.of("src", "Main.java")));
     }
 
+    /**
+     * 项目根内的绝对路径放行。
+     */
     @Test
     void allowsAbsolutePathInsideRoot(@TempDir Path root) throws Exception {
         PathGuard guard = new PathGuard(root.toString());
@@ -27,6 +33,9 @@ class PathGuardTest {
         assertTrue(resolved.startsWith(root.toRealPath()));
     }
 
+    /**
+     * 当前目录放行。
+     */
     @Test
     void allowsCurrentDirectory(@TempDir Path root) throws Exception {
         PathGuard guard = new PathGuard(root.toString());
@@ -34,6 +43,9 @@ class PathGuardTest {
         assertEquals(root.toRealPath(), resolved);
     }
 
+    /**
+     * 目标尚不存在也放行（新建文件的正常情况）。
+     */
     @Test
     void allowsNonExistingTargetForCreate(@TempDir Path root) throws Exception {
         PathGuard guard = new PathGuard(root.toString());
@@ -42,6 +54,9 @@ class PathGuardTest {
         assertFalse(Files.exists(resolved));
     }
 
+    /**
+     * 项目根外的绝对路径拒绝。
+     */
     @Test
     void rejectsAbsolutePathOutsideRoot(@TempDir Path root) {
         PathGuard guard = new PathGuard(root.toString());
@@ -50,6 +65,9 @@ class PathGuardTest {
         assertTrue(ex.getMessage().contains("路径越界"));
     }
 
+    /**
+     * 用 .. 逃逸出项目根的路径拒绝。
+     */
     @Test
     void rejectsParentTraversalEscape(@TempDir Path root) {
         PathGuard guard = new PathGuard(root.toString());
@@ -57,6 +75,9 @@ class PathGuardTest {
                 () -> guard.resolveSafe("../../etc/passwd"));
     }
 
+    /**
+     * 以多个点开头的逃逸变形同样拒绝。
+     */
     @Test
     void rejectsParentTraversalThroughLeadingDots(@TempDir Path root) {
         PathGuard guard = new PathGuard(root.toString());
@@ -64,6 +85,9 @@ class PathGuardTest {
                 () -> guard.resolveSafe(".."));
     }
 
+    /**
+     * 空路径拒绝。
+     */
     @Test
     void rejectsBlankPath(@TempDir Path root) {
         PathGuard guard = new PathGuard(root.toString());
@@ -72,6 +96,10 @@ class PathGuardTest {
         assertThrows(PolicyException.class, () -> guard.resolveSafe(null));
     }
 
+    /**
+     * 指向项目根外的符号链接拒绝。
+     * 最容易被漏掉的逃逸方式：路径字符串完全合法，解析后才落到外面。
+     */
     @Test
     void rejectsSymlinkEscapingRoot(@TempDir Path root, @TempDir Path outside) throws IOException {
         Path outsideTarget = outside.resolve("secret.txt");
@@ -91,6 +119,9 @@ class PathGuardTest {
         assertTrue(ex.getMessage().contains("路径越界"));
     }
 
+    /**
+     * 根目录为 null 时拒绝，不允许无边界运行。
+     */
     @Test
     void rejectNullRoot() {
         assertThrows(IllegalArgumentException.class, () -> new PathGuard(null));

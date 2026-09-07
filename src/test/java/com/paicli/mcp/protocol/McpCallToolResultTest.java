@@ -12,6 +12,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class McpCallToolResultTest {
 
+    /**
+     * 小图转成 image part。
+     */
     @Test
     void smallImageBecomesImagePart() {
         String base64 = "aGVsbG8=";
@@ -28,6 +31,10 @@ class McpCallToolResultTest {
         assertFalse(output.text().contains("超过"));
     }
 
+    /**
+     * 超大图退化成纯文本描述。
+     * 超限的图片直接发出去会让整轮请求失败。
+     */
     @Test
     void oversizedImageFallsBackToTextOnly() {
         int approxBytes = (int) (ImageReferenceParser.MAX_IMAGE_BYTES + 1024);
@@ -48,6 +55,9 @@ class McpCallToolResultTest {
         assertTrue(output.text().contains("take_snapshot"));
     }
 
+    /**
+     * 图片数据为空时只保留兜底文本。
+     */
     @Test
     void emptyImageDataKeepsFallbackOnly() {
         McpCallToolResult result = new McpCallToolResult(
@@ -60,6 +70,9 @@ class McpCallToolResultTest {
         assertTrue(output.text().contains("base64Length=0"));
     }
 
+    /**
+     * 错误结果被标记为不成功，而不是当成正常内容。
+     */
     @Test
     void errorResultIsTypedAsUnsuccessful() {
         ToolOutput output = new McpCallToolResult(

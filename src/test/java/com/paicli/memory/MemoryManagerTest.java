@@ -19,28 +19,9 @@ class MemoryManagerTest {
     @TempDir
     Path tempDir;
 
-    @Test
-    void shouldCompressBeforeShortTermMemoryEvictsOldEntries() {
-        StubGLMClient llmClient = new StubGLMClient(List.of(
-                new LlmClient.ChatResponse("assistant", "压缩摘要", null, 100, 20)
-        ));
-        MemoryManager memoryManager = new MemoryManager(
-                llmClient,
-                40,
-                128000,
-                new LongTermMemory(tempDir.toFile())
-        );
-        String longMessage = "a".repeat(36);
-
-        memoryManager.addUserMessage(longMessage);
-        memoryManager.addAssistantMessage(longMessage);
-        memoryManager.addUserMessage(longMessage);
-        memoryManager.addAssistantMessage(longMessage);
-
-        assertTrue(memoryManager.getShortTermMemory().getAll().stream()
-                .anyMatch(entry -> entry.getType() == MemoryEntry.MemoryType.SUMMARY));
-    }
-
+    /**
+     * 长期记忆只在明确要求时清空，不随 /clear 一起没。
+     */
     @Test
     void shouldClearLongTermMemoryOnlyWhenExplicitlyRequested() {
         LongTermMemory longTermMemory = new LongTermMemory(tempDir.toFile());
@@ -55,6 +36,9 @@ class MemoryManagerTest {
         assertEquals(0, longTermMemory.size());
     }
 
+    /**
+     * 默认按项目作用域保存事实。
+     */
     @Test
     void shouldStoreProjectScopedFactsByDefault() {
         LongTermMemory longTermMemory = new LongTermMemory(tempDir.toFile());
@@ -70,14 +54,17 @@ class MemoryManagerTest {
         assertEquals("global", longTermMemory.search("中文", 5).get(0).getMetadata().get("scope"));
     }
 
+    /**
+     * 检索只覆盖当前项目与全局，不串其它项目。
+     */
     @Test
     void shouldSearchOnlyCurrentProjectAndGlobalFacts() {
         LongTermMemory longTermMemory = new LongTermMemory(tempDir.toFile());
         MemoryManager memoryManager = new MemoryManager(new StubGLMClient(List.of()), 32768, 128000, longTermMemory);
         memoryManager.setProjectPath("/repo/current");
-        longTermMemory.store(new MemoryEntry("current", "当前项目使用 Java 17", MemoryEntry.MemoryType.FACT,
+        longTermMemory.store(new MemoryEntry("current", "当前项目使用 Java 17", MemoryEntry.MemoryType.PROJECT,
                 java.util.Map.of("scope", "project", "project", memoryManager.getCurrentProject()), 10));
-        longTermMemory.store(new MemoryEntry("other", "其他项目使用 Java 8", MemoryEntry.MemoryType.FACT,
+        longTermMemory.store(new MemoryEntry("other", "其他项目使用 Java 8", MemoryEntry.MemoryType.PROJECT,
                 java.util.Map.of("scope", "project", "project", "/repo/other"), 10));
 
         List<MemoryEntry> results = memoryManager.searchLongTerm("Java", 10);
@@ -86,6 +73,9 @@ class MemoryManagerTest {
         assertEquals("current", results.get(0).getId());
     }
 
+    /**
+     * 压缩触发比例对所有模型统一适用，没有按模型分档。
+     */
     @Test
     void compressionTriggerRatioAppliesToAllModelsUniformly() {
         // 验证：长 window 模型也使用自动压缩阈值，没有"长模式不压缩"的二元开关

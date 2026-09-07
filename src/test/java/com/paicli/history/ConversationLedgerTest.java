@@ -20,6 +20,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ConversationLedgerTest {
 
+    /**
+     * 原始消息以 append-only JSONL 完整落盘。
+     * 账本是审计与复盘的依据，必须是原始内容而非渲染后的文本。
+     */
     @Test
     void persistsCompleteRawMessagesAsAppendOnlyJsonl(@TempDir Path tempDir) throws Exception {
         ConversationLedger ledger =
@@ -64,6 +68,10 @@ class ConversationLedgerTest {
         assertEquals("final reasoning", entries.get(4).message().reasoningContent());
     }
 
+    /**
+     * 清空和压缩只追加边界标记，不改写此前已写入的字节。
+     * append-only 的核心保证：历史不可篡改。
+     */
     @Test
     void clearAndCompactionAppendBoundariesWithoutRewritingEarlierBytes(@TempDir Path tempDir)
             throws Exception {
@@ -97,6 +105,10 @@ class ConversationLedgerTest {
         assertEquals(5, entries.get(2).metadata().get("discardedViewMessages"));
     }
 
+    /**
+     * POSIX 上收紧账本目录与文件权限。
+     * 账本含完整对话原文，不能让同机其它用户读到。
+     */
     @Test
     void restrictsLedgerDirectoryAndFileOnPosixFileSystems(@TempDir Path tempDir)
             throws Exception {
@@ -120,6 +132,9 @@ class ConversationLedgerTest {
                 java.nio.file.attribute.PosixFilePermissions.toString(filePermissions));
     }
 
+    /**
+     * 并发追加时每次写入都是一条完整合法记录，不交错。
+     */
     @Test
     void writesOneValidRecordPerConcurrentAppend(@TempDir Path tempDir) throws Exception {
         ConversationLedger ledger =
@@ -143,6 +158,9 @@ class ConversationLedgerTest {
         assertTrue(Files.readString(ledger.file(), StandardCharsets.UTF_8).endsWith("\n"));
     }
 
+    /**
+     * 重开已有会话时序号继续递增，不从头开始。
+     */
     @Test
     void continuesSequenceWhenAnExistingSessionIsReopened(@TempDir Path tempDir)
             throws Exception {

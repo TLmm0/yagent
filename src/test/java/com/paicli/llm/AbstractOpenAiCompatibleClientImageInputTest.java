@@ -25,6 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class AbstractOpenAiCompatibleClientImageInputTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * 多模态消息序列化成 OpenAI 兼容的 content 数组结构。
+     */
     @Test
     void serializesMultimodalMessageAsOpenAiCompatibleContentArray() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
@@ -55,6 +58,10 @@ class AbstractOpenAiCompatibleClientImageInputTest {
         }
     }
 
+    /**
+     * 本地图片消息里，image block 必须排在文本之后。
+     * 多数 provider 对图文顺序敏感，图在最后效果更稳。
+     */
     @Test
     void serializesLocalImageMessageWithImageBlockLast(@TempDir Path tempDir) throws Exception {
         Path image = tempDir.resolve("shot.png");
@@ -84,6 +91,10 @@ class AbstractOpenAiCompatibleClientImageInputTest {
         }
     }
 
+    /**
+     * 默认情况下历史回灌不带 reasoning_content。
+     * 大多数 provider 只把它当展示内容，回传反而可能报错。
+     */
     @Test
     void doesNotSendReasoningContentBackInRequestHistory() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
@@ -109,6 +120,10 @@ class AbstractOpenAiCompatibleClientImageInputTest {
         }
     }
 
+    /**
+     * Kimi 是例外：thinking 模式下带 tool_calls 的 assistant 消息必须把 reasoning_content 带回。
+     * 不带回会让模型丢失思考链，后续轮次表现明显退化。
+     */
     @Test
     void kimiClientKeepsReasoningContentForThinkingToolCalls() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
@@ -140,6 +155,9 @@ class AbstractOpenAiCompatibleClientImageInputTest {
         }
     }
 
+    /**
+     * DeepSeek 同上：thinking + tool_calls 时必须回传 reasoning_content。
+     */
     @Test
     void deepseekClientKeepsReasoningContentForThinkingToolCalls() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
@@ -171,6 +189,10 @@ class AbstractOpenAiCompatibleClientImageInputTest {
         }
     }
 
+    /**
+     * DeepSeek 的 SSE 流式调用强制走 HTTP/1.1。
+     * 规避部分网关把 HTTP/2 长流重置成 stream was reset: INTERNAL_ERROR。
+     */
     @Test
     void deepseekClientUsesHttp11ForStreamingCalls() {
         DeepSeekClient client = new DeepSeekClient("test-key", "deepseek-v4-pro",
@@ -179,6 +201,10 @@ class AbstractOpenAiCompatibleClientImageInputTest {
         assertEquals(List.of(Protocol.HTTP_1_1), client.httpClient().protocols());
     }
 
+    /**
+     * 流式增量里 reasoning 字段的多种别名都要能解析。
+     * 各家 provider 的字段命名不统一。
+     */
     @Test
     void parsesReasoningFieldAliasesFromStreamingDeltas() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
@@ -213,6 +239,9 @@ class AbstractOpenAiCompatibleClientImageInputTest {
         }
     }
 
+    /**
+     * Step 客户端按 deepseek-style 请求 reasoning_content。
+     */
     @Test
     void stepClientRequestsDeepseekStyleReasoningContent() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
@@ -234,6 +263,10 @@ class AbstractOpenAiCompatibleClientImageInputTest {
         }
     }
 
+    /**
+     * 旧版 Step 模型不支持 reasoning effort 参数，不能发过去。
+     * 发了会直接 400。
+     */
     @Test
     void stepClientDoesNotSendUnsupportedReasoningEffortForOlderStepModel() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
@@ -255,6 +288,9 @@ class AbstractOpenAiCompatibleClientImageInputTest {
         }
     }
 
+    /**
+     * 讯飞 MaaS 需要特定的 HTTP header 与 stream_options。
+     */
     @Test
     void xfyunMaaSClientSendsHttpDocHeadersAndStreamOptions() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
@@ -286,6 +322,9 @@ class AbstractOpenAiCompatibleClientImageInputTest {
         }
     }
 
+    /**
+     * glm-5v-turbo 要求裸 base64，不是 data URI 格式。
+     */
     @Test
     void glm5vTurboSerializesBase64ImageAsRawBase64() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
@@ -312,6 +351,10 @@ class AbstractOpenAiCompatibleClientImageInputTest {
         }
     }
 
+    /**
+     * DeepSeek 不支持图片输入，历史里的 image block 要替换成文本提示而不是原样发送。
+     * 照发会直接报错，整轮对话失败。
+     */
     @Test
     void deepseekClientOmitsUnsupportedImageBlocks() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
@@ -344,6 +387,10 @@ class AbstractOpenAiCompatibleClientImageInputTest {
         }
     }
 
+    /**
+     * 流式响应没有任何内容时抛出可见错误，而不是静默返回空。
+     * 静默返回空会表现为 Agent 莫名其妙什么都没说。
+     */
     @Test
     void throwsVisibleErrorWhenStreamingResponseHasNoContent() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
@@ -363,6 +410,9 @@ class AbstractOpenAiCompatibleClientImageInputTest {
         }
     }
 
+    /**
+     * 流里出现 error chunk 时抛出可见错误。
+     */
     @Test
     void throwsVisibleErrorForStreamingErrorChunk() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
@@ -434,6 +484,10 @@ class AbstractOpenAiCompatibleClientImageInputTest {
         }
     }
 
+    /**
+     * 剥离历史图片数据但保留文字元信息。
+     * 图片 payload 极占上下文，跨轮次后只需保留它曾经存在的事实。
+     */
     @Test
     void canStripHistoricalImagePayloadWhileKeepingTextMetadata() {
         LlmClient.Message message = LlmClient.Message.user(List.of(

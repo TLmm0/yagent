@@ -17,10 +17,13 @@ public class GLMClient extends AbstractOpenAiCompatibleClient {
         this(apiKey, model, null);
     }
 
-    GLMClient(String apiKey, String model, String apiUrl) {
+    public GLMClient(String apiKey, String model, String baseUrl) {
         this.apiKey = apiKey;
         this.model = model != null && !model.isBlank() ? model : DEFAULT_MODEL;
-        this.apiUrl = apiUrl != null && !apiUrl.isBlank() ? apiUrl : selectApiUrl(this.model);
+        // 显式配置 GLM_BASE_URL 时优先，用于绕开 Coding Plan 通道走按量计费的标准推理端点。
+        this.apiUrl = baseUrl != null && !baseUrl.isBlank()
+                ? toChatCompletionsUrl(baseUrl)
+                : selectApiUrl(this.model);
     }
 
     @Override
@@ -50,6 +53,14 @@ public class GLMClient extends AbstractOpenAiCompatibleClient {
 
     @Override
     public int maxContextWindow() {
+        String normalized = model == null ? "" : model.trim().toLowerCase();
+        // glm-5.3-flash 官方文档未标注 1M，保守按 200K 处理；必须排在 glm-5.3 前面。
+        if (normalized.startsWith("glm-5.3-flash")) {
+            return 200_000;
+        }
+        if (normalized.startsWith("glm-5.2") || normalized.startsWith("glm-5.3")) {
+            return 1_000_000;
+        }
         return 200_000;
     }
 
@@ -69,6 +80,14 @@ public class GLMClient extends AbstractOpenAiCompatibleClient {
             return part.imageBase64();
         }
         return super.toImageUrl(part);
+    }
+
+    private static String toChatCompletionsUrl(String baseUrl) {
+        String withoutTrailingSlash = baseUrl.trim().replaceAll("/+$", "");
+        if (withoutTrailingSlash.endsWith("/chat/completions")) {
+            return withoutTrailingSlash;
+        }
+        return withoutTrailingSlash + "/chat/completions";
     }
 
     private static String selectApiUrl(String model) {

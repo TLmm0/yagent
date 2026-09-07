@@ -224,7 +224,8 @@ public class LongTermMemory implements Memory {
         try {
             String id = (String) map.get("id");
             String content = (String) map.get("content");
-            MemoryEntry.MemoryType type = MemoryEntry.MemoryType.valueOf((String) map.get("type"));
+            // 容错解析：老数据里的 FACT / CONVERSATION 等归到 PROJECT，不能让它们无声消失
+            MemoryEntry.MemoryType type = MemoryEntry.MemoryType.parseOrDefault((String) map.get("type"));
             Instant timestamp = null;
             Object timestampObj = map.get("timestamp");
             if (timestampObj instanceof String timestampValue && !timestampValue.isBlank()) {
@@ -249,10 +250,11 @@ public class LongTermMemory implements Memory {
         Map<MemoryEntry.MemoryType, Long> typeCounts = entries.values().stream()
                 .collect(Collectors.groupingBy(MemoryEntry::getType, Collectors.counting()));
 
-        return String.format("长期记忆: %d条 / %d tokens (事实: %d, 摘要: %d, 工具结果: %d)",
+        return String.format("长期记忆: %d条 / %d tokens (user: %d, feedback: %d, project: %d, reference: %d)",
                 entries.size(), tokenCounter.get(),
-                typeCounts.getOrDefault(MemoryEntry.MemoryType.FACT, 0L),
-                typeCounts.getOrDefault(MemoryEntry.MemoryType.SUMMARY, 0L),
-                typeCounts.getOrDefault(MemoryEntry.MemoryType.TOOL_RESULT, 0L));
+                typeCounts.getOrDefault(MemoryEntry.MemoryType.USER, 0L),
+                typeCounts.getOrDefault(MemoryEntry.MemoryType.FEEDBACK, 0L),
+                typeCounts.getOrDefault(MemoryEntry.MemoryType.PROJECT, 0L),
+                typeCounts.getOrDefault(MemoryEntry.MemoryType.REFERENCE, 0L));
     }
 }

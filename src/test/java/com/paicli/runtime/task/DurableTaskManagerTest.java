@@ -10,6 +10,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class DurableTaskManagerTest {
 
+    /**
+     * 执行入队任务并把结果持久化。
+     */
     @Test
     void runsEnqueuedTaskAndPersistsResult(@TempDir Path tempDir) throws Exception {
         try (DurableTaskManager manager = new DurableTaskManager(
@@ -27,6 +30,10 @@ class DurableTaskManagerTest {
         }
     }
 
+    /**
+     * 重启后把上次残留的 running 任务恢复成 enqueued 重新执行。
+     * 进程被杀时正在跑的任务不能永远卡在 running。
+     */
     @Test
     void recoversRunningTasksAsEnqueued(@TempDir Path tempDir) throws Exception {
         Path db = tempDir.resolve("tasks.db");
@@ -40,6 +47,9 @@ class DurableTaskManagerTest {
         }
     }
 
+    /**
+     * 取消正在运行的任务。
+     */
     @Test
     void cancelsRunningTask(@TempDir Path tempDir) throws Exception {
         try (DurableTaskManager manager = new DurableTaskManager(

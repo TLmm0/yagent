@@ -12,6 +12,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PlannerTest {
 
+    /**
+     * 简单目标直接生成最小计划，不调 LLM。
+     * 省一次调用，也避免简单任务被拆得过度复杂。
+     */
     @Test
     void createsMinimalPlanForSimpleGoalWithoutCallingLlm() throws Exception {
         Planner planner = new Planner(new FailingGLMClient());
@@ -25,6 +29,9 @@ class PlannerTest {
         assertEquals("列出当前目录的文件", task.getDescription());
     }
 
+    /**
+     * 复杂目标才走 LLM 规划路径。
+     */
     @Test
     void delegatesComplexGoalToLlmPlannerPath() throws Exception {
         StubGLMClient client = new StubGLMClient("""

@@ -19,16 +19,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SubAgentTest {
 
+    /**
+     * explorer 需要产生动作（只读探索也要调工具），所以启用工具。
+     */
     @Test
-    void shouldOnlyEnableToolsForWorker() throws Exception {
-        assertFalse(invokeShouldUseTools(new SubAgent("planner", AgentRole.PLANNER,
-                new GLMClient("test-key"), new ToolRegistry())));
-        assertTrue(invokeShouldUseTools(new SubAgent("worker", AgentRole.WORKER,
-                new GLMClient("test-key"), new ToolRegistry())));
-        assertFalse(invokeShouldUseTools(new SubAgent("reviewer", AgentRole.REVIEWER,
+    void shouldEnableToolsForExplorerRole() throws Exception {
+        assertTrue(invokeShouldUseTools(new SubAgent("explorer", AgentRole.EXPLORER,
                 new GLMClient("test-key"), new ToolRegistry())));
     }
 
+    /**
+     * 迟到的推理内容归入补充区，不打乱正文。
+     */
     @Test
     void shouldRouteLateReasoningToSupplementalSection() {
         // 模拟服务器先下发 content、再追加 reasoning 的情况
@@ -36,31 +38,34 @@ class SubAgentTest {
             listener.onContentDelta("最终答案内容");
             listener.onReasoningDelta("这段思考在答案之后才到");
         });
-        SubAgent worker = new SubAgent("test-worker", AgentRole.WORKER, llm, new ToolRegistry());
+        SubAgent explorer = new SubAgent("test-explorer", AgentRole.EXPLORER, llm, new ToolRegistry());
 
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         PrintStream ps = new PrintStream(baos, true, StandardCharsets.UTF_8);
-        worker.execute(AgentMessage.task("orchestrator", "随便任务"), ps);
+        explorer.execute(AgentMessage.task("orchestrator", "随便任务"), ps);
         ps.flush();
 
         String output = baos.toString(StandardCharsets.UTF_8);
-        int contentHeadingIdx = output.indexOf("执行输出");
+        int contentHeadingIdx = output.indexOf("探索输出");
         int contentBodyIdx = output.indexOf("最终答案内容");
         int supplementalHeadingIdx = output.indexOf("补充思考");
         int lateReasoningIdx = output.indexOf("这段思考在答案之后才到");
 
-        assertTrue(contentHeadingIdx >= 0, "执行输出 heading should appear: " + output);
-        assertTrue(contentBodyIdx > contentHeadingIdx, "content body should be under 执行输出");
+        assertTrue(contentHeadingIdx >= 0, "探索输出 heading should appear: " + output);
+        assertTrue(contentBodyIdx > contentHeadingIdx, "content body should be under 探索输出");
         assertTrue(supplementalHeadingIdx > contentBodyIdx,
                 "late reasoning must appear under 补充思考 heading AFTER content, not mixed in");
         assertTrue(lateReasoningIdx > supplementalHeadingIdx,
                 "late reasoning body should follow 补充思考 heading");
     }
 
+    /**
+     * 跨工具轮次时重新打印标题。
+     */
     @Test
     void shouldPrintFreshHeadingsAcrossToolIterations() {
         // 两轮迭代：第一轮 content + tool_call（narration），第二轮纯 content（final answer）
-        // resetBetweenIterations 被调用后，第二轮应该重新打印「执行思考」和「执行输出」标题
+        // resetBetweenIterations 被调用后，第二轮应该重新打印「探索思考」和「探索输出」标题
         MultiCallStreamClient llm = new MultiCallStreamClient(List.of(
                 // 迭代 1：reasoning + content narration + tool_call
                 new CallScript(
@@ -94,51 +99,58 @@ class SubAgentTest {
                         )
                 )
         ));
-        SubAgent worker = new SubAgent("w1", AgentRole.WORKER, llm, new ToolRegistry());
+        SubAgent explorer = new SubAgent("e1", AgentRole.EXPLORER, llm, new ToolRegistry());
 
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         PrintStream ps = new PrintStream(baos, true, StandardCharsets.UTF_8);
-        worker.execute(AgentMessage.task("orchestrator", "任务"), ps);
+        explorer.execute(AgentMessage.task("orchestrator", "任务"), ps);
         ps.flush();
 
         String output = baos.toString(StandardCharsets.UTF_8);
-        // 两轮各自打印一次「执行思考」
-        int firstReasoning = output.indexOf("执行思考");
-        int secondReasoning = firstReasoning < 0 ? -1 : output.indexOf("执行思考", firstReasoning + 1);
-        assertTrue(firstReasoning >= 0, "第一轮应打印执行思考标题");
+        // 两轮各自打印一次「探索思考」
+        int firstReasoning = output.indexOf("探索思考");
+        int secondReasoning = firstReasoning < 0 ? -1 : output.indexOf("探索思考", firstReasoning + 1);
+        assertTrue(firstReasoning >= 0, "第一轮应打印探索思考标题");
         assertTrue(secondReasoning > firstReasoning,
-                "工具执行后第二轮应重新打印执行思考标题，实际输出：\n" + output);
+                "工具执行后第二轮应重新打印探索思考标题，实际输出：\n" + output);
 
-        // 「执行输出」同样出现两次
-        int firstContent = output.indexOf("执行输出");
-        int secondContent = firstContent < 0 ? -1 : output.indexOf("执行输出", firstContent + 1);
-        assertTrue(firstContent >= 0, "第一轮应打印执行输出标题");
+        // 「探索输出」同样出现两次
+        int firstContent = output.indexOf("探索输出");
+        int secondContent = firstContent < 0 ? -1 : output.indexOf("探索输出", firstContent + 1);
+        assertTrue(firstContent >= 0, "第一轮应打印探索输出标题");
         assertTrue(secondContent > firstContent,
-                "工具执行后第二轮应重新打印执行输出标题，实际输出：\n" + output);
+                "工具执行后第二轮应重新打印探索输出标题，实际输出：\n" + output);
     }
 
+    /**
+     * 纯空白的推理增量不产生空标题。
+     */
     @Test
     void shouldNotEmitEmptyReasoningHeadingForWhitespaceDeltas() {
-        // 仅下发空白 reasoning 然后下发 content —— 不能产生空的"执行思考"标题
+        // 仅下发空白 reasoning 然后下发 content —— 不能产生空的"探索思考"标题
         ScriptedStreamClient llm = new ScriptedStreamClient(listener -> {
             listener.onReasoningDelta("  ");
             listener.onReasoningDelta("\n");
             listener.onContentDelta("答案");
         });
-        SubAgent worker = new SubAgent("test-worker", AgentRole.WORKER, llm, new ToolRegistry());
+        SubAgent explorer = new SubAgent("test-explorer", AgentRole.EXPLORER, llm, new ToolRegistry());
 
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         PrintStream ps = new PrintStream(baos, true, StandardCharsets.UTF_8);
-        worker.execute(AgentMessage.task("orchestrator", "随便任务"), ps);
+        explorer.execute(AgentMessage.task("orchestrator", "随便任务"), ps);
         ps.flush();
 
         String output = baos.toString(StandardCharsets.UTF_8);
-        assertFalse(output.contains("执行思考"),
+        assertFalse(output.contains("探索思考"),
                 "whitespace-only reasoning should not produce an empty reasoning heading: " + output);
-        assertTrue(output.contains("执行输出"), "content heading should still appear");
+        assertTrue(output.contains("探索输出"), "content heading should still appear");
         assertTrue(output.contains("答案"), "content should still appear");
     }
 
+    /**
+     * 显式轮数上限触发时返回部分结果，并在收尾调用中禁用工具。
+     * 收尾只让模型总结，不能再发起新的工具调用。
+     */
     @Test
     void explicitIterationLimitReturnsPartialResultWithToolsDisabled() {
         String old = System.getProperty("paicli.react.hard.max.iterations");
@@ -155,9 +167,9 @@ class SubAgentTest {
                             2),
                     new LlmClient.ChatResponse(
                             "assistant", "目录已读取，但尚未完成进一步分析。", null, 10, 2)));
-            SubAgent worker = new SubAgent("worker", AgentRole.WORKER, llm, new ToolRegistry());
+            SubAgent explorer = new SubAgent("worker", AgentRole.EXPLORER, llm, new ToolRegistry());
 
-            AgentMessage result = worker.execute(
+            AgentMessage result = explorer.execute(
                     AgentMessage.task("orchestrator", "列出当前目录并分析"),
                     new PrintStream(new ByteArrayOutputStream()));
 

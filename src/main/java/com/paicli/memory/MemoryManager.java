@@ -6,6 +6,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -13,15 +15,16 @@ import java.util.UUID;
 /**
  * Memory 管理器 - Memory 系统的门面类
  *
- * 统一管理短期记忆、长期记忆、上下文压缩和检索，
+ * 统一管理长期记忆、索引构建与 token 预算，
  * 为 Agent 提供简洁的记忆存取接口。
  */
 public class MemoryManager {
+    /** recall_memory 的 query 模式一次最多返回多少条，防止把预算撑爆。 */
+    private static final int RECALL_QUERY_LIMIT = 10;
+
     private static final Logger log = LoggerFactory.getLogger(MemoryManager.class);
-    private final ConversationMemory shortTermMemory;
     private final LongTermMemory longTermMemory;
-    private final ContextCompressor compressor;
-    private final MemoryRetriever retriever;
+    private final MemoryIndexBuilder indexBuilder;
     private TokenBudget tokenBudget;
     private ContextProfile contextProfile;
     private String currentProject;
@@ -45,23 +48,19 @@ public class MemoryManager {
 
     private MemoryManager(LlmClient llmClient, ContextProfile contextProfile, LongTermMemory longTermMemory) {
         this.contextProfile = contextProfile;
-        this.shortTermMemory = new ConversationMemory(contextProfile.shortTermMemoryBudget());
         this.longTermMemory = longTermMemory != null ? longTermMemory : new LongTermMemory();
-        this.compressor = new ContextCompressor(llmClient);
-        this.retriever = new MemoryRetriever(shortTermMemory, this.longTermMemory);
+        this.indexBuilder = new MemoryIndexBuilder(this.longTermMemory);
         this.tokenBudget = new TokenBudget(contextProfile.maxContextWindow());
         this.currentProject = defaultProjectKey();
     }
 
     public void setLlmClient(LlmClient llmClient) {
-        this.compressor.setLlmClient(llmClient);
         applyContextProfile(ContextProfile.from(llmClient));
     }
 
     public void applyContextProfile(ContextProfile contextProfile) {
         this.contextProfile = contextProfile;
         this.tokenBudget = new TokenBudget(contextProfile.maxContextWindow());
-        this.shortTermMemory.setMaxTokens(contextProfile.shortTermMemoryBudget());
     }
 
     public void setProjectPath(String projectPath) {
@@ -72,58 +71,6 @@ public class MemoryManager {
     }
 
     /**
-     * 添加用户消息到短期记忆
-     */
-    public void addUserMessage(String content) {
-        MemoryEntry entry = new MemoryEntry(
-                "user-" + UUID.randomUUID().toString().substring(0, 8),
-                content,
-                MemoryEntry.MemoryType.CONVERSATION,
-                Map.of("source", "user"),
-                MemoryEntry.estimateTokens(content)
-        );
-        shortTermMemory.store(entry);
-        compressIfNeeded();
-    }
-
-    /**
-     * 添加助手回复到短期记忆
-     */
-    public void addAssistantMessage(String content) {
-        MemoryEntry entry = new MemoryEntry(
-                "assistant-" + UUID.randomUUID().toString().substring(0, 8),
-                content,
-                MemoryEntry.MemoryType.CONVERSATION,
-                Map.of("source", "assistant"),
-                MemoryEntry.estimateTokens(content)
-        );
-        shortTermMemory.store(entry);
-        compressIfNeeded();
-    }
-
-    // 工具结果在记忆中的最大长度（完整结果已在任务消息历史里，记忆只需保留摘要）
-    private static final int MAX_TOOL_RESULT_CHARS = 500;
-
-    /**
-     * 添加工具执行结果到短期记忆（截断过长结果，避免快速撑满预算）
-     */
-    public void addToolResult(String toolName, String result) {
-        String truncated = result.length() > MAX_TOOL_RESULT_CHARS
-                ? result.substring(0, MAX_TOOL_RESULT_CHARS) + "...(已截断)"
-                : result;
-        String content = "[" + toolName + "] " + truncated;
-        MemoryEntry entry = new MemoryEntry(
-                "tool-" + UUID.randomUUID().toString().substring(0, 8),
-                content,
-                MemoryEntry.MemoryType.TOOL_RESULT,
-                Map.of("source", "tool", "toolName", toolName),
-                MemoryEntry.estimateTokens(content)
-        );
-        shortTermMemory.store(entry);
-        compressIfNeeded();
-    }
-
-    /**
      * 存储关键事实到长期记忆
      */
     public void storeFact(String fact) {
@@ -131,25 +78,32 @@ public class MemoryManager {
     }
 
     public void storeFact(String fact, String scope) {
+        storeFact(fact, scope, null, null);
+    }
+
+    /**
+     * @param summary 可选的一行摘要，进「长期记忆索引」时优先用它，比按字符截断内容准
+     * @param type    记忆类型（user / feedback / project / reference），非法或缺省时归到 project
+     */
+    public void storeFact(String fact, String scope, String summary, String type) {
         String normalizedScope = normalizeScope(scope);
-        Map<String, String> metadata = "global".equals(normalizedScope)
-                ? Map.of("source", "fact", "scope", "global")
-                : Map.of("source", "fact", "scope", "project", "project", currentProject);
+        Map<String, String> metadata = new LinkedHashMap<>();
+        metadata.put("source", "fact");
+        metadata.put("scope", normalizedScope);
+        if (!"global".equals(normalizedScope)) {
+            metadata.put("project", currentProject);
+        }
+        if (summary != null && !summary.isBlank()) {
+            metadata.put("summary", summary.trim());
+        }
         MemoryEntry entry = new MemoryEntry(
                 "fact-" + UUID.randomUUID().toString().substring(0, 8),
                 fact,
-                MemoryEntry.MemoryType.FACT,
+                MemoryEntry.MemoryType.parseOrDefault(type),
                 metadata,
                 MemoryEntry.estimateTokens(fact)
         );
         longTermMemory.store(entry);
-    }
-
-    /**
-     * 检索与查询最相关的记忆
-     */
-    public List<MemoryEntry> retrieveRelevant(String query, int limit) {
-        return retriever.retrieve(query, limit);
     }
 
     public List<MemoryEntry> listLongTerm() {
@@ -167,8 +121,61 @@ public class MemoryManager {
     /**
      * 构建用于 LLM 的记忆上下文
      */
-    public String buildContextForQuery(String query, int maxTokens) {
-        return retriever.buildContextForQuery(query, maxTokens, currentProject);
+    /**
+     * 构建注入 system prompt 的长期记忆索引。
+     *
+     * <p>不接收 query：相关性判断交给模型，不再做算法预筛。老实现按关键词打分挑记忆，
+     * 查询词与记忆用词不重叠时永远召回不到。</p>
+     */
+    public String buildMemoryIndex(int maxTokens) {
+        return indexBuilder.buildMemoryIndex(maxTokens, currentProject);
+    }
+
+    /** {@code recall_memory} 的 ids 模式：按 id 取全文，跳过不存在或当前项目不可见的 id。 */
+    public List<MemoryEntry> recallByIds(List<String> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        List<MemoryEntry> found = new ArrayList<>();
+        for (String id : ids) {
+            if (id == null || id.isBlank()) {
+                continue;
+            }
+            longTermMemory.retrieve(id.trim())
+                    .filter(entry -> LongTermMemory.isVisibleInProject(entry, currentProject))
+                    .ifPresent(found::add);
+        }
+        return found;
+    }
+
+    /** {@code recall_memory} 的 query 模式：给索引里被预算截断的条目兜底。 */
+    public List<MemoryEntry> recallByQuery(String query, int limit) {
+        if (query == null || query.isBlank()) {
+            return List.of();
+        }
+        return longTermMemory.search(query, limit, currentProject);
+    }
+
+    /** {@code recall_memory} 工具用的文本形式，找不到时返回空串。 */
+    public String recallTextByIds(List<String> ids) {
+        return renderRecalled(recallByIds(ids));
+    }
+
+    public String recallTextByQuery(String query) {
+        return renderRecalled(recallByQuery(query, RECALL_QUERY_LIMIT));
+    }
+
+    private static String renderRecalled(List<MemoryEntry> entries) {
+        if (entries.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder("长期记忆 ").append(entries.size()).append(" 条:\n");
+        for (MemoryEntry entry : entries) {
+            sb.append("\n- `").append(entry.getId()).append("` [")
+                    .append(LongTermMemory.scopeOf(entry)).append("]\n  ")
+                    .append(entry.getContent()).append('\n');
+        }
+        return sb.toString();
     }
 
     /**
@@ -183,35 +190,6 @@ public class MemoryManager {
     }
 
     /**
-     * 检查并触发压缩（由 Agent 在 LLM 调用前主动调用）
-     *
-     * @return 是否执行了压缩
-     */
-    public boolean compressIfNeeded() {
-        // 压缩永远可触发，模式概念已删除。触发条件仅看占用率是否到达 ContextProfile 配置的自动压缩阈值。
-        if (!tokenBudget.needsCompression(shortTermMemory, contextProfile.compressionTriggerRatio())) {
-            return false;
-        }
-        int beforeTokens = shortTermMemory.getTokenCount();
-        log.info("上下文占用达到压缩阈值（{}%），触发短期记忆压缩",
-                (int) (contextProfile.compressionTriggerRatio() * 100));
-        String summary = compressor.compress(shortTermMemory);
-        if (summary != null) {
-            int afterTokens = shortTermMemory.getTokenCount();
-            String preview = summary.substring(0, Math.min(100, summary.length()));
-            log.info("短期记忆压缩完成: {} -> {} tokens, summaryPreview={}", beforeTokens, afterTokens, preview);
-        }
-        return summary != null;
-    }
-
-    /**
-     * 清空短期记忆（保留长期记忆）
-     */
-    public void clearShortTerm() {
-        shortTermMemory.clear();
-    }
-
-    /**
      * 清空长期记忆
      */
     public void clearLongTerm() {
@@ -223,13 +201,11 @@ public class MemoryManager {
      */
     public String getSystemStatus() {
         return "上下文策略: " + contextProfile.summary() + "\n" +
-                shortTermMemory.getStatusSummary() + "\n" +
                 longTermMemory.getStatusSummary() + "\n" +
                 tokenBudget.getUsageReport();
     }
 
     // Getter
-    public ConversationMemory getShortTermMemory() { return shortTermMemory; }
     public LongTermMemory getLongTermMemory() { return longTermMemory; }
     public TokenBudget getTokenBudget() { return tokenBudget; }
     public ContextProfile getContextProfile() { return contextProfile; }

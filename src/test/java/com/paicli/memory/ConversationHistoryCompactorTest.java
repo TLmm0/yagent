@@ -12,6 +12,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ConversationHistoryCompactorTest {
 
+    /**
+     * 未达阈值时不压缩。
+     */
     @Test
     void doesNothingWhenBelowTrigger() {
         StubCompactor c = new StubCompactor("MOCK SUMMARY", 3);
@@ -26,6 +29,9 @@ class ConversationHistoryCompactorTest {
         assertEquals(0, c.summarizeCalls.get());
     }
 
+    /**
+     * 手动压缩忽略阈值，但仍保留最近若干轮。
+     */
     @Test
     void compactNowIgnoresTriggerAndKeepsRecentTurns() {
         StubCompactor c = new StubCompactor("MANUAL SUMMARY", 2);
@@ -45,6 +51,10 @@ class ConversationHistoryCompactorTest {
         assertTrue(history.get(3).content().startsWith("Q2"));
     }
 
+    /**
+     * 用户轮次太少时不压缩。
+     * 没几轮可压，压了只会丢信息。
+     */
     @Test
     void doesNothingWhenUserTurnsTooFew() {
         // 只有 2 个 user message，retainRecent=3，不应该压缩（即使 token 超阈值）
@@ -63,6 +73,9 @@ class ConversationHistoryCompactorTest {
         assertEquals(0, c.summarizeCalls.get());
     }
 
+    /**
+     * 压缩早期轮次并保留最近轮次原文。
+     */
     @Test
     void compactsOldRoundsAndKeepsRecentTurns() {
         StubCompactor c = new StubCompactor("MOCK SUMMARY OF OLD CONTENT", 2);
@@ -93,6 +106,10 @@ class ConversationHistoryCompactorTest {
         assertTrue(history.get(5).content().startsWith("Q5"));
     }
 
+    /**
+     * 切分边界上的 tool_call 与其结果必须成对保留。
+     * 拆散会产生孤立的 tool_use 或 tool_result，多数 provider 直接报错。
+     */
     @Test
     void preservesToolCallPairAtSplitBoundary() {
         // 故意构造一个尾部带 tool_call/tool_result 的形态，验证不会被切断
@@ -134,6 +151,9 @@ class ConversationHistoryCompactorTest {
         assertEquals("tool", history.get(firstUserAfterSummary + 2).role());
     }
 
+    /**
+     * 摘要为空时放弃压缩，保持原历史。
+     */
     @Test
     void emptySummaryAbortsCompaction() {
         StubCompactor c = new StubCompactor("", 2);
@@ -151,6 +171,10 @@ class ConversationHistoryCompactorTest {
         assertEquals(before, history.size());
     }
 
+    /**
+     * 生成摘要的 LLM 调用失败时不能破坏原历史。
+     * 压缩是有损操作，失败必须完整回退。
+     */
     @Test
     void llmFailureDoesNotCorruptHistory() {
         StubCompactor c = new StubCompactor(null, 2) {

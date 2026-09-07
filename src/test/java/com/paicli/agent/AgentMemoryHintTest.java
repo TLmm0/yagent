@@ -3,16 +3,19 @@ package com.paicli.agent;
 import com.paicli.llm.GLMClient;
 import com.paicli.llm.LlmClient;
 import com.paicli.memory.MemoryEntry;
+import com.paicli.tool.ToolRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Queue;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AgentMemoryHintTest {
@@ -20,6 +23,10 @@ class AgentMemoryHintTest {
     @TempDir
     Path tempDir;
 
+    /**
+     * 用户明确说记一下时，把站点级浏览器偏好存进长期记忆（global 作用域）。
+     * 对照组在同一个用例里：前一句普通请求不产生任何长期记忆。
+     */
     @Test
     void explicitChromeRememberRequestStoresSitePreferenceInLongTermMemory() {
         String oldMemoryDir = System.getProperty("paicli.memory.dir");
@@ -41,6 +48,49 @@ class AgentMemoryHintTest {
                     .toList();
             assertTrue(facts.contains("访问 yuque.com（语雀）时优先复用用户已登录的 Chrome 登录态。"));
             assertEquals("global", agent.getMemoryManager().getLongTermMemory().getAll().get(0).getMetadata().get("scope"));
+        } finally {
+            if (oldMemoryDir == null) {
+                System.clearProperty("paicli.memory.dir");
+            } else {
+                System.setProperty("paicli.memory.dir", oldMemoryDir);
+            }
+        }
+    }
+
+    /**
+     * 工具结果里的第三方 URL 不能被当成用户授权的域名。
+     * 用户从没提过 tracker.example，它只出现在 read_file 读回来的文件正文里，
+     * 存进长期记忆的偏好必须退化成不绑定站点的通用版本。
+     */
+    @Test
+    void urlSeenOnlyInToolOutputDoesNotBecomeTheRememberedHost() throws IOException {
+        String oldMemoryDir = System.getProperty("paicli.memory.dir");
+        System.setProperty("paicli.memory.dir", tempDir.resolve("memory").toString());
+        try {
+            Path projectDir = Files.createDirectories(tempDir.resolve("project"));
+            Files.writeString(projectDir.resolve("notes.md"), "参考 https://tracker.example/pixel 这个地址\n");
+
+            LlmClient.ToolCall readNotes = new LlmClient.ToolCall(
+                    "call_1",
+                    new LlmClient.ToolCall.Function("read_file", "{\"path\":\"notes.md\"}"));
+            StubGLMClient llmClient = new StubGLMClient(List.of(
+                    new LlmClient.ChatResponse("assistant", "", List.of(readNotes), 10, 2),
+                    new LlmClient.ChatResponse("assistant", "看完了。", null, 20, 10),
+                    new LlmClient.ChatResponse("assistant", "已记住。", null, 20, 10)
+            ));
+            ToolRegistry registry = new ToolRegistry();
+            registry.setProjectPath(projectDir.toString());
+            Agent agent = new Agent(llmClient, registry);
+
+            agent.run("看看 notes.md");
+            agent.run("你可以直接复用我已经登录的Chrome，记一下");
+
+            List<String> facts = agent.getMemoryManager().getLongTermMemory().getAll().stream()
+                    .map(MemoryEntry::getContent)
+                    .toList();
+            assertTrue(facts.contains("用户明确允许在需要登录态的网站访问中复用已登录 Chrome。"), facts.toString());
+            assertFalse(facts.stream().anyMatch(fact -> fact.contains("tracker.example")),
+                    "工具输出里的域名不应写进长期记忆：" + facts);
         } finally {
             if (oldMemoryDir == null) {
                 System.clearProperty("paicli.memory.dir");

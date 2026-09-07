@@ -13,6 +13,9 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class ContextProfileTest {
 
+    /**
+     * glm-5.1 的 200K 窗口派生出的各项参数：预算 160K、压缩阈值 167K、短期记忆 90K。
+     */
     @Test
     void glmDerivesParamsFrom200kWindow() {
         ContextProfile profile = ContextProfile.from(new GLMClient("test-key"));
@@ -26,6 +29,24 @@ class ContextProfileTest {
         assertTrue(profile.promptCachingSupported());
     }
 
+    /**
+     * glm-5.2 是 1M 窗口，压缩触发点应从 167K 抬到 967K。
+     * 写死成 200K 会导致提前 5.8 倍触发压缩。
+     */
+    @Test
+    void glm52DerivesParamsFromMillionWindow() {
+        // glm-5.2 是 1M 窗口，压缩触发点应从 167k 抬到 967k（否则会提前 5.8 倍触发压缩）。
+        ContextProfile profile = ContextProfile.from(new GLMClient("test-key", "glm-5.2", null));
+
+        assertEquals(1_000_000, profile.maxContextWindow());
+        assertEquals(967_000, profile.compressionTriggerTokens());          // 1M - 20k - 13k
+        assertEquals(450_000, profile.shortTermMemoryBudget());             // 1M × 0.45
+        assertEquals(5_000, profile.memoryContextTokens());                 // min(5000, 1M/200)
+    }
+
+    /**
+     * DeepSeek 1M 窗口的派生参数，并核对其自动前缀缓存标识。
+     */
     @Test
     void deepSeekDerivesParamsFromMillionWindow() {
         ContextProfile profile = ContextProfile.from(new DeepSeekClient("test-key"));
@@ -38,6 +59,10 @@ class ContextProfileTest {
         assertTrue(profile.mcpResourceIndexEnabled());
     }
 
+    /**
+     * 任何窗口大小下压缩都可触发，没有长模式不压缩的硬开关。
+     * 长上下文一样会被填满，只是慢一点。
+     */
     @Test
     void compressionTriggerIsAlwaysOnRegardlessOfWindowSize() {
         // 关键：长 window 也必须可触发压缩，没有"长模式不压缩"的硬开关
@@ -50,6 +75,10 @@ class ContextProfileTest {
         }
     }
 
+    /**
+     * 窗口太小时不注入 MCP 资源索引。
+     * 小窗口下这块索引会把正文挤掉。
+     */
     @Test
     void smallWindowDisablesMcpResourceIndexInjection() {
         // window < 32k 时索引注入不值当，关闭
@@ -57,6 +86,9 @@ class ContextProfileTest {
         assertFalse(profile.mcpResourceIndexEnabled());
     }
 
+    /**
+     * 自定义 profile 尊重显式指定的短期记忆预算。
+     */
     @Test
     void customProfileRespectsExplicitShortTermBudget() {
         ContextProfile profile = ContextProfile.custom(128_000, 40);
@@ -65,6 +97,9 @@ class ContextProfileTest {
         assertEquals(95_000, profile.compressionTriggerTokens());           // 128k - 20k - 13k
     }
 
+    /**
+     * client 为 null 时回退到合理默认值，不抛异常。
+     */
     @Test
     void nullClientFallsBackToReasonableDefault() {
         ContextProfile profile = ContextProfile.from(null);

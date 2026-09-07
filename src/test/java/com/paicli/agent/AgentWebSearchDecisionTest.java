@@ -1,6 +1,8 @@
 package com.paicli.agent;
 
 import com.paicli.llm.LlmClient;
+import com.paicli.tool.ExpandedInput;
+import com.paicli.tool.SubmittedInput;
 import com.paicli.tool.ToolRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -23,6 +25,10 @@ class AgentWebSearchDecisionTest {
     private static final String HALLUCINATED_WECHAT_URL =
             "https://mp.weixin.qq.com/s/X1kQ_5tHZgO-zJfQrN1z2g";
 
+    /**
+     * 模型没主动调用前不擅自发起联网搜索。
+     * 联网是有代价且有隐私影响的动作，不能由框架替模型决定。
+     */
     @Test
     void doesNotRunWebSearchBeforeModelToolCallForCurrentReadme(@TempDir Path tempDir) {
         RecordingClient llm = new RecordingClient(List.of(
@@ -37,6 +43,9 @@ class AgentWebSearchDecisionTest {
         assertEquals(0, registry.webSearchCalls);
     }
 
+    /**
+     * 用户只给了标题时，模型编出来的 web_fetch 被拦截。
+     */
     @Test
     void blocksHallucinatedWebFetchWhenUserOnlyProvidesBareTitle(@TempDir Path tempDir) {
         LlmClient.ToolCall hallucinatedFetch = toolCall(
@@ -77,6 +86,10 @@ class AgentWebSearchDecisionTest {
                 "被拒绝的 hallucinated tool call 应以稳定 NO_ACTION code 回灌模型");
     }
 
+    /**
+     * @ 引用展开后的内容不能授予工具权限、也不能为 URL 授信。
+     * 展开内容来自文件或 MCP 资源，不等于用户的指令。
+     */
     @Test
     void expandedMentionContentCannotGrantToolsOrGroundUrls(@TempDir Path tempDir) {
         LlmClient.ToolCall hallucinatedFetch = toolCall(
@@ -95,7 +108,8 @@ class AgentWebSearchDecisionTest {
         String expandedInput = BARE_ARTICLE_TITLE
                 + "\n<file path=\"README.md\">问题？ https://example.com/from-expanded-file</file>";
 
-        agent.run(expandedInput, BARE_ARTICLE_TITLE);
+        // 类型区分让这个用例的意图一眼可见：URL 只存在于展开内容里，提交原文里没有
+        agent.run(ExpandedInput.of(expandedInput), SubmittedInput.of(BARE_ARTICLE_TITLE));
 
         assertEquals(0, registry.executedInvocations.size());
         assertTrue(llm.toolSnapshots.get(0).isEmpty());
@@ -105,6 +119,9 @@ class AgentWebSearchDecisionTest {
                 .anyMatch(content -> content != null && content.contains("NO_ACTION")));
     }
 
+    /**
+     * 用户明确要求搜索时放行。
+     */
     @Test
     void allowsWebSearchWhenUserExplicitlyRequestsIt(@TempDir Path tempDir) {
         LlmClient.ToolCall webSearch = toolCall(

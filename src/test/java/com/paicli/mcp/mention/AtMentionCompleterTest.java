@@ -11,6 +11,9 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AtMentionCompleterTest {
+    /**
+     * 以 @ 开头时给出资源候选。
+     */
     @Test
     void suggestsResourcesWhenWordStartsWithAt() {
         AtMentionCompleter completer = new AtMentionCompleter(() -> List.of(resource("fs", "file://README.md")));
@@ -22,6 +25,9 @@ class AtMentionCompleterTest {
         assertEquals("@fs:file://README.md", candidates.get(0).value());
     }
 
+    /**
+     * 按已输入前缀过滤候选。
+     */
     @Test
     void filtersByPrefix() {
         AtMentionCompleter completer = new AtMentionCompleter(() -> List.of(
@@ -36,6 +42,9 @@ class AtMentionCompleterTest {
         assertEquals("@repo:git://main", candidates.get(0).value());
     }
 
+    /**
+     * 普通词不触发补全。
+     */
     @Test
     void ignoresNormalWords() {
         AtMentionCompleter completer = new AtMentionCompleter(() -> List.of(resource("fs", "file://README.md")));

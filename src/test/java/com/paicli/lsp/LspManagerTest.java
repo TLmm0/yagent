@@ -11,6 +11,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LspManagerTest {
 
+    /**
+     * 写文件后收集 Java 语法诊断。
+     * 让模型在下一轮就看到自己刚写出的语法错误，不用等编译。
+     */
     @Test
     void collectsJavaSyntaxDiagnosticsAfterEdit(@TempDir Path tempDir) throws Exception {
         Path file = tempDir.resolve("Broken.java");
@@ -26,6 +30,9 @@ class LspManagerTest {
         assertTrue(report.promptText().contains("[error]"));
     }
 
+    /**
+     * 文件修好后诊断清空，不残留旧报错。
+     */
     @Test
     void clearsDiagnosticsWhenFileBecomesValid(@TempDir Path tempDir) throws Exception {
         Path file = tempDir.resolve("Fixed.java");

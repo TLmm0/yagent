@@ -17,6 +17,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AgentLspDiagnosticsTest {
 
+    /**
+     * 写文件产生的诊断在下一次 LLM 调用前注入。
+     * 时机很重要：晚一轮注入，模型可能已经基于错误代码继续往下写了。
+     */
     @Test
     void injectsPostEditDiagnosticsBeforeNextLlmCall(@TempDir Path tempDir) {
         LlmClient.ToolCall writeBrokenJava = new LlmClient.ToolCall(

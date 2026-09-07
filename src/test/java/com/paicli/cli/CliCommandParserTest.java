@@ -7,6 +7,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 class CliCommandParserTest {
 
+    /**
+     * 裸 /plan 只切换到 Plan 模式，不带任务。
+     * 场景：用户先切模式，下一轮再输入目标。
+     */
     @Test
     void parsesPlanSlashCommandWithoutPayload() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/plan");
@@ -15,6 +19,10 @@ class CliCommandParserTest {
         assertNull(command.payload());
     }
 
+    /**
+     * /plan 后面跟目标时，目标进 payload 直接开跑。
+     * 场景：/plan 创建一个 demo 项目 —— 切模式与派活一步完成。
+     */
     @Test
     void parsesPlanSlashCommandWithPayload() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/plan 创建一个 demo 项目");
@@ -23,6 +31,10 @@ class CliCommandParserTest {
         assertEquals("创建一个 demo 项目", command.payload());
     }
 
+    /**
+     * /init 触发生成项目记忆 PAI.md。
+     * 场景：新仓库首次初始化，无参数。
+     */
     @Test
     void parsesInitProjectMemoryCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/init");
@@ -31,6 +43,10 @@ class CliCommandParserTest {
         assertNull(command.payload());
     }
 
+    /**
+     * /init --force 把 --force 原样带进 payload，由上层决定是否覆盖已有 PAI.md。
+     * 场景：PAI.md 已存在时强制重写。
+     */
     @Test
     void parsesInitProjectMemoryForceCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/init --force");
@@ -39,6 +55,10 @@ class CliCommandParserTest {
         assertEquals("--force", command.payload());
     }
 
+    /**
+     * /model 后跟具体模型名时，模型名进 payload 而不是被当成 provider。
+     * 场景：/model step-custom-model —— 解析层不认识这个名字也必须原样透传。
+     */
     @Test
     void parsesConcreteModelNameAsSwitchModelPayload() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/model step-custom-model");
@@ -47,6 +67,13 @@ class CliCommandParserTest {
         assertEquals("step-custom-model", command.payload());
     }
 
+    /**
+     * 模型名 → (provider, model) 的归一规则总表，覆盖三类输入。
+     * 场景一：具体模型名 → 推断出 provider，explicitModel=true（step-custom-model、glm-4v-plus、kimi-k2.6、agnes-2.0-flash）。
+     * 场景二：裸 provider 名 → model 为 null，explicitModel=false，让工厂用默认模型（step）。
+     * 场景三：provider 别名 → 归一到标准名（moonshot→kimi、free-llm-api→freellmapi、maas→xfyun）。
+     * 另外钉住 glm 这个特例：裸 glm 会补成默认的 glm-5.1 且 explicitModel=true。
+     */
     @Test
     void resolvesConcreteModelNameToProviderAndModel() {
         Main.ModelSelection step = Main.resolveModelSelection("step-custom-model");
@@ -99,6 +126,10 @@ class CliCommandParserTest {
         assertEquals(true, agnes.explicitModel());
     }
 
+    /**
+     * /config 只负责把整串参数原样交给下层，自己不解析选项。
+     * 场景：/config provider freellmapi --base-url ... --model ... 的分工边界。
+     */
     @Test
     void parsesConfigProviderPayload() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse(
@@ -108,6 +139,10 @@ class CliCommandParserTest {
         assertEquals("provider freellmapi --base-url http://localhost:5173/v1 --model auto", command.payload());
     }
 
+    /**
+     * provider 配置串的完整解析：base-url / api-key / model / --default 四类选项。
+     * 场景：free-llm-api 这个别名同时要被归一成 freellmapi。
+     */
     @Test
     void parsesProviderConfigUpdate() {
         Main.ProviderConfigUpdate update = Main.parseProviderConfigUpdate(
@@ -121,6 +156,25 @@ class CliCommandParserTest {
         assertEquals(true, update.setDefault());
     }
 
+    /**
+     * /budget 走 CLI 层，不回退给 Agent；带参和不带参都要认。
+     */
+    @Test
+    void parsesBudgetCommand() {
+        assertEquals(CliCommandParser.CommandType.BUDGET, CliCommandParser.parse("/budget").type());
+        assertNull(CliCommandParser.parse("/budget").payload());
+
+        CliCommandParser.ParsedCommand withArgs = CliCommandParser.parse("/budget tokens 200000");
+        assertEquals(CliCommandParser.CommandType.BUDGET, withArgs.type());
+        assertEquals("tokens 200000", withArgs.payload());
+
+        assertEquals(CliCommandParser.CommandType.BUDGET, CliCommandParser.parse("/BUDGET off").type());
+    }
+
+    /**
+     * xfyun 特有的 --lora-id 选项要被解析出来（作为 HTTP header lora_id 发出）。
+     * 场景：讯飞 MaaS 微调模型配置。
+     */
     @Test
     void parsesXfyunProviderConfigUpdate() {
         Main.ProviderConfigUpdate update = Main.parseProviderConfigUpdate(
@@ -135,6 +189,10 @@ class CliCommandParserTest {
         assertEquals(true, update.setDefault());
     }
 
+    /**
+     * agnes-ai 别名归一成 agnes，其余选项照常解析。
+     * 场景：Agnes AI provider 配置。
+     */
     @Test
     void parsesAgnesProviderConfigUpdate() {
         Main.ProviderConfigUpdate update = Main.parseProviderConfigUpdate(
@@ -148,6 +206,10 @@ class CliCommandParserTest {
         assertEquals(true, update.setDefault());
     }
 
+    /**
+     * 回显用户输入前必须把 --api-key 的值打码。
+     * 场景：/config 里带明文 key，日志与 transcript 都不能泄漏。
+     */
     @Test
     void redactsApiKeyInSubmittedInput() {
         String redacted = Main.redactSensitiveInput(
@@ -156,6 +218,9 @@ class CliCommandParserTest {
         assertEquals("/config provider freellmapi --api-key *** --model auto", redacted);
     }
 
+    /**
+     * /clear → CLEAR。清空对话历史与短期记忆。
+     */
     @Test
     void parsesClearSlashCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/clear");
@@ -164,6 +229,9 @@ class CliCommandParserTest {
         assertNull(command.payload());
     }
 
+    /**
+     * /compact → COMPACT。手动触发对话历史压缩。
+     */
     @Test
     void parsesCompactSlashCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/compact");
@@ -172,6 +240,9 @@ class CliCommandParserTest {
         assertNull(command.payload());
     }
 
+    /**
+     * /export → EXPORT。导出当前会话。
+     */
     @Test
     void parsesExportSlashCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/export");
@@ -180,6 +251,9 @@ class CliCommandParserTest {
         assertNull(command.payload());
     }
 
+    /**
+     * 裸 /better-harness → BETTER_HARNESS，无参数。
+     */
     @Test
     void parsesBetterHarnessSlashCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/better-harness");
@@ -188,6 +262,10 @@ class CliCommandParserTest {
         assertNull(command.payload());
     }
 
+    /**
+     * /better-harness 的参数原样进 payload。
+     * 场景：/better-harness quick --inline。
+     */
     @Test
     void parsesBetterHarnessOptions() {
         CliCommandParser.ParsedCommand command =
@@ -197,6 +275,10 @@ class CliCommandParserTest {
         assertEquals("quick --inline", command.payload());
     }
 
+    /**
+     * 裸 /wechat 默认补成 start，而不是留空。
+     * 场景：省略子命令时的默认动作。
+     */
     @Test
     void parsesWechatSlashCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/wechat");
@@ -205,6 +287,10 @@ class CliCommandParserTest {
         assertEquals("start", command.payload());
     }
 
+    /**
+     * /wechat 带子命令时按原文透传。
+     * 场景：/wechat status。
+     */
     @Test
     void parsesWechatSlashCommandWithPayload() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/wechat status");
@@ -213,6 +299,10 @@ class CliCommandParserTest {
         assertEquals("status", command.payload());
     }
 
+    /**
+     * /export 不接受参数：带参数时判为 UNKNOWN_COMMAND 而不是静默忽略。
+     * 场景：用户误以为能指定导出路径（/export ./session.md）——宁可报错也不能假装成功。
+     */
     @Test
     void exportSlashCommandDoesNotAcceptIgnoredArguments() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/export ./session.md");
@@ -221,6 +311,9 @@ class CliCommandParserTest {
         assertEquals("/export ./session.md", command.payload());
     }
 
+    /**
+     * /history clear → HISTORY_CLEAR。清空 LineReader 的输入历史。
+     */
     @Test
     void parsesHistoryClearSlashCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/history clear");
@@ -229,6 +322,9 @@ class CliCommandParserTest {
         assertNull(command.payload());
     }
 
+    /**
+     * /exit → EXIT。退出交互循环。
+     */
     @Test
     void parsesExitSlashCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/exit");
@@ -237,6 +333,9 @@ class CliCommandParserTest {
         assertNull(command.payload());
     }
 
+    /**
+     * 裸 /memory → MEMORY_STATUS，展示记忆概况。
+     */
     @Test
     void parsesMemorySlashCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/memory");
@@ -245,6 +344,9 @@ class CliCommandParserTest {
         assertNull(command.payload());
     }
 
+    /**
+     * /memory clear → MEMORY_CLEAR。
+     */
     @Test
     void parsesMemoryClearSlashCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/memory clear");
@@ -253,6 +355,9 @@ class CliCommandParserTest {
         assertNull(command.payload());
     }
 
+    /**
+     * /memory list → MEMORY_LIST。
+     */
     @Test
     void parsesMemoryListSlashCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/memory list");
@@ -261,6 +366,10 @@ class CliCommandParserTest {
         assertNull(command.payload());
     }
 
+    /**
+     * /memory search 后面整串作为查询词，含空格也不截断。
+     * 场景：/memory search Chrome 登录态。
+     */
     @Test
     void parsesMemorySearchSlashCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/memory search Chrome 登录态");
@@ -269,6 +378,10 @@ class CliCommandParserTest {
         assertEquals("Chrome 登录态", command.payload());
     }
 
+    /**
+     * /memory delete 后跟记忆 id。
+     * 场景：/memory delete fact-abcd1234。
+     */
     @Test
     void parsesMemoryDeleteSlashCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/memory delete fact-abcd1234");
@@ -277,6 +390,9 @@ class CliCommandParserTest {
         assertEquals("fact-abcd1234", command.payload());
     }
 
+    /**
+     * /save 后跟要保存的事实原文。
+     */
     @Test
     void parsesSaveSlashCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/save 记住这个事实");
@@ -285,6 +401,9 @@ class CliCommandParserTest {
         assertEquals("记住这个事实", command.payload());
     }
 
+    /**
+     * 裸 /save 也是合法的（payload 为 null），由上层提示补内容。
+     */
     @Test
     void parsesSaveWithoutPayload() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/save");
@@ -293,22 +412,10 @@ class CliCommandParserTest {
         assertNull(command.payload());
     }
 
-    @Test
-    void parsesSearchWithoutPayload() {
-        CliCommandParser.ParsedCommand command = CliCommandParser.parse("/search");
-
-        assertEquals(CliCommandParser.CommandType.SEARCH_CODE, command.type());
-        assertNull(command.payload());
-    }
-
-    @Test
-    void parsesGraphWithoutPayload() {
-        CliCommandParser.ParsedCommand command = CliCommandParser.parse("/graph");
-
-        assertEquals(CliCommandParser.CommandType.GRAPH_QUERY, command.type());
-        assertNull(command.payload());
-    }
-
+    /**
+     * 不以 / 开头的普通输入判为 NONE，原样交给 Agent。
+     * 场景：帮我读取 pom.xml。
+     */
     @Test
     void keepsNormalInputAsNone() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("帮我读取 pom.xml");
@@ -317,6 +424,10 @@ class CliCommandParserTest {
         assertNull(command.payload());
     }
 
+    /**
+     * 未识别的 /xxx 判为 UNKNOWN_COMMAND 并原样保留输入。
+     * 关键约定：未知斜杠命令在 CLI 层直接报错，不回退给 Agent 当自然语言处理。
+     */
     @Test
     void parsesUnknownSlashCommandAsUnknownCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/unknown");
@@ -325,22 +436,11 @@ class CliCommandParserTest {
         assertEquals("/unknown", command.payload());
     }
 
-    @Test
-    void parsesTeamSlashCommandWithoutPayload() {
-        CliCommandParser.ParsedCommand command = CliCommandParser.parse("/team");
 
-        assertEquals(CliCommandParser.CommandType.SWITCH_TEAM, command.type());
-        assertNull(command.payload());
-    }
 
-    @Test
-    void parsesTeamSlashCommandWithPayload() {
-        CliCommandParser.ParsedCommand command = CliCommandParser.parse("/team 创建并验证一个 Java 项目");
-
-        assertEquals(CliCommandParser.CommandType.SWITCH_TEAM, command.type());
-        assertEquals("创建并验证一个 Java 项目", command.payload());
-    }
-
+    /**
+     * /hitl on 开启人工审批。
+     */
     @Test
     void parsesHitlOnCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/hitl on");
@@ -349,6 +449,9 @@ class CliCommandParserTest {
         assertEquals("on", command.payload());
     }
 
+    /**
+     * /hitl off 关闭人工审批。
+     */
     @Test
     void parsesHitlOffCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/hitl off");
@@ -357,6 +460,9 @@ class CliCommandParserTest {
         assertEquals("off", command.payload());
     }
 
+    /**
+     * 裸 /hitl 查询当前审批开关状态（payload 为 null）。
+     */
     @Test
     void parsesHitlStatusCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/hitl");
@@ -365,6 +471,9 @@ class CliCommandParserTest {
         assertNull(command.payload());
     }
 
+    /**
+     * /policy → POLICY_STATUS，查看当前策略配置。
+     */
     @Test
     void parsesPolicyStatusCommand() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/policy");
@@ -373,6 +482,9 @@ class CliCommandParserTest {
         assertNull(command.payload());
     }
 
+    /**
+     * 裸 /audit 用默认条数查看审计日志。
+     */
     @Test
     void parsesAuditTailWithoutPayload() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/audit");
@@ -381,6 +493,9 @@ class CliCommandParserTest {
         assertNull(command.payload());
     }
 
+    /**
+     * /audit 20 指定查看条数。
+     */
     @Test
     void parsesAuditTailWithPayload() {
         CliCommandParser.ParsedCommand command = CliCommandParser.parse("/audit 20");
@@ -389,6 +504,10 @@ class CliCommandParserTest {
         assertEquals("20", command.payload());
     }
 
+    /**
+     * 快照相关命令的集合校验。
+     * 场景：裸 /snapshot 默认补 list；/snapshot status 查状态；/restore 2 是另一个命令类型 RESTORE_SNAPSHOT。
+     */
     @Test
     void parsesSnapshotCommands() {
         assertEquals(CliCommandParser.CommandType.SNAPSHOT, CliCommandParser.parse("/snapshot").type());
@@ -399,6 +518,10 @@ class CliCommandParserTest {
         assertEquals("2", CliCommandParser.parse("/restore 2").payload());
     }
 
+    /**
+     * MCP 全部子命令映射到各自的 CommandType，并带出 server 名。
+     * 场景：list / restart / logs / disable / enable / resources / prompts 七个子命令。
+     */
     @Test
     void parsesMcpCommands() {
         assertEquals(CliCommandParser.CommandType.MCP_LIST, CliCommandParser.parse("/mcp").type());
@@ -413,6 +536,10 @@ class CliCommandParserTest {
         assertEquals("filesystem", CliCommandParser.parse("/mcp prompts filesystem").payload());
     }
 
+    /**
+     * 浏览器子命令统一走 BROWSER 类型，子命令与参数留在 payload 里。
+     * 场景：裸 /browser 默认补 status；connect 可带端口号（connect 9333）。
+     */
     @Test
     void parsesBrowserCommands() {
         assertEquals(CliCommandParser.CommandType.BROWSER, CliCommandParser.parse("/browser").type());
@@ -425,6 +552,10 @@ class CliCommandParserTest {
         assertEquals("tabs", CliCommandParser.parse("/browser tabs").payload());
     }
 
+    /**
+     * 后台任务子命令统一走 TASK 类型，payload 保留完整子命令串。
+     * 场景：裸 /task 默认补 list；add / cancel / log 带参数。
+     */
     @Test
     void parsesTaskCommands() {
         assertEquals(CliCommandParser.CommandType.TASK, CliCommandParser.parse("/task").type());
@@ -434,23 +565,36 @@ class CliCommandParserTest {
         assertEquals("log task_123", CliCommandParser.parse("/task log task_123").payload());
     }
 
+    /**
+     * 取消当前任务：/cancel 和不带斜杠的 cancel 都要认。
+     * 场景：任务跑起来后光标在等输入，用户可能不加斜杠直接敲。
+     */
     @Test
     void parsesCancelCommand() {
         assertEquals(CliCommandParser.CommandType.CANCEL, CliCommandParser.parse("/cancel").type());
         assertEquals(CliCommandParser.CommandType.CANCEL, CliCommandParser.parse("cancel").type());
     }
 
+    /**
+     * 裸 /skill 和 /skill list 都映射到 SKILL_LIST。
+     */
     @Test
     void parsesSkillListCommand() {
         assertEquals(CliCommandParser.CommandType.SKILL_LIST, CliCommandParser.parse("/skill").type());
         assertEquals(CliCommandParser.CommandType.SKILL_LIST, CliCommandParser.parse("/skill list").type());
     }
 
+    /**
+     * /skill reload → SKILL_RELOAD，重新扫描三级 skill 目录。
+     */
     @Test
     void parsesSkillReloadCommand() {
         assertEquals(CliCommandParser.CommandType.SKILL_RELOAD, CliCommandParser.parse("/skill reload").type());
     }
 
+    /**
+     * /skill show <name> 带出 skill 名。
+     */
     @Test
     void parsesSkillShowCommand() {
         CliCommandParser.ParsedCommand cmd = CliCommandParser.parse("/skill show web-access");
@@ -458,6 +602,9 @@ class CliCommandParserTest {
         assertEquals("web-access", cmd.payload());
     }
 
+    /**
+     * /skill on|off <name> 分别映射到 SKILL_ON / SKILL_OFF，并带出 skill 名。
+     */
     @Test
     void parsesSkillOnOffCommands() {
         CliCommandParser.ParsedCommand on = CliCommandParser.parse("/skill on web-access");

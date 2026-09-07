@@ -24,6 +24,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MainInputNormalizationTest {
 
+    /**
+     * 多行粘贴要保留换行结构，只把 CRLF 归一成 LF。
+     * 场景：粘一段带编号的任务清单，不能被压成一行。
+     */
     @Test
     void keepsMultilinePasteStructure() {
         String normalized = Main.prepareSeedBuffer("请把任务拆成可并行的 DAG:\n1. 读 pom.xml\r\n2. 列出 src/main/java");
@@ -31,6 +35,9 @@ class MainInputNormalizationTest {
         assertEquals("请把任务拆成可并行的 DAG:\n1. 读 pom.xml\n2. 列出 src/main/java", normalized);
     }
 
+    /**
+     * 单行输入原样通过，不做任何加工。
+     */
     @Test
     void keepsSingleLineInputUntouched() {
         String normalized = Main.prepareSeedBuffer("帮我读取 pom.xml");
@@ -38,6 +45,10 @@ class MainInputNormalizationTest {
         assertEquals("帮我读取 pom.xml", normalized);
     }
 
+    /**
+     * 老式单 CR 换行也要归一成 LF，且不改变文本布局。
+     * 场景：从旧 Mac 或某些编辑器粘过来的内容。
+     */
     @Test
     void normalizesLegacyCarriageReturnsWithoutChangingTextLayout() {
         String normalized = Main.prepareSeedBuffer("第一行\r第二行\r\n第三行");
@@ -45,16 +56,24 @@ class MainInputNormalizationTest {
         assertEquals("第一行\n第二行\n第三行", normalized);
     }
 
+    /**
+     * 首屏提示只教用户按 Tab 补全，不铺陈具体命令。
+     * 首屏是稀缺空间：命令细节留给补全和 palette，别把用户第一眼淹掉。
+     */
     @Test
     void startupHintsKeepSlashCommandDetailsOutOfInitialScreen() {
         List<String> hints = Main.startupHints();
 
         assertTrue(hints.stream().anyMatch(hint -> hint.contains("输入 '/' 后按 Tab 补全命令")));
         assertTrue(hints.stream().noneMatch(hint -> hint.contains("/model")));
-        assertTrue(hints.stream().noneMatch(hint -> hint.contains("/index [路径]")));
+        assertTrue(hints.stream().noneMatch(hint -> hint.contains("/compact")));
         assertTrue(hints.stream().noneMatch(hint -> hint.contains("/skill list")));
     }
 
+    /**
+     * 启动 banner 用开放式排版：有 logo、版本号、上手提示，但没有右边框。
+     * 右边框需要按终端宽度补空格对齐，窄终端会错位 —— 这条断言把这个设计决定钉死。
+     */
     @Test
     void startupBannerUsesOpenLayoutWithoutRightBorder() {
         List<String> lines = Main.startupBannerLines();
@@ -71,6 +90,9 @@ class MainInputNormalizationTest {
                 "banner should not depend on a padded right border");
     }
 
+    /**
+     * 斜杠命令的尾部提示要能带出命令说明文本。
+     */
     @Test
     void slashCommandTailTipsExposeCommandDescriptions() {
         var tips = Main.slashCommandTailTips();
@@ -80,6 +102,9 @@ class MainInputNormalizationTest {
         assertTrue(tips.containsKey("/plan <任务内容>"));
     }
 
+    /**
+     * Better Harness 的进度事件格式化成 进度/总数 · 描述。
+     */
     @Test
     void formatsBetterHarnessProgressForTerminalFeedback() {
         String progress = Main.formatBetterHarnessProgress(
@@ -92,6 +117,10 @@ class MainInputNormalizationTest {
         assertEquals("2/5 · Session Evidence 审查完成", progress);
     }
 
+    /**
+     * 报告要渲染成终端可读文本，而不是把 markdown 源码标记直接打出来。
+     * 场景：# 标题、** 加粗、- 列表都要转成排版效果，原始标记不能出现在输出里。
+     */
     @Test
     void rendersBetterHarnessMarkdownInsteadOfPrintingSourceMarkers() {
         String rendered = Main.renderBetterHarnessMarkdown("""
@@ -111,12 +140,19 @@ class MainInputNormalizationTest {
         assertFalse(rendered.contains("**"), rendered);
     }
 
+    /**
+     * 输入提示符默认不使用底部宽松模式，两种入参下都是 false。
+     */
     @Test
     void promptDoesNotUseBottomSpaciousModeByDefault() {
         assertFalse(Main.defaultSpaciousPrompt(false));
         assertFalse(Main.defaultSpaciousPrompt(true));
     }
 
+    /**
+     * MCP 启动等待时长可通过系统属性调整。
+     * 场景：终端冒烟测试时调短，避免每次都等满 8 秒默认值。
+     */
     @Test
     void mcpStartupWaitCanBeTunedForTerminalSmoke() {
         String old = System.getProperty("paicli.mcp.startup.wait.seconds");
@@ -129,6 +165,10 @@ class MainInputNormalizationTest {
         }
     }
 
+    /**
+     * 用户提交的内容要回显进 transcript，首尾空白被裁掉。
+     * 并且结尾只有一个换行 —— 多一个会在对话流里留下空行。
+     */
     @Test
     void submittedPromptIsRenderedBackIntoTranscript() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -142,6 +182,9 @@ class MainInputNormalizationTest {
         assertFalse(emitted.endsWith("\n\n"), emitted);
     }
 
+    /**
+     * 单行输入回显后总共只有一个换行。
+     */
     @Test
     void submittedSingleLinePromptDoesNotAddExtraBlankLine() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -154,6 +197,9 @@ class MainInputNormalizationTest {
         assertTrue(emitted.contains("你好啊"), emitted);
     }
 
+    /**
+     * 斜杠命令同样要回显，格式与普通输入一致。
+     */
     @Test
     void submittedSlashCommandIsRenderedBackIntoTranscript() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -166,6 +212,10 @@ class MainInputNormalizationTest {
         assertEquals(1, emitted.chars().filter(ch -> ch == '\n').count(), emitted);
     }
 
+    /**
+     * macOS 上必须强制 java.awt.headless=true。
+     * 否则 JVM 可能弹出 Dock 图标或抢焦点，破坏纯终端体验。
+     */
     @Test
     void configuresAwtHeadlessOnMac() {
         String oldOs = System.getProperty("os.name");
@@ -183,6 +233,10 @@ class MainInputNormalizationTest {
         }
     }
 
+    /**
+     * 非 macOS 上不设置这个属性，保持系统默认。
+     * 只在确实有问题的平台上打补丁，不搞一刀切。
+     */
     @Test
     void doesNotForceAwtHeadlessOnNonMac() {
         String oldOs = System.getProperty("os.name");
@@ -200,6 +254,10 @@ class MainInputNormalizationTest {
         }
     }
 
+    /**
+     * ESC 对应的清空缓冲区动作要把 LineReader 当前输入清干净。
+     * 场景：输入到一半（含 @image: 引用）想放弃重来。
+     */
     @Test
     void clearsCurrentInputBufferForEscWidget() throws Exception {
         LineReader lineReader = newLineReader();
@@ -210,19 +268,28 @@ class MainInputNormalizationTest {
         assertEquals("", lineReader.getBuffer().toString());
     }
 
+    /**
+     * 补全与 palette 的命令清单包含 /compact、/better-harness。
+     * 反向断言：RAG 检索已下线，/index、/search、/graph 不应再出现。
+     */
     @Test
-    void slashCommandHintsIncludeRagSlashCommands() {
+    void slashCommandHintsCoverContextAndHarnessCommands() {
         List<String> commands = Main.slashCommandHints().stream()
                 .map(Main.SlashCommandHint::display)
                 .toList();
 
-        assertTrue(commands.contains("/index [路径]"));
-        assertTrue(commands.contains("/search <查询>"));
-        assertTrue(commands.contains("/graph <类名>"));
         assertTrue(commands.contains("/compact"));
         assertTrue(commands.contains("/better-harness"));
+        // RAG 检索已下线，这三个命令不应再出现在补全与 palette 里
+        assertFalse(commands.contains("/index [路径]"));
+        assertFalse(commands.contains("/search <查询>"));
+        assertFalse(commands.contains("/graph <类名>"));
     }
 
+    /**
+     * 命令候选直接多列渲染，不出现 JLine 那句 do you wish 的确认提示。
+     * 并且行数要少于命令总数，证明确实是多列紧凑排版而非一行一条。
+     */
     @Test
     void slashCommandChoicesAreRenderedDirectlyWithoutJLineConfirmationText() {
         String choices = Main.formatSlashCommandChoices(120);
@@ -239,6 +306,10 @@ class MainInputNormalizationTest {
                 "choices should be compact multi-column output");
     }
 
+    /**
+     * 只有 system 消息的历史也能导出，且完整保留 system prompt 原文。
+     * 用途：导出就是为了检查 prompt 到底发了什么，省略掉就失去意义。
+     */
     @Test
     void exportIncludesSystemOnlyHistoryForPromptInspection() {
         List<LlmClient.Message> history = List.of(LlmClient.Message.system("system prompt"));
@@ -253,6 +324,11 @@ class MainInputNormalizationTest {
         assertFalse(markdown.contains("System prompt 已省略"), markdown);
     }
 
+    /**
+     * 导出 markdown 时代码围栏要安全嵌套。
+     * 场景：工具参数和工具结果里本身含 ``` 围栏 —— 外层必须升级成 ```` 四个反引号，否则渲染会断裂。
+     * 同时校验导出时间、System 段落、思考过程引用块、消息计数。
+     */
     @Test
     void rendersConversationExportWithSafeCodeFences() {
         List<LlmClient.Message> history = List.of(
@@ -282,11 +358,18 @@ class MainInputNormalizationTest {
         assertEquals(4, Main.countExportedMessages(history));
     }
 
+    /**
+     * 单独的 ESC 归类为取消意图。
+     */
     @Test
     void classifiesStandaloneEscapeAsCancelIntent() {
         assertEquals(Main.EscapeSequenceType.STANDALONE_ESC, Main.classifyEscapeSequence(""));
     }
 
+    /**
+     * 方向键的 ESC 序列归类为控制序列，不是取消。
+     * ESC[A/[B 是普通模式，ESCOA 是应用模式 —— 两种都要认。
+     */
     @Test
     void classifiesArrowKeysAsControlSequences() {
         assertEquals(Main.EscapeSequenceType.CONTROL_SEQUENCE, Main.classifyEscapeSequence("[A"));
@@ -294,11 +377,17 @@ class MainInputNormalizationTest {
         assertEquals(Main.EscapeSequenceType.CONTROL_SEQUENCE, Main.classifyEscapeSequence("OA"));
     }
 
+    /**
+     * 括号粘贴模式的 ESC 序列单独归类。
+     */
     @Test
     void classifiesBracketedPasteSequenceSeparately() {
         assertEquals(Main.EscapeSequenceType.BRACKETED_PASTE, Main.classifyEscapeSequence("[200~hello"));
     }
 
+    /**
+     * 上方向键把最近一条历史预填进输入行。
+     */
     @Test
     void upArrowPrefillsLatestHistoryEntry() throws Exception {
         LineReader lineReader = newLineReader();
@@ -309,6 +398,9 @@ class MainInputNormalizationTest {
         assertEquals("最近一条", Main.seedBufferForHistoryNavigation(lineReader, "[A"));
     }
 
+    /**
+     * 下方向键保持输入行为空（已经在最新位置，往下没有内容）。
+     */
     @Test
     void downArrowKeepsPromptEmpty() throws Exception {
         LineReader lineReader = newLineReader();
@@ -317,6 +409,9 @@ class MainInputNormalizationTest {
         assertEquals("", Main.seedBufferForHistoryNavigation(lineReader, "[B"));
     }
 
+    /**
+     * 只有裸 ESC（后续字节为空或 null）才判定为取消。
+     */
     @Test
     void decideEscCancelTriggersOnStandaloneEsc() {
         // 单 ESC（escTail 为空）→ 取消
@@ -324,6 +419,10 @@ class MainInputNormalizationTest {
         assertTrue(Main.decideEscCancel(27, null));
     }
 
+    /**
+     * 方向键不能被误判成取消。
+     * 这是 Plan 审阅交互的关键约束：用方向键浏览计划时不能把计划取消掉。
+     */
     @Test
     void decideEscCancelIgnoresArrowKeyEscapeSequence() {
         // 上方向键 ESC[A → CONTROL_SEQUENCE，不取消
@@ -334,11 +433,17 @@ class MainInputNormalizationTest {
         assertFalse(Main.decideEscCancel(27, "OA"));
     }
 
+    /**
+     * 括号粘贴序列不触发取消。
+     */
     @Test
     void decideEscCancelIgnoresBracketedPaste() {
         assertFalse(Main.decideEscCancel(27, "[200~hello"));
     }
 
+    /**
+     * 首字节不是 ESC 时一律不取消，包括普通字符、0 和 -1（EOF）。
+     */
     @Test
     void decideEscCancelIgnoresNonEscFirstByte() {
         // 普通字符不应触发
@@ -348,6 +453,10 @@ class MainInputNormalizationTest {
         assertFalse(Main.decideEscCancel(-1, null));
     }
 
+    /**
+     * terminal 为 null 时安全返回 false，不抛异常。
+     * 降级路径：终端不可用时不该崩。
+     */
     @Test
     void readEscCancelHandlesNullTerminalSafely() {
         assertFalse(Main.readEscCancel(null));

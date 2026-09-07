@@ -18,6 +18,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PlainRendererTest {
 
+    /**
+     * stream() 返回构造时注入的输出流。
+     */
     @Test
     void streamReturnsConfiguredPrintStream() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -28,6 +31,9 @@ class PlainRendererTest {
         assertTrue(sink.toString(StandardCharsets.UTF_8).contains("hello"));
     }
 
+    /**
+     * 多个工具调用按类型分组渲染成中文标签。
+     */
     @Test
     void appendToolCallsRendersGroupedLabels() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -44,6 +50,10 @@ class PlainRendererTest {
         assertTrue(text.contains("README.md"), text);
     }
 
+    /**
+     * 未知工具名也能渲染，不抛异常。
+     * MCP 工具是动态注册的，渲染层不能假设自己认识所有名字。
+     */
     @Test
     void appendToolCallsHandlesUnknownToolName() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -57,6 +67,9 @@ class PlainRendererTest {
         assertTrue(sink.toString(StandardCharsets.UTF_8).contains("🔧 custom_tool × 1"));
     }
 
+    /**
+     * MCP 工具有独立标签样式。
+     */
     @Test
     void appendToolCallsRendersMcpLabel() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -71,6 +84,9 @@ class PlainRendererTest {
         assertTrue(text.contains("🔌 调用 MCP 工具 chrome-devtools.navigate_page"), text);
     }
 
+    /**
+     * 回车即批准。
+     */
     @Test
     void promptApprovalApprovesOnEnter() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -84,6 +100,9 @@ class PlainRendererTest {
         assertEquals(ApprovalResult.Decision.APPROVED, result.decision());
     }
 
+    /**
+     * 拒绝并带回理由。
+     */
     @Test
     void promptApprovalRejectsWithReason() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -97,6 +116,9 @@ class PlainRendererTest {
         assertEquals("risky path", result.reason());
     }
 
+    /**
+     * 内置工具的全部放行按工具维度。
+     */
     @Test
     void promptApprovalApproveAllForBuiltinTool() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -109,6 +131,9 @@ class PlainRendererTest {
         assertEquals(ApprovalResult.Decision.APPROVED_ALL, result.decision());
     }
 
+    /**
+     * MCP 工具的全部放行按 server 维度。
+     */
     @Test
     void promptApprovalApproveAllByServerForMcp() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -121,6 +146,9 @@ class PlainRendererTest {
         assertEquals(ApprovalResult.Decision.APPROVED_ALL_BY_SERVER, result.decision());
     }
 
+    /**
+     * 跳过返回 SKIPPED，区别于拒绝。
+     */
     @Test
     void promptApprovalSkipReturnsSkipped() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -133,6 +161,9 @@ class PlainRendererTest {
         assertEquals(ApprovalResult.Decision.SKIPPED, result.decision());
     }
 
+    /**
+     * 修改参数接受合法 JSON。
+     */
     @Test
     void promptApprovalModifyAcceptsValidJson() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -146,6 +177,9 @@ class PlainRendererTest {
         assertTrue(result.modifiedArguments().contains("b.txt"));
     }
 
+    /**
+     * 命令面板返回选中项下标。
+     */
     @Test
     void openPaletteReturnsSelectedIndex() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -157,6 +191,9 @@ class PlainRendererTest {
         assertEquals(1, idx);  // 第 2 项的 index 是 1
     }
 
+    /**
+     * 空输入返回 -1 表示未选择。
+     */
     @Test
     void openPaletteReturnsMinusOneOnEmptyInput() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -167,6 +204,9 @@ class PlainRendererTest {
         assertEquals(-1, renderer.openPalette("title", List.of("a", "b")));
     }
 
+    /**
+     * diff 渲染打印文件路径和长度变化。
+     */
     @Test
     void appendDiffPrintsFilePathAndLengthChange() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -180,6 +220,9 @@ class PlainRendererTest {
         assertTrue(text.contains("11 → 19"));
     }
 
+    /**
+     * 新建文件的 diff 标注为创建，而不是显示成一整块新增。
+     */
     @Test
     void appendDiffNewFileReportsCreation() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -191,6 +234,9 @@ class PlainRendererTest {
         assertTrue(sink.toString(StandardCharsets.UTF_8).contains("新建文件"));
     }
 
+    /**
+     * plain 渲染器没有状态栏，updateStatus 是空操作。
+     */
     @Test
     void updateStatusIsNoop() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();

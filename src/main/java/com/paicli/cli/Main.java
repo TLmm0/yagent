@@ -1,7 +1,7 @@
 package com.paicli.cli;
 
 import com.paicli.agent.Agent;
-import com.paicli.agent.AgentOrchestrator;
+import com.paicli.agent.AgentBudget;
 import com.paicli.agent.PlanExecuteAgent;
 import com.paicli.browser.BrowserAuditMetadata;
 import com.paicli.browser.BrowserConnectivityCheck;
@@ -32,12 +32,8 @@ import com.paicli.mcp.McpServerManager;
 import com.paicli.mcp.McpServerStatus;
 import com.paicli.mcp.mention.AtMentionExpander;
 import com.paicli.plan.ExecutionPlan;
-import com.paicli.rag.CodeIndex;
 import com.paicli.hitl.ApprovalPolicy;
 import com.paicli.policy.AuditLog;
-import com.paicli.rag.CodeRetriever;
-import com.paicli.rag.CodeRelation;
-import com.paicli.rag.SearchResultFormatter;
 import com.paicli.runtime.CancellationContext;
 import com.paicli.runtime.CancellationToken;
 import com.paicli.runtime.api.RuntimeApiServer;
@@ -48,6 +44,8 @@ import com.paicli.snapshot.RestoreResult;
 import com.paicli.snapshot.SnapshotService;
 import com.paicli.snapshot.TurnSnapshot;
 import com.paicli.skill.SkillRegistry;
+import com.paicli.tool.ExpandedInput;
+import com.paicli.tool.SubmittedInput;
 import com.paicli.tool.ToolRegistry;
 import com.paicli.util.AnsiStyle;
 import com.paicli.util.TerminalMarkdownRenderer;
@@ -221,10 +219,11 @@ public class Main {
         configureLogging();
 
         PaiCliConfig config = PaiCliConfig.load();
+        applyStoredAgentBudget(config);
         LlmClient llmClient = LlmClientFactory.createFromConfig(config);
         if (llmClient == null) {
             System.err.println("❌ 错误: 未找到可用的 API Key");
-            System.err.println("请在 .env 文件中添加 GLM_API_KEY、DEEPSEEK_API_KEY、STEP_API_KEY、KIMI_API_KEY、FREELLMAPI_API_KEY、XFYUN_MAAS_API_KEY 或 AGNES_API_KEY");
+            System.err.println("请在 .env 文件中添加 GLM_API_KEY、DEEPSEEK_API_KEY、STEP_API_KEY、KIMI_API_KEY、FREELLMAPI_API_KEY、XFYUN_MAAS_API_KEY、AGNES_API_KEY 或 ANTHROPIC_API_KEY");
             System.exit(1);
         }
         AtomicReference<LlmClient> llmClientRef = new AtomicReference<>(llmClient);
@@ -318,6 +317,9 @@ public class Main {
             com.paicli.skill.SkillContextBuffer skillContextBuffer = new com.paicli.skill.SkillContextBuffer();
             hitlToolRegistry.setSkillRegistry(skillRegistry);
             hitlToolRegistry.setSkillContextBuffer(skillContextBuffer);
+            // 注入后 spawn_agent 才会出现在工具定义里；三条执行路径共享同一个 registry，所以都能用。
+            hitlToolRegistry.setSubAgentSpawner(new com.paicli.agent.ReadOnlyExplorer(
+                    () -> resolveSubAgentClient(config, llmClientRef.get()), hitlToolRegistry));
 
             ConversationLedger conversationLedger;
             try {
@@ -347,7 +349,6 @@ public class Main {
                 printStartupScreen(ui, startupScreenInfo);
             }
             boolean nextTaskUsePlanMode = false;
-            boolean nextTaskUseTeamMode = false;
 
             // === TUI / CLI 分支判断 ===
             // 旧 PAICLI_TUI=true 路径仍走 Lanterna 全屏 TUI（Day 5 后由 LanternaRenderer 接管）。
@@ -382,7 +383,7 @@ public class Main {
                 PromptInput promptInput;
                 try {
                     promptInput = readPromptInput(terminal, lineReader, renderer,
-                            nextTaskUsePlanMode || nextTaskUseTeamMode, spaciousPrompt);
+                            nextTaskUsePlanMode, spaciousPrompt);
                 } catch (UserInterruptException e) {
                     continue;  // Ctrl+C 跳过
                 } catch (EndOfFileException e) {
@@ -396,10 +397,6 @@ public class Main {
                     if (nextTaskUsePlanMode) {
                         nextTaskUsePlanMode = false;
                         ui.println("↩️ 已取消待执行的 Plan-and-Execute，回到默认 ReAct。\n");
-                    }
-                    if (nextTaskUseTeamMode) {
-                        nextTaskUseTeamMode = false;
-                        ui.println("↩️ 已取消待执行的 Multi-Agent，回到默认 ReAct。\n");
                     }
                     continue;
                 }
@@ -566,14 +563,6 @@ public class Main {
                         }
                         input = command.payload();
                     }
-                    case SWITCH_TEAM -> {
-                        if (command.payload() == null || command.payload().isEmpty()) {
-                            nextTaskUseTeamMode = true;
-                            ui.println("👥 下一条任务将使用 Multi-Agent 协作模式（规划者 + 执行者 + 检查者），输入任务前按 ESC 可取消，执行完成后自动回到默认 ReAct。\n");
-                            continue;
-                        }
-                        input = command.payload();
-                    }
                     case SWITCH_MODEL -> {
                         String selection = command.payload();
                         if (selection == null || selection.isEmpty()) {
@@ -630,6 +619,10 @@ public class Main {
                     }
                     case POLICY_STATUS -> {
                         printPolicyStatus(ui, reactAgent);
+                        continue;
+                    }
+                    case BUDGET -> {
+                        ui.println(handleBudgetCommand(config, command.payload()));
                         continue;
                     }
                     case CONFIG -> {
@@ -808,81 +801,14 @@ public class Main {
                         handleExportCommand(ui, reactAgent);
                         continue;
                     }
-                    case INDEX_CODE -> {
-                        String indexPath = command.payload() != null ? command.payload() : ".";
-                        CodeIndex indexer = new CodeIndex(ui::println);
-                        indexer.index(indexPath);
-                        ui.println();
-
-                        // 同步项目路径到 ToolRegistry，让 search_code 工具可以正常工作
-                        String absPath = new File(indexPath).getAbsolutePath();
-                        reactAgent.getToolRegistry().setProjectPath(absPath);
-                        reactAgent.getMemoryManager().setProjectPath(absPath);
-                        continue;
-                    }
-                    case SEARCH_CODE -> {
-                        String query = command.payload();
-                        if (query == null || query.isEmpty()) {
-                            ui.println("❌ 请提供检索关键词，例如 /search 用户登录实现\n");
-                            continue;
-                        }
-                        ui.println("🔍 检索: " + query);
-                        try (CodeRetriever retriever = new CodeRetriever(".")) {
-                            var stats = retriever.getStats();
-                            if (stats.chunkCount() == 0) {
-                                ui.println("⚠️ 代码库尚未索引，请先使用 /index 命令\n");
-                                continue;
-                            }
-                            List<com.paicli.rag.VectorStore.SearchResult> results = retriever.hybridSearch(query, 5);
-                            if (results.isEmpty()) {
-                                ui.println("📭 未找到相关代码\n");
-                            } else {
-                                ui.println(SearchResultFormatter.formatForCli(query, results) + "\n");
-                            }
-                        } catch (Exception e) {
-                            ui.println("❌ 检索失败: " + e.getMessage() + "\n");
-                        }
-                        continue;
-                    }
-                    case GRAPH_QUERY -> {
-                        String className = command.payload();
-                        if (className == null || className.isEmpty()) {
-                            ui.println("❌ 请提供类名，例如 /graph Main\n");
-                            continue;
-                        }
-                        ui.println("🕸️ 查询类关系图谱: " + className);
-                        try (CodeRetriever retriever = new CodeRetriever(".")) {
-                            var stats = retriever.getStats();
-                            if (stats.chunkCount() == 0) {
-                                ui.println("⚠️ 代码库尚未索引，请先使用 /index 命令\n");
-                                continue;
-                            }
-                            List<CodeRelation> relations = retriever.getRelationGraph(className);
-                            if (relations.isEmpty()) {
-                                ui.println("📭 未找到相关关系\n");
-                            } else {
-                                ui.println("📋 找到 " + relations.size() + " 条关系:\n");
-                                for (CodeRelation rel : relations) {
-                                    String arrow = rel.relationType().equals("contains") ? "├── contains -->"
-                                            : rel.relationType().equals("extends") ? "└── extends -->"
-                                            : rel.relationType().equals("implements") ? "└── implements -->"
-                                            : rel.relationType().equals("calls") ? "├── calls -->"
-                                            : "├── " + rel.relationType() + " -->";
-                                    ui.printf("   %s %s [%s]%n", rel.fromName(), arrow,
-                                            rel.toName() != null ? rel.toName() : "unknown");
-                                }
-                                ui.println();
-                            }
-                        } catch (Exception e) {
-                            ui.println("❌ 查询失败: " + e.getMessage() + "\n");
-                        }
-                        continue;
-                    }
                     case NONE -> {
                     }
                 }
 
                 // 运行 Agent
+                // 这里是全仓库唯一"投喂内容 != 提交原文"的地方：展开发生在这一行之后，
+                // 所以 submittedInput 必须在展开前捕获。两者类型不同，后面传反会编译失败。
+                SubmittedInput submittedTurnInput = SubmittedInput.of(input);
                 String submittedInput = input;
                 input = mentionExpander.expand(input);
                 input = localPathMentionExpander.expand(input);
@@ -904,20 +830,11 @@ public class Main {
                         planAgent.setExternalContextSupplier(mcpServerManager::resourceIndexForPrompt);
                         planAgent.setSkillRegistry(skillRegistry);
                         planAgent.setSkillContextBuffer(skillContextBuffer);
-                        return planAgent.run(taskInput, submittedInput);
-                    };
-                } else if (nextTaskUseTeamMode || command.type() == CliCommandParser.CommandType.SWITCH_TEAM) {
-                    snapshotMode = "team";
-                    LlmClient activeClient = llmClient;
-                    runTask = () -> {
-                        AgentOrchestrator orchestrator = createTeamAgent(activeClient, reactAgent, ui);
-                        orchestrator.setExternalContextSupplier(mcpServerManager::resourceIndexForPrompt);
-                        orchestrator.setSkillSystem(skillRegistry, skillContextBuffer);
-                        return orchestrator.run(taskInput, submittedInput);
+                        return planAgent.run(ExpandedInput.of(taskInput), submittedTurnInput);
                     };
                 } else {
                     snapshotMode = "react";
-                    runTask = () -> reactAgent.run(taskInput, submittedInput);
+                    runTask = () -> reactAgent.run(ExpandedInput.of(taskInput), submittedTurnInput);
                 }
                 SnapshotService snapshotService = reactAgent.getToolRegistry().getSnapshotService();
                 renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, snapshotMode));
@@ -928,7 +845,6 @@ public class Main {
                     renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, "idle"));
                 }
                 nextTaskUsePlanMode = false;
-                nextTaskUseTeamMode = false;
                 if (response != null && !response.isBlank()) {
                     ui.println(response);
                     ui.println();
@@ -999,6 +915,10 @@ public class Main {
     }
 
     private static String runHeadlessTask(String prompt, LlmClient llmClient) {
+        return createHeadlessAgent(llmClient).run(prompt);
+    }
+
+    static Agent createHeadlessAgent(LlmClient llmClient) {
         ToolRegistry registry = new ToolRegistry();
         registry.setProjectPath(Path.of(".").toAbsolutePath().normalize().toString());
         Agent agent = new Agent(llmClient, registry);
@@ -1008,7 +928,10 @@ public class Main {
         } catch (IOException ignored) {
             // A background task should still run if its audit directory is temporarily unavailable.
         }
-        return agent.run(prompt);
+        // 无人值守调用方（Runtime API / 后台任务）只有 run() 的返回值可用：交互模式靠 renderer
+        // 已经把答案打到屏幕上，所以流式输出后默认返回空串，这里必须显式要回最终答案。
+        agent.setReturnFinalResponseWhenStreamed(true);
+        return agent;
     }
 
     private static DurableTaskManager openTaskManager(AtomicReference<LlmClient> llmClientRef) {
@@ -1198,14 +1121,6 @@ public class Main {
         );
         planAgent.setConversationLedger(reactAgent.getConversationLedger());
         return planAgent;
-    }
-
-    private static AgentOrchestrator createTeamAgent(LlmClient llmClient, Agent reactAgent, PrintStream out) {
-        out.println("👥 使用 Multi-Agent 协作模式\n");
-        AgentOrchestrator orchestrator =
-                new AgentOrchestrator(llmClient, reactAgent.getToolRegistry(), reactAgent.getMemoryManager(), out);
-        orchestrator.setConversationLedger(reactAgent.getConversationLedger());
-        return orchestrator;
     }
 
     static String formatBetterHarnessProgress(BetterHarnessRunner.ProgressEvent event) {
@@ -1657,8 +1572,6 @@ public class Main {
                 new SlashCommandHint("/config provider agnes ", "/config provider agnes <选项>", "配置 Agnes provider"),
                 new SlashCommandHint("/plan", "/plan", "下一条任务使用 Plan-and-Execute 模式"),
                 new SlashCommandHint("/plan ", "/plan <任务内容>", "直接用计划模式执行这条任务"),
-                new SlashCommandHint("/team", "/team", "下一条任务使用 Multi-Agent 协作模式"),
-                new SlashCommandHint("/team ", "/team <任务内容>", "直接用多 Agent 协作执行这条任务"),
                 new SlashCommandHint("/hitl", "/hitl", "查看 HITL 状态"),
                 new SlashCommandHint("/hitl on", "/hitl on", "启用危险操作人工审批"),
                 new SlashCommandHint("/hitl off", "/hitl off", "关闭 HITL 审批"),
@@ -1685,16 +1598,20 @@ public class Main {
                 new SlashCommandHint("/mcp prompts ", "/mcp prompts <name>", "查看 MCP prompts"),
                 new SlashCommandHint("/policy", "/policy", "查看安全策略状态"),
                 new SlashCommandHint("/config", "/config", "打开配置 palette（只读视图 + 切换提示）"),
+                new SlashCommandHint("/config subagent", "/config subagent", "查看 spawn_agent 子 Agent 专用模型"),
+                new SlashCommandHint("/config subagent --provider glm --model ", "/config subagent --provider <p> --model <m>", "给只读子 Agent 单独配便宜模型"),
+                new SlashCommandHint("/config subagent off", "/config subagent off", "清除子 Agent 专用模型，沿用主模型"),
+                new SlashCommandHint("/budget", "/budget", "查看 Agent 循环安全阀（token 预算 / 轮数上限 / 停滞检测）"),
+                new SlashCommandHint("/budget tokens ", "/budget tokens <N|off>", "启用或关闭 token 预算"),
+                new SlashCommandHint("/budget iterations ", "/budget iterations <N|off>", "启用或关闭硬轮数上限"),
+                new SlashCommandHint("/budget stagnation ", "/budget stagnation <N>", "调整停滞检测窗口（最小 2）"),
+                new SlashCommandHint("/budget off", "/budget off", "关闭 token 预算和硬轮数上限"),
                 new SlashCommandHint("/audit", "/audit", "查看今日最近 10 条危险工具审计"),
                 new SlashCommandHint("/audit ", "/audit [N]", "查看今日最近 N 条危险工具审计"),
                 new SlashCommandHint("/snapshot", "/snapshot", "查看最近 Side-Git 快照"),
                 new SlashCommandHint("/snapshot status", "/snapshot status", "查看 Side-Git 快照状态"),
                 new SlashCommandHint("/snapshot clean", "/snapshot clean", "清理当前项目 Side-Git 快照"),
                 new SlashCommandHint("/restore ", "/restore <N>", "恢复到最近第 N 个 pre-turn 快照"),
-                new SlashCommandHint("/index", "/index", "索引当前代码库"),
-                new SlashCommandHint("/index ", "/index [路径]", "索引指定路径代码库"),
-                new SlashCommandHint("/search ", "/search <查询>", "语义检索代码（RAG 辅助）"),
-                new SlashCommandHint("/graph ", "/graph <类名>", "查看代码关系图谱"),
                 new SlashCommandHint("/clear", "/clear", "清空当前对话历史"),
                 new SlashCommandHint("/compact", "/compact", "手动压缩当前对话历史"),
                 new SlashCommandHint("/init", "/init", "生成项目级记忆 PAI.md"),
@@ -1841,6 +1758,10 @@ public class Main {
     }
 
     static String handleConfigCommand(PaiCliConfig config, String payload) {
+        List<String> args = splitArgs(payload == null ? "" : payload);
+        if (!args.isEmpty() && "subagent".equalsIgnoreCase(args.get(0))) {
+            return handleSubAgentConfigCommand(config, args);
+        }
         ProviderConfigUpdate update = parseProviderConfigUpdate(payload);
         if (update.error() != null) {
             return "❌ " + update.error() + "\n" + providerConfigUsage();
@@ -1880,6 +1801,316 @@ public class Main {
         }
         out.append("   立即切换: /model ").append(update.provider());
         return out.toString();
+    }
+
+    /**
+     * 启动时把 config.json 里存的安全阀回填成系统属性。
+     *
+     * <p>优先级是 {@code -D} 启动参数 &gt; config.json &gt; 内置默认：命令行上已经显式给出的
+     * 属性不会被覆盖，所以临时 {@code -Dpaicli.react.hard.max.iterations=5} 跑一次仍然有效。</p>
+     */
+    static void applyStoredAgentBudget(PaiCliConfig config) {
+        PaiCliConfig.AgentBudgetConfig stored = config.getAgentBudget();
+        applyStoredBudgetProperty(AgentBudget.PROP_TOKEN_BUDGET, stored.getTokenBudget());
+        applyStoredBudgetProperty(AgentBudget.PROP_HARD_MAX_ITERATIONS, stored.getHardMaxIterations());
+        applyStoredBudgetProperty(AgentBudget.PROP_STAGNATION_WINDOW, stored.getStagnationWindow());
+    }
+
+    private static void applyStoredBudgetProperty(String property, int storedValue) {
+        if (storedValue <= 0) {
+            return;
+        }
+        String existing = System.getProperty(property);
+        if (existing != null && !existing.isBlank()) {
+            return;
+        }
+        System.setProperty(property, String.valueOf(storedValue));
+    }
+
+    /**
+     * 解析只读探索子 Agent 该用哪个客户端：配了专用模型就用专用的，否则沿用主 Agent 当前的模型。
+     *
+     * <p>每次派生都重新解析而不是启动时构造一次，这样 {@code /config subagent} 改完下一次
+     * spawn_agent 就生效，而且用户中途 {@code /model} 换了主模型时未配置专用模型的情况也能跟上。
+     * 专用客户端构造失败（Key 缺失、provider 不支持）时静默回退主模型——探索本身还能继续，
+     * 比直接让 spawn_agent 报错更合理。</p>
+     */
+    static LlmClient resolveSubAgentClient(PaiCliConfig config, LlmClient mainClient) {
+        PaiCliConfig.SubAgentConfig subAgent = config.getSubAgent();
+        if (!subAgent.isConfigured()) {
+            return mainClient;
+        }
+        LlmClient dedicated = LlmClientFactory.createExplicit(
+                subAgent.getProvider(), subAgent.getModel(), subAgent.getBaseUrl(), config);
+        return dedicated == null ? mainClient : dedicated;
+    }
+
+    /** /budget 的一次修改意图。key 为 null 表示只查看；value 为 null 表示关闭该项。 */
+    record BudgetUpdate(String key, Integer value, String error) {
+        static BudgetUpdate error(String message) {
+            return new BudgetUpdate(null, null, message);
+        }
+    }
+
+    /**
+     * 解析 /budget 参数。纯函数，不碰系统属性也不落盘，便于测试。
+     *
+     * <p>用法：{@code /budget}（查看）、{@code /budget tokens <N|off>}、
+     * {@code /budget iterations <N|off>}、{@code /budget stagnation <N>}、
+     * {@code /budget off}（关掉 tokens + iterations）。</p>
+     */
+    static BudgetUpdate parseBudgetUpdate(String payload) {
+        List<String> args = splitArgs(payload == null ? "" : payload);
+        if (args.isEmpty()) {
+            return new BudgetUpdate(null, null, null);
+        }
+        String key = args.get(0).toLowerCase(Locale.ROOT);
+        if ("off".equals(key)) {
+            if (args.size() > 1) {
+                return BudgetUpdate.error("/budget off 不接受额外参数");
+            }
+            return new BudgetUpdate("off", null, null);
+        }
+        String normalizedKey = switch (key) {
+            case "tokens", "token" -> "tokens";
+            case "iterations", "iteration", "iter" -> "iterations";
+            case "stagnation" -> "stagnation";
+            default -> null;
+        };
+        if (normalizedKey == null) {
+            return BudgetUpdate.error("未知配置项: " + args.get(0));
+        }
+        if (args.size() < 2) {
+            return BudgetUpdate.error("缺少 " + normalizedKey + " 的值");
+        }
+        if (args.size() > 2) {
+            return BudgetUpdate.error(normalizedKey + " 只接受一个值");
+        }
+        String rawValue = args.get(1);
+        if ("off".equalsIgnoreCase(rawValue) || "none".equalsIgnoreCase(rawValue)) {
+            if ("stagnation".equals(normalizedKey)) {
+                return BudgetUpdate.error("停滞检测是默认唯一的死循环防护，不能关闭；最小窗口 "
+                        + AgentBudget.MIN_STAGNATION_WINDOW);
+            }
+            return new BudgetUpdate(normalizedKey, null, null);
+        }
+        int value;
+        try {
+            value = Integer.parseInt(rawValue.trim());
+        } catch (NumberFormatException e) {
+            return BudgetUpdate.error(normalizedKey + " 需要正整数或 off，收到: " + rawValue);
+        }
+        if (value <= 0) {
+            return BudgetUpdate.error(normalizedKey + " 需要正整数或 off，收到: " + rawValue);
+        }
+        if ("stagnation".equals(normalizedKey) && value < AgentBudget.MIN_STAGNATION_WINDOW) {
+            return BudgetUpdate.error("stagnation 最小为 " + AgentBudget.MIN_STAGNATION_WINDOW);
+        }
+        return new BudgetUpdate(normalizedKey, value, null);
+    }
+
+    /**
+     * 把一次 /budget 修改落到系统属性和内存里的配置对象上，不写磁盘。
+     *
+     * <p>系统属性是 {@link AgentBudget} 唯一的读取来源，而 AgentBudget 在每条任务开始时
+     * 重新构造（{@code Agent.java} 主循环入口），所以改完下一条任务就生效，无需重启。</p>
+     */
+    static void applyBudgetUpdate(PaiCliConfig.AgentBudgetConfig budgetConfig, BudgetUpdate update) {
+        switch (update.key()) {
+            case "off" -> {
+                System.clearProperty(AgentBudget.PROP_TOKEN_BUDGET);
+                System.clearProperty(AgentBudget.PROP_HARD_MAX_ITERATIONS);
+                budgetConfig.setTokenBudget(0);
+                budgetConfig.setHardMaxIterations(0);
+            }
+            case "tokens" -> {
+                setOrClearBudgetProperty(AgentBudget.PROP_TOKEN_BUDGET, update.value());
+                budgetConfig.setTokenBudget(update.value() == null ? 0 : update.value());
+            }
+            case "iterations" -> {
+                setOrClearBudgetProperty(AgentBudget.PROP_HARD_MAX_ITERATIONS, update.value());
+                budgetConfig.setHardMaxIterations(update.value() == null ? 0 : update.value());
+            }
+            case "stagnation" -> {
+                setOrClearBudgetProperty(AgentBudget.PROP_STAGNATION_WINDOW, update.value());
+                budgetConfig.setStagnationWindow(update.value() == null ? 0 : update.value());
+            }
+            default -> throw new IllegalArgumentException("不可达的 budget key: " + update.key());
+        }
+    }
+
+    private static void setOrClearBudgetProperty(String property, Integer value) {
+        if (value == null) {
+            System.clearProperty(property);
+        } else {
+            System.setProperty(property, String.valueOf(value));
+        }
+    }
+
+    static String handleBudgetCommand(PaiCliConfig config, String payload) {
+        BudgetUpdate update = parseBudgetUpdate(payload);
+        if (update.error() != null) {
+            return "❌ " + update.error() + "\n" + budgetUsage();
+        }
+        if (update.key() == null) {
+            return describeBudget();
+        }
+        applyBudgetUpdate(config.getAgentBudget(), update);
+        config.save();
+        return "✅ 已更新 Agent 循环安全阀（下一条任务生效，已写入 ~/.paicli/config.json）\n\n"
+                + describeBudget();
+    }
+
+    /** 渲染当前生效的安全阀状态。读的是系统属性，也就是 AgentBudget 实际会读到的值。 */
+    static String describeBudget() {
+        AgentBudget budget = AgentBudget.fromSystemProperties();
+        StringBuilder out = new StringBuilder();
+        out.append("📊 Agent 循环安全阀\n\n");
+        out.append("   token 预算    : ")
+                .append(budget.tokenBudget() == Integer.MAX_VALUE
+                        ? "未启用（不限）"
+                        : budget.tokenBudget() + "（累计 input + output）")
+                .append('\n');
+        out.append("   硬轮数上限    : ")
+                .append(budget.hasHardIterationLimit()
+                        ? budget.hardMaxIterations() + " 轮"
+                        : "未启用（不限）")
+                .append('\n');
+        out.append("   停滞检测      : 连续 ").append(budget.stagnationWindow())
+                .append(" 轮相同工具调用即判定死循环（始终生效）\n\n");
+        out.append(budgetUsage());
+        return out.toString();
+    }
+
+    private static String budgetUsage() {
+        return """
+               用法:
+                 /budget                    查看当前状态
+                 /budget tokens <N|off>     token 预算，累计 input + output 超过 N 后收尾
+                 /budget iterations <N|off> 硬轮数上限，转满 N 圈后收尾
+                 /budget stagnation <N>     停滞窗口，最小 2，不能关闭
+                 /budget off                关闭 token 预算和硬轮数上限
+
+               安全阀命中后不会丢弃已完成的工作：会再调一次模型、但不给任何工具，
+               让它把已做的部分整理成可交付结果。""";
+    }
+
+    /**
+     * {@code /config subagent} —— 给 spawn_agent 的只读子 Agent 单独配模型。
+     *
+     * <p>不复用 {@link #parseProviderConfigUpdate}：那个方法写的是某个 provider 的默认配置，
+     * 会连主 Agent 一起改。这里写的是独立的 subAgent 段，只影响子 Agent。</p>
+     */
+    static String handleSubAgentConfigCommand(PaiCliConfig config, List<String> args) {
+        PaiCliConfig.SubAgentConfig subAgent = config.getSubAgent();
+        if (args.size() == 1) {
+            return describeSubAgentConfig(subAgent);
+        }
+        String error = applySubAgentConfig(subAgent, args);
+        if (error != null) {
+            return "❌ " + error + "\n" + subAgentConfigUsage();
+        }
+        config.save();
+        if (!subAgent.isConfigured() && subAgent.getProvider() == null && subAgent.getModel() == null) {
+            return "✅ 已清除子 Agent 专用模型，spawn_agent 将沿用主 Agent 当前模型\n\n"
+                    + describeSubAgentConfig(subAgent);
+        }
+        StringBuilder out = new StringBuilder();
+        out.append("✅ 已保存子 Agent 专用模型（下次 spawn_agent 生效）\n\n");
+        out.append(describeSubAgentConfig(subAgent));
+        if (!subAgent.isConfigured()) {
+            out.append("\n\n⚠️ provider 和 model 都填了才会生效，当前仍会沿用主 Agent 模型");
+        }
+        return out.toString();
+    }
+
+    /**
+     * 把 {@code /config subagent} 的参数应用到配置对象上，不写磁盘。
+     *
+     * @return 出错时返回错误说明，成功返回 null
+     */
+    static String applySubAgentConfig(PaiCliConfig.SubAgentConfig subAgent, List<String> args) {
+        if (args.size() == 2 && ("off".equalsIgnoreCase(args.get(1)) || "reset".equalsIgnoreCase(args.get(1)))) {
+            subAgent.setProvider(null);
+            subAgent.setModel(null);
+            subAgent.setBaseUrl(null);
+            return null;
+        }
+
+        String provider = null;
+        String model = null;
+        String baseUrl = null;
+        for (int i = 1; i < args.size(); i++) {
+            String token = args.get(i);
+            String key;
+            String value;
+            int equals = token.indexOf('=');
+            if (equals > 0) {
+                key = token.substring(0, equals);
+                value = token.substring(equals + 1);
+            } else {
+                key = token;
+                if (i + 1 >= args.size()) {
+                    return "缺少 " + key + " 的值";
+                }
+                value = args.get(++i);
+            }
+            switch (normalizeConfigKey(key)) {
+                case "provider" -> provider = value;
+                case "model" -> model = value;
+                case "base-url" -> baseUrl = value;
+                default -> {
+                    return "未知配置项: " + key;
+                }
+            }
+        }
+
+        if (provider == null && model == null && baseUrl == null) {
+            return "至少提供一个配置项";
+        }
+        if (provider != null) {
+            String normalized = normalizeProviderName(provider);
+            if (!isSupportedProvider(normalized)) {
+                return "暂不支持 provider: " + provider;
+            }
+            subAgent.setProvider(normalized);
+        }
+        if (model != null) {
+            subAgent.setModel(model);
+        }
+        if (baseUrl != null) {
+            subAgent.setBaseUrl(baseUrl.isBlank() ? null : baseUrl);
+        }
+        return null;
+    }
+
+    private static String describeSubAgentConfig(PaiCliConfig.SubAgentConfig subAgent) {
+        StringBuilder out = new StringBuilder();
+        out.append("🤖 spawn_agent 只读子 Agent 模型\n\n");
+        out.append("   provider : ").append(blankAsDefault(subAgent.getProvider())).append('\n');
+        out.append("   model    : ").append(blankAsDefault(subAgent.getModel())).append('\n');
+        out.append("   baseUrl  : ").append(blankAsDefault(subAgent.getBaseUrl())).append('\n');
+        out.append("   状态     : ").append(subAgent.isConfigured()
+                ? "已启用专用模型" : "未配置，沿用主 Agent 当前模型").append("\n\n");
+        out.append(subAgentConfigUsage());
+        return out.toString();
+    }
+
+    private static String blankAsDefault(String value) {
+        return value == null || value.isBlank() ? "(未配置)" : value;
+    }
+
+    private static String subAgentConfigUsage() {
+        return """
+                用法:
+                  /config subagent                                  查看当前状态
+                  /config subagent --provider glm --model glm-4.5-air
+                  /config subagent --base-url https://open.bigmodel.cn/api/paas/v4
+                  /config subagent off                              清除，沿用主 Agent 模型
+
+                只读探索是低难度高吞吐的任务，配一个便宜模型能明显降本。
+                同一个 provider 有多条计费通道时（例如 GLM 的编程套餐端点与标准推理端点），
+                用 --base-url 指定资源包实际生效的那条。""".stripTrailing();
     }
 
     static ProviderConfigUpdate parseProviderConfigUpdate(String payload) {

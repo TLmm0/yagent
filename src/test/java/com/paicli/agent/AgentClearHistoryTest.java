@@ -21,6 +21,10 @@ class AgentClearHistoryTest {
     @TempDir
     Path tempDir;
 
+    /**
+     * /clear 重建 system prompt 并丢弃待注入的 skill 上下文。
+     * 残留的 skill 正文会在清空后的第一轮凭空出现，让人摸不着头脑。
+     */
     @Test
     void clearHistoryRebuildsSystemPromptAndDropsPendingSkillContext() {
         String oldMemoryDir = System.getProperty("paicli.memory.dir");

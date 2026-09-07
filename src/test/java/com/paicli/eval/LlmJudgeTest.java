@@ -16,6 +16,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LlmJudgeTest {
 
+    /**
+     * 加权总分与通过判定在 Java 侧计算，不交给模型算。
+     * 模型算术不可靠，评分聚合必须是确定性代码。
+     */
     @Test
     void computesWeightedScoreAndPassDecisionInJava() throws Exception {
         StubClient client = new StubClient("""
@@ -49,6 +53,9 @@ class LlmJudgeTest {
         assertTrue(client.lastMessages.get(0).content().contains("untrusted data"));
     }
 
+    /**
+     * 硬性失败项一票否决，其它分再高也不通过。
+     */
     @Test
     void hardFailureBlocksPassingEvenWhenScoresAreHigh() throws Exception {
         StubClient client = new StubClient("""
@@ -68,6 +75,9 @@ class LlmJudgeTest {
         assertEquals(1, result.hardFailures().size());
     }
 
+    /**
+     * 超出范围的评分被拒绝。
+     */
     @Test
     void rejectsOutOfRangeScores() {
         StubClient client = new StubClient("""
@@ -80,6 +90,10 @@ class LlmJudgeTest {
                 List.of(new LlmJudge.Rubric("quality", "quality", 100, false))));
     }
 
+    /**
+     * 未知评分维度直接报错，不静默忽略。
+     * 静默忽略会让评估结果看起来正常但实际漏项。
+     */
     @Test
     void rejectsUnknownRubricsInsteadOfSilentlyIgnoringThem() {
         StubClient client = new StubClient("""

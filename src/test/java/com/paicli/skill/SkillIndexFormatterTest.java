@@ -9,12 +9,18 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class SkillIndexFormatterTest {
 
+    /**
+     * 无 skill 时返回空串，不往 prompt 里塞空标题。
+     */
     @Test
     void emptyListReturnsEmptyString() {
         assertEquals("", SkillIndexFormatter.format(List.of()));
         assertEquals("", SkillIndexFormatter.format(null));
     }
 
+    /**
+     * 单个 skill 格式化成名称加描述。
+     */
     @Test
     void formatsSingleSkillWithDescription() {
         Skill skill = mockSkill("web-access", "联网工具决策手册", Skill.Source.BUILTIN);
@@ -24,6 +30,10 @@ class SkillIndexFormatterTest {
         assertTrue(out.contains("load_skill"));
     }
 
+    /**
+     * 长描述按码点截断。
+     * 按 char 截断会把中文或 emoji 劈成半个字符。
+     */
     @Test
     void truncatesLongDescriptionByCodepoint() {
         StringBuilder sb = new StringBuilder();
@@ -41,6 +51,9 @@ class SkillIndexFormatterTest {
         assertTrue(descLine.endsWith("..."));
     }
 
+    /**
+     * 最多列出二十个 skill。
+     */
     @Test
     void capsAtTwentySkills() {
         List<Skill> many = new ArrayList<>();
@@ -53,6 +66,9 @@ class SkillIndexFormatterTest {
         assertFalse(out.contains("skill-20"), "超过 20 个时按字典序前 20 应被保留");
     }
 
+    /**
+     * 截断辅助函数对 ASCII 与中文都正确。
+     */
     @Test
     void truncatesByCodepointHelperHandlesAsciiAndCjk() {
         assertEquals("abc", SkillIndexFormatter.truncateByCodepoint("abc", 10));

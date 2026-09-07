@@ -12,9 +12,6 @@ import com.paicli.context.ContextProfile;
 import com.paicli.lsp.LspDiagnosticReport;
 import com.paicli.lsp.LspManager;
 import com.paicli.mcp.protocol.McpToolDescriptor;
-import com.paicli.rag.CodeRetriever;
-import com.paicli.rag.SearchResultFormatter;
-import com.paicli.rag.VectorStore;
 import com.paicli.policy.AuditLog;
 import com.paicli.policy.CommandGuard;
 import com.paicli.policy.PathGuard;
@@ -94,7 +91,7 @@ public class ToolRegistry {
     private ContextProfile contextProfile = ContextProfile.from(null);
     private BrowserGuard browserGuard;
     private BrowserConnector browserConnector;
-    private BiConsumer<String, String> memorySaver;
+    private MemoryWriter memorySaver;
     private SkillRegistry skillRegistry;
     private SkillContextBuffer skillContextBuffer;
     private java.util.function.BiConsumer<String, String[]> writeFileObserver = (p, ba) -> {};
@@ -103,6 +100,48 @@ public class ToolRegistry {
     private boolean customSnapshotService;
     private volatile String currentProvider = "";
     private volatile String currentModel = "";
+    private volatile SubAgentSpawner subAgentSpawner;
+    private volatile MemoryRecaller memoryRecaller;
+
+    /** spawn_agent 只在派生器注入后才注册，工具名同时是子 Agent 白名单里必须排除的项。 */
+    public static final String SPAWN_AGENT_TOOL = "spawn_agent";
+
+    /** recall_memory 只在读取器注入后才注册，与 spawn_agent 同一套路。 */
+    public static final String RECALL_MEMORY_TOOL = "recall_memory";
+
+    /**
+     * 按 id 或关键词取长期记忆全文。
+     *
+     * <p>system prompt 里注入的是记忆索引（id + 摘要），模型判断某条相关时用这个取全文。
+     * 相关性判断交给模型，不在检索层用关键词打分预筛。</p>
+     */
+    public interface MemoryRecaller {
+        /** @param ids 记忆 id 列表；返回已渲染好的文本，找不到时返回空串 */
+        String recallByIds(List<String> ids);
+
+        /** @param query 关键词；给索引里被预算截断的条目兜底 */
+        String recallByQuery(String query);
+
+        /**
+         * 由两个函数拼一个实现。
+         *
+         * <p>{@code tool} 与 {@code memory} 两个包互不依赖，适配放在同时依赖两者的
+         * {@code agent} 包里做，与 {@code setScopedMemorySaver} 的接法一致。</p>
+         */
+        static MemoryRecaller of(Function<List<String>, String> byIds, Function<String, String> byQuery) {
+            return new MemoryRecaller() {
+                @Override
+                public String recallByIds(List<String> ids) {
+                    return byIds.apply(ids);
+                }
+
+                @Override
+                public String recallByQuery(String query) {
+                    return byQuery.apply(query);
+                }
+            };
+        }
+    }
 
     public ToolRegistry() {
         this(DEFAULT_COMMAND_TIMEOUT_SECONDS, DEFAULT_TOOL_BATCH_TIMEOUT_SECONDS);
@@ -119,7 +158,6 @@ public class ToolRegistry {
         registerFileTools();
         registerShellTools();
         registerCodeTools();
-        registerRagTools();
         registerWebTools();
         registerBrowserTools();
         registerMemoryTools();
@@ -182,12 +220,94 @@ public class ToolRegistry {
         this.browserConnector = browserConnector;
     }
 
+    /**
+     * 写入长期记忆。
+     *
+     * <p>{@code summary} 是可选的一行摘要，进「长期记忆索引」时优先用它——
+     * 比按字符截断内容准。短事实可以不给，索引会直接用全文。</p>
+     */
+    public interface MemoryWriter {
+        void save(String fact, String scope, String summary, String type);
+    }
+
     public void setMemorySaver(Consumer<String> memorySaver) {
-        this.memorySaver = memorySaver == null ? null : (fact, scope) -> memorySaver.accept(fact);
+        this.memorySaver = memorySaver == null
+                ? null
+                : (fact, scope, summary, type) -> memorySaver.accept(fact);
     }
 
     public void setScopedMemorySaver(BiConsumer<String, String> memorySaver) {
-        this.memorySaver = memorySaver;
+        this.memorySaver = memorySaver == null
+                ? null
+                : (fact, scope, summary, type) -> memorySaver.accept(fact, scope);
+    }
+
+    public void setMemoryWriter(MemoryWriter memoryWriter) {
+        this.memorySaver = memoryWriter;
+    }
+
+    /**
+     * 注入长期记忆读取器，同时注册 {@code recall_memory} 工具。
+     *
+     * <p>与 {@code spawn_agent} 同一套路：没有注入时这个工具不会出现在
+     * {@link #getToolDefinitions()} 里，模型看不到就不会调用，不需要在提示词里解释
+     * “这个工具当前不可用”。传 null 可以撤销注册。</p>
+     */
+    public synchronized void setMemoryRecaller(MemoryRecaller memoryRecaller) {
+        this.memoryRecaller = memoryRecaller;
+        if (memoryRecaller == null) {
+            tools.remove(RECALL_MEMORY_TOOL);
+            return;
+        }
+        registerRecallMemoryTool();
+    }
+
+    /**
+     * 注入只读子 Agent 派生器，同时注册 {@code spawn_agent} 工具。
+     *
+     * <p>没有注入时这个工具不会出现在 {@link #getToolDefinitions()} 里——模型看不到就不会调用，
+     * 不需要在提示词里解释"这个工具当前不可用"。传 null 可以撤销注册。</p>
+     */
+    public synchronized void setSubAgentSpawner(SubAgentSpawner spawner) {
+        this.subAgentSpawner = spawner;
+        if (spawner == null) {
+            tools.remove(SPAWN_AGENT_TOOL);
+            return;
+        }
+        registerSpawnAgentTool();
+    }
+
+    private void registerSpawnAgentTool() {
+        tools.put(SPAWN_AGENT_TOOL, new Tool(
+                SPAWN_AGENT_TOOL,
+                "派一个只读子 Agent 去查清一件需要翻很多文件才能回答的事，只把结论带回来。"
+                        + "子 Agent 有自己独立的上下文，它读过的文件全文、搜索命中行都留在它那边，不会进入你的上下文——"
+                        + "所以宽范围探索（\"这个功能在哪实现的\"、\"XX 是怎么串起来的\"）用它比你自己 grep 一轮轮读省得多。"
+                        + "它只能用 read_file / list_dir / glob_files / grep_code，不能改文件、不能执行命令、不能联网、也不能再派生子 Agent。"
+                        + "task 要写清你想知道什么以及判断标准，它只回一段文字摘要，不返回文件内容。"
+                        + "已经知道确切文件路径时直接 read_file，不要绕这一圈。",
+                createParameters(new Param("task", "string",
+                        "要查清楚的事情，用自然语言写明目标和判断标准", true)),
+                args -> {
+                    String task = args.get("task");
+                    if (task == null || task.isBlank()) {
+                        return "spawn_agent 失败: task 不能为空";
+                    }
+                    SubAgentSpawner spawner = this.subAgentSpawner;
+                    if (spawner == null) {
+                        return "spawn_agent 失败: 子 Agent 派生器未初始化";
+                    }
+                    try {
+                        String summary = spawner.explore(task);
+                        return summary == null || summary.isBlank()
+                                ? "子 Agent 没有得出结论。"
+                                : summary;
+                    } catch (Exception e) {
+                        // 与本类其他工具一致：异常只作为文本回给模型，让它自己决定改问法还是换手段。
+                        return "spawn_agent 失败: " + e.getMessage();
+                    }
+                }
+        ));
     }
 
     public void setSkillRegistry(SkillRegistry skillRegistry) {
@@ -580,47 +700,6 @@ public class ToolRegistry {
     }
 
     /**
-     * 注册 RAG 检索工具
-     */
-    private void registerRagTools() {
-        tools.put("search_code", new Tool(
-                "search_code",
-                "RAG 语义辅助检索代码库，根据自然语言描述查找相关代码块；精确符号/字符串定位请优先用 grep_code/glob_files/read_file；默认 top_k=5，可显式指定（上限 30）",
-                createParameters(
-                        new Param("query", "string", "自然语言查询描述，例如'用户登录的实现'", true),
-                        new Param("top_k", "integer", "返回结果数量（默认 5，上限 30）", false)
-                ),
-                args -> {
-                    String query = args.get("query");
-                    int topK = 5;
-                    try {
-                        if (args.containsKey("top_k")) {
-                            topK = Integer.parseInt(args.get("top_k"));
-                        }
-                    } catch (NumberFormatException ignored) {
-                    }
-                    topK = Math.max(1, Math.min(topK, 30));
-
-                    try (CodeRetriever retriever = new CodeRetriever(projectPath)) {
-                        var stats = retriever.getStats();
-                        if (stats.chunkCount() == 0) {
-                            return "代码库尚未索引，请先使用 /index 命令索引当前项目。";
-                        }
-
-                        List<VectorStore.SearchResult> results = retriever.hybridSearch(query, topK);
-                        if (results.isEmpty()) {
-                            return "未找到与查询相关的代码。";
-                        }
-
-                        return SearchResultFormatter.formatForTool(query, results);
-                    } catch (Exception e) {
-                        return "代码检索失败: " + e.getMessage();
-                    }
-                }
-        ));
-    }
-
-    /**
      * 注册联网工具：web_search（多 provider 抽象）+ web_fetch（HTTP + readability）
      */
     private void registerWebTools() {
@@ -715,10 +794,22 @@ public class ToolRegistry {
     private void registerMemoryTools() {
         tools.put("save_memory", new Tool(
                 "save_memory",
-                "当且仅当用户明确说“记一下”“记住”“以后记得”或要求保存长期偏好/稳定事实时调用，把精炼事实写入长期记忆；scope 默认 project，跨项目偏好才用 global；不要保存一次性任务请求、临时文件名或模型猜测。",
+                "当且仅当用户明确说“记一下”“记住”“以后记得”或要求保存长期偏好/稳定事实时调用，把精炼事实写入长期记忆。"
+                        + "写入前先判断它属于哪一类（type），不属于任何一类就不要存。"
+                        + "不要保存仓库本身已经记录的东西——代码结构、过往修复、git 历史、PAI.md 里已有的规则；"
+                        + "用户要求保存这类内容时，先问清楚哪一点是不显然的，只存那一点。"
+                        + "存之前先看现有长期记忆索引有没有覆盖，有就说明并更新，不要新增重复条目。"
+                        + "相对时间要换成绝对日期（“上周”写成具体日期）。"
+                        + "不要保存一次性任务请求、临时文件名或模型猜测。",
                 createParameters(
                         new Param("fact", "string", "要长期保存的稳定事实或用户偏好，必须精炼、可跨会话复用", true),
-                        new Param("scope", "string", "记忆作用域：project 或 global。默认 project；跨项目长期偏好才用 global", false)
+                        new Param("type", "string",
+                                "记忆类型：user（用户是谁：角色、专长、长期偏好）/ "
+                                        + "feedback（用户对你该怎么工作的指导，必须在内容里写上为什么）/ "
+                                        + "project（进行中的工作、目标、约束，且无法从代码或 git 历史推导）/ "
+                                        + "reference（外部资源指针：URL、看板、工单）。缺省或无法归类时按 project 处理", false),
+                        new Param("scope", "string", "记忆作用域：project 或 global。默认 project；跨项目长期偏好才用 global", false),
+                        new Param("summary", "string", "一行摘要，用于长期记忆索引。fact 较长时给，短事实可省略", false)
                 ),
                 args -> {
                     String fact = args.get("fact");
@@ -730,8 +821,56 @@ public class ToolRegistry {
                     }
                     String normalized = fact.trim();
                     String scope = "global".equalsIgnoreCase(args.get("scope")) ? "global" : "project";
-                    memorySaver.accept(normalized, scope);
+                    String summary = args.get("summary");
+                    memorySaver.save(normalized, scope,
+                            summary == null || summary.isBlank() ? null : summary.trim(),
+                            args.get("type"));
                     return "💾 已保存到长期记忆(" + scope + "): " + normalized;
+                }
+        ));
+    }
+
+    private void registerRecallMemoryTool() {
+        tools.put(RECALL_MEMORY_TOOL, new Tool(
+                RECALL_MEMORY_TOOL,
+                "按 id 取长期记忆全文。system prompt 里的「长期记忆索引」列出了每条记忆的 id，"
+                        + "短条目已含完整内容不必再取；只有标 [需展开] 的才需要调这个工具。"
+                        + "索引末尾提示还有未列出的条目时，用 query 参数按关键词搜索。"
+                        + "ids 和 query 至少给一个。",
+                createParameters(
+                        new Param("ids", "string", "记忆 id，多个用英文逗号分隔，照抄索引里反引号内的内容", false),
+                        new Param("query", "string", "关键词，用于搜索索引中未列出的记忆", false)
+                ),
+                args -> {
+                    MemoryRecaller recaller = this.memoryRecaller;
+                    if (recaller == null) {
+                        return "读取长期记忆失败: 记忆读取器未初始化";
+                    }
+                    String ids = args.get("ids");
+                    String query = args.get("query");
+                    boolean hasIds = ids != null && !ids.isBlank();
+                    boolean hasQuery = query != null && !query.isBlank();
+                    if (!hasIds && !hasQuery) {
+                        return "读取长期记忆失败: ids 和 query 至少提供一个";
+                    }
+                    if (hasIds) {
+                        List<String> idList = Arrays.stream(ids.split(","))
+                                .map(String::trim)
+                                .filter(id -> !id.isEmpty())
+                                .toList();
+                        String result = recaller.recallByIds(idList);
+                        if (result != null && !result.isBlank()) {
+                            return result;
+                        }
+                        // id 全都没命中时不直接失败：模型可能抄错 id，用同一批字面量做一次关键词兜底
+                        if (!hasQuery) {
+                            return "未找到对应的长期记忆: " + ids;
+                        }
+                    }
+                    String result = recaller.recallByQuery(query);
+                    return result == null || result.isBlank()
+                            ? "未找到匹配的长期记忆: " + query
+                            : result;
                 }
         ));
     }
@@ -990,7 +1129,12 @@ public class ToolRegistry {
     }
 
     private boolean shouldPreferStepSearch() {
-        return "step".equals(currentProvider) && currentModel.startsWith("step-3.7-flash");
+        // 作用域绑定优先：子 Agent 可能跑在和主 Agent 不同的模型上，
+        // 此时 currentProvider / currentModel 两个字段代表的是最后一个构造的 Agent，不是正在执行的这个。
+        ModelContext.Binding scoped = ModelContext.current();
+        String provider = scoped == null ? currentProvider : scoped.provider();
+        String model = scoped == null ? currentModel : scoped.model();
+        return "step".equals(provider) && model.startsWith("step-3.7-flash");
     }
 
     private void putIfStepToolAccepts(String toolName, ObjectNode args, int value, String... names) {

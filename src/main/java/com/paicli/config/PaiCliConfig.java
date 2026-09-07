@@ -22,6 +22,58 @@ public class PaiCliConfig {
 
     private String defaultProvider = "glm";
     private Map<String, ProviderConfig> providers = new LinkedHashMap<>();
+    private AgentBudgetConfig agentBudget = new AgentBudgetConfig();
+    private SubAgentConfig subAgent = new SubAgentConfig();
+
+    /**
+     * 只读探索子 Agent（{@code spawn_agent}）单独使用的模型。
+     *
+     * <p>探索是低难度高吞吐的活——grep、读文件、写摘要，不需要主 Agent 那档推理能力。
+     * 单独配一个便宜模型能显著降低成本。三个字段都留空时子 Agent 沿用主 Agent 的模型。</p>
+     *
+     * <p>{@code baseUrl} 单独留一个字段是因为同一个 provider 可能有多条计费通道
+     * （例如 GLM 的编程套餐端点与标准推理端点），资源包只在其中一条上生效。</p>
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class SubAgentConfig {
+        private String provider;
+        private String model;
+        private String baseUrl;
+
+        public String getProvider() { return provider; }
+        public void setProvider(String provider) { this.provider = provider; }
+        public String getModel() { return model; }
+        public void setModel(String model) { this.model = model; }
+        public String getBaseUrl() { return baseUrl; }
+        public void setBaseUrl(String baseUrl) { this.baseUrl = baseUrl; }
+
+        /** provider 和 model 都给了才算配置过；只给一个不足以构造客户端。 */
+        public boolean isConfigured() {
+            return provider != null && !provider.isBlank()
+                    && model != null && !model.isBlank();
+        }
+    }
+
+    /**
+     * Agent 循环安全阀的持久化配置，对应 {@code com.paicli.agent.AgentBudget} 的三个系统属性。
+     *
+     * <p>三个值都用 0 表示"未配置"：tokenBudget / hardMaxIterations 未配置即不限制，
+     * stagnationWindow 未配置即用 AgentBudget 内置的 3。启动时 Main 会把非 0 的值回填成
+     * 系统属性，但不覆盖启动命令行上已经显式给出的 {@code -D}。</p>
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class AgentBudgetConfig {
+        private int tokenBudget;
+        private int hardMaxIterations;
+        private int stagnationWindow;
+
+        public int getTokenBudget() { return tokenBudget; }
+        public void setTokenBudget(int tokenBudget) { this.tokenBudget = tokenBudget; }
+        public int getHardMaxIterations() { return hardMaxIterations; }
+        public void setHardMaxIterations(int hardMaxIterations) { this.hardMaxIterations = hardMaxIterations; }
+        public int getStagnationWindow() { return stagnationWindow; }
+        public void setStagnationWindow(int stagnationWindow) { this.stagnationWindow = stagnationWindow; }
+    }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class ProviderConfig {
@@ -58,6 +110,20 @@ public class PaiCliConfig {
     public void setDefaultProvider(String defaultProvider) { this.defaultProvider = defaultProvider; }
     public Map<String, ProviderConfig> getProviders() { return providers; }
     public void setProviders(Map<String, ProviderConfig> providers) { this.providers = providers; }
+    public AgentBudgetConfig getAgentBudget() {
+        if (agentBudget == null) {
+            agentBudget = new AgentBudgetConfig();
+        }
+        return agentBudget;
+    }
+    public void setAgentBudget(AgentBudgetConfig agentBudget) { this.agentBudget = agentBudget; }
+    public SubAgentConfig getSubAgent() {
+        if (subAgent == null) {
+            subAgent = new SubAgentConfig();
+        }
+        return subAgent;
+    }
+    public void setSubAgent(SubAgentConfig subAgent) { this.subAgent = subAgent; }
 
     public String getApiKey(String provider) {
         ProviderConfig providerConfig = providers.get(provider);

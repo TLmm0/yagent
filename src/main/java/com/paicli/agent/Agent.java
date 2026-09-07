@@ -21,6 +21,8 @@ import com.paicli.skill.SkillContextBuffer;
 import com.paicli.skill.SkillIndexFormatter;
 import com.paicli.skill.SkillRegistry;
 import com.paicli.util.AnsiStyle;
+import com.paicli.tool.ExpandedInput;
+import com.paicli.tool.SubmittedInput;
 import com.paicli.tool.ToolRegistry;
 import com.paicli.tool.ToolRegistry.ToolExecutionResult;
 import com.paicli.tool.ToolRegistry.ToolInvocation;
@@ -73,7 +75,11 @@ public class Agent {
         this.toolRegistry.setContextProfile(memoryManager.getContextProfile());
         this.toolRegistry.setCurrentModel(llmClient.getProviderName(), llmClient.getModelName());
         this.memoryManager.setProjectPath(this.toolRegistry.getProjectPath());
-        this.toolRegistry.setScopedMemorySaver(memoryManager::storeFact);
+        this.toolRegistry.setMemoryWriter(memoryManager::storeFact);
+        // 注入后 recall_memory 才出现在工具定义里：system prompt 注入的是记忆索引，
+        // 模型判断某条相关时用这个工具取全文。
+        this.toolRegistry.setMemoryRecaller(ToolRegistry.MemoryRecaller.of(
+                memoryManager::recallTextByIds, memoryManager::recallTextByQuery));
         conversationHistory.add(LlmClient.Message.system(buildSystemPrompt("")));
     }
 
@@ -147,38 +153,41 @@ public class Agent {
      * 运行 Agent 循环
      */
     public String run(String userInput) {
-        return run(userInput, userInput);
+        SubmittedInput submitted = SubmittedInput.of(userInput);
+        return run(ExpandedInput.sameAs(submitted), submitted);
     }
 
     /**
      * Runs with expanded delivery content while deriving tool authority only from
      * the text the user actually submitted.
      */
-    public String run(String userInput, String submittedUserInput) {
-        log.info("ReAct run started: inputLength={}", userInput == null ? 0 : userInput.length());
+    public String run(ExpandedInput deliveredInput, SubmittedInput submittedUserInput) {
+        String userInput = deliveredInput.text();
+        log.info("ReAct run started: inputLength={}", userInput.length());
         TurnToolPolicy turnToolPolicy = TurnToolPolicy.fromUserInput(
                 submittedUserInput,
                 toolRegistry.isSharedBrowserSession(),
                 toolRegistry.hasAgentOwnedCurrentBrowserPage());
         pruneHistoricalImagePayloads();
-        // 存入短期记忆
-        memoryManager.addUserMessage(userInput);
-        storeExplicitBrowserMemoryHint(userInput);
+        storeExplicitBrowserMemoryHint(submittedUserInput.text());
 
         // 检索相关长期记忆，注入到 system prompt
         ContextProfile contextProfile = memoryManager.getContextProfile();
-        String memoryContext = memoryManager.buildContextForQuery(userInput, contextProfile.memoryContextTokens());
+        String memoryContext = memoryManager.buildMemoryIndex(contextProfile.memoryContextTokens());
         updateSystemPromptWithMemory(memoryContext);
 
         // 添加用户输入到历史（如有 skill body 注入，前置到原文之前）
-        String userMessageContent = prependSkillBodies(userInput);
+        String userMessageContent = SkillContextBuffer.prependTo(
+                skillContextBuffer, userInput, "用户输入：");
         appendConversationMessage(ImageReferenceParser.userMessage(
                 userMessageContent,
                 Path.of(toolRegistry.getProjectPath())), "user_input");
+        // 用来存储思考过程
         StringBuilder reasoningTranscript = new StringBuilder();
         StreamRenderer streamRenderer = new StreamRenderer(renderer());
 
         long startNanos = System.nanoTime();
+        // 退出循环保险：停滞检查，token预算，轮数上线
         AgentBudget budget = AgentBudget.fromLlmClient(llmClient);
         pushStatus(budget, startNanos, "running");
 
@@ -191,11 +200,21 @@ public class Agent {
                 return "⏹️ 已取消当前任务。";
             }
             // 调 LLM 前评估 conversationHistory 是否接近 window 上限；超阈值就把早期消息压缩成摘要。
-            // 这是与第 3 期 Memory 短期记忆压缩并行的另一道压缩——后者只压 shortTermMemory，
-            // 真正决定下一轮 LLM input token 的是这里。
+            // 这是唯一的一道压缩，压的就是真正决定下一轮 input token 的那份消息列表。
             injectPendingLspDiagnostics();
             maybeCompactHistory();
             AgentBudget.ExitReason exitReason = budget.check();
+            if (exitReason == AgentBudget.ExitReason.STAGNATION_DETECTED
+                    && budget.consumeStagnationNudge()) {
+                // 先提醒一次而不是直接收尾：模型打转多半是没意识到自己在重复，一句提醒常能跳出来。
+                // 提醒每次 run 只发一次，之后再次攒满循环节才真正收尾。
+                log.info("Stagnation detected in ReAct loop; nudging model once before finalizing");
+                appendConversationMessage(
+                        LlmClient.Message.user(
+                                budget.stagnationNudgeInstruction(budget.stagnationWindow())),
+                        "stagnation_nudge");
+                exitReason = budget.check();
+            }
             if (exitReason != AgentBudget.ExitReason.WITHIN_BUDGET) {
                 return finalizePartialResult(
                         exitReason, budget, startNanos, reasoningTranscript, streamRenderer);
@@ -248,7 +267,6 @@ public class Agent {
                     List<ToolExecutionResult> toolResults = executeToolCalls(
                             response.toolCalls(), iteration, turnToolPolicy, toolExposure);
                     for (ToolExecutionResult toolResult : toolResults) {
-                        memoryManager.addToolResult(toolResult.name(), toolResult.result());
                         appendConversationMessage(
                                 LlmClient.Message.tool(toolResult.id(), toolResult.result()),
                                 "tool_execution");
@@ -273,15 +291,16 @@ public class Agent {
                                 response.reasoningContent(),
                                 response.content()));
 
-                // 存入记忆
-                memoryManager.addAssistantMessage(response.content());
-
                 // 记录 token 使用
                 memoryManager.recordTokenUsage(budget.totalInputTokens(), budget.totalOutputTokens(), budget.totalCachedInputTokens());
                 pushStatus(budget, startNanos, "idle");
-                log.info("ReAct run finished: inputTokens={}, outputTokens={}, reasoningChars={}, answerChars={}",
+                // iterations 是定预算阈值的唯一数据来源：光有 token 数看不出任务是"一轮读了个大文件"
+                // 还是"转了二十轮小操作"，而这两者该配的安全阀完全不同。
+                log.info("ReAct run finished: iterations={}, inputTokens={}, outputTokens={}, cachedInputTokens={}, reasoningChars={}, answerChars={}",
+                        budget.iteration(),
                         budget.totalInputTokens(),
                         budget.totalOutputTokens(),
+                        budget.totalCachedInputTokens(),
                         response.reasoningContent() == null ? 0 : response.reasoningContent().length(),
                         response.content() == null ? 0 : response.content().length());
                 if (log.isDebugEnabled()) {
@@ -340,7 +359,6 @@ public class Agent {
                     "agent",
                     "budget_finalization_response",
                     LlmClient.Message.assistant(response.reasoningContent(), partialResult));
-            memoryManager.addAssistantMessage(partialResult);
             memoryManager.recordTokenUsage(
                     budget.totalInputTokens(),
                     budget.totalOutputTokens(),
@@ -381,8 +399,6 @@ public class Agent {
                 LlmClient.Message.system(buildSystemPrompt("")),
                 "history_reset");
 
-        // 清空短期记忆
-        memoryManager.clearShortTerm();
         if (skillContextBuffer != null) {
             skillContextBuffer.clear();
         }
@@ -499,15 +515,6 @@ public class Agent {
         }
     }
 
-    private String prependSkillBodies(String userInput) {
-        if (skillContextBuffer == null || skillContextBuffer.isEmpty()) {
-            return userInput;
-        }
-        String drained = skillContextBuffer.drain();
-        if (drained.isEmpty()) return userInput;
-        return drained + "\n用户输入：\n" + userInput;
-    }
-
     private String buildExternalContext() {
         if (!memoryManager.getContextProfile().mcpResourceIndexEnabled()) {
             return "";
@@ -549,7 +556,10 @@ public class Agent {
     }
 
     private void storeExplicitBrowserMemoryHint(String userInput) {
+        // 只看用户消息：tool 结果（web_fetch 页面正文、search 摘要等）里的第三方 URL
+        // 不能被当成用户授权的域名，否则 lastUrlHost 会把登录态复用绑到用户从没提过的站点上。
         List<String> recentTexts = conversationHistory.stream()
+                .filter(message -> "user".equals(message.role()))
                 .map(LlmClient.Message::content)
                 .filter(content -> content != null && !content.isBlank())
                 .toList();

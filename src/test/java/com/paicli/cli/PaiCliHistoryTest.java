@@ -21,6 +21,10 @@ class PaiCliHistoryTest {
     @TempDir
     Path tempDir;
 
+    /**
+     * 历史记录里过滤密钥和图片数据。
+     * 历史文件长期留存，写进去的密钥等于长期泄漏。
+     */
     @Test
     void filtersSecretsAndImagePayloads() {
         PaiCliHistory history = new PaiCliHistory();
@@ -35,6 +39,9 @@ class PaiCliHistoryTest {
         assertEquals("帮我读取 pom.xml", history.get(history.last()));
     }
 
+    /**
+     * 配置持久化历史文件及选项。
+     */
     @Test
     void configuresPersistentHistoryFileAndOptions() throws Exception {
         LineReader lineReader = newLineReader();
@@ -53,6 +60,9 @@ class PaiCliHistoryTest {
         assertTrue(Files.isDirectory(expected.getParent()));
     }
 
+    /**
+     * 清空持久化历史。
+     */
     @Test
     void clearsPersistentHistory() throws Exception {
         LineReader lineReader = newLineReader();
@@ -69,6 +79,9 @@ class PaiCliHistoryTest {
         assertFalse(Files.exists(expected) && !Files.readString(expected).isBlank());
     }
 
+    /**
+     * 配置项指向目录时按容器处理，在其中放历史文件。
+     */
     @Test
     void treatsConfiguredDirectoryAsHistoryContainer() throws Exception {
         Path dir = Files.createDirectory(tempDir.resolve("history-dir"));

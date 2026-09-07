@@ -12,6 +12,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class LanternaRendererTest {
 
+    /**
+     * 实现统一的 Renderer 接口。
+     */
     @Test
     void implementsRendererInterface() {
         // 仅校验 LanternaRenderer 实现了 Renderer 契约（接口方法签名）。
@@ -19,6 +22,9 @@ class LanternaRendererTest {
         assertTrue(Renderer.class.isAssignableFrom(LanternaRenderer.class));
     }
 
+    /**
+     * 提供接收 LanternaWindow 的公开构造器。
+     */
     @Test
     void hasPublicConstructorAcceptingLanternaWindow() throws Exception {
         // 构造函数签名校验

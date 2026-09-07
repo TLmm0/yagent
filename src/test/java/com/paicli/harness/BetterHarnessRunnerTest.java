@@ -27,6 +27,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BetterHarnessRunnerTest {
 
+    /**
+     * 跑完三条证据审查通道并把产物落盘。
+     */
     @Test
     void runsThreeEvidencePassesAndWritesDurableArtifacts(@TempDir Path tempDir)
             throws Exception {
@@ -69,6 +72,9 @@ class BetterHarnessRunnerTest {
         assertEquals(5, last.total());
     }
 
+    /**
+     * inline 模式只在终端输出，不生成报告目录。
+     */
     @Test
     void inlineModeWritesNoReportDirectory(@TempDir Path tempDir) throws Exception {
         ConversationLedger ledger =
@@ -88,6 +94,10 @@ class BetterHarnessRunnerTest {
         assertFalse(Files.exists(tempDir.resolve(".paicli/better-harness")));
     }
 
+    /**
+     * 先完成的通道先汇报，不等全部结束。
+     * 三条通道耗时差异大，串行等待会让用户长时间看不到任何反馈。
+     */
     @Test
     void reportsFirstCompletedLaneBeforeOtherLanesFinish(@TempDir Path tempDir)
             throws Exception {

@@ -13,6 +13,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FoldableBlockTest {
 
+    /**
+     * 首次渲染打印折叠标题。
+     */
     @Test
     void renderInitialPrintsCollapsedHeader() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -27,6 +30,9 @@ class FoldableBlockTest {
         assertFalse(block.isExpanded());
     }
 
+    /**
+     * 展开后显示完整内容。
+     */
     @Test
     void toggleExpandsToFullLines() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -46,6 +52,9 @@ class FoldableBlockTest {
         assertTrue(text.contains("⏷ collapse"));
     }
 
+    /**
+     * 再次切换收回标题。
+     */
     @Test
     void toggleCollapsesBackToHeader() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -62,6 +71,9 @@ class FoldableBlockTest {
         assertTrue(text.contains("header"), text);
     }
 
+    /**
+     * 冻结的块拒绝切换。
+     */
     @Test
     void frozenBlocksRefuseToggle() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -76,6 +88,10 @@ class FoldableBlockTest {
         assertTrue(block.isFrozen());
     }
 
+    /**
+     * 渲染行数随展开尺寸变化。
+     * 重绘时要靠这个数字算准该清理几行。
+     */
     @Test
     void renderedLineCountReflectsExpandedSize() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
@@ -89,6 +105,9 @@ class FoldableBlockTest {
         assertEquals(4, block.renderedLineCount());
     }
 
+    /**
+     * 未配置折叠页脚时不渲染页脚。
+     */
     @Test
     void noFooterWhenNullCollapseFooter() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();

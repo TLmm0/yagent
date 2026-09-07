@@ -1,0 +1,343 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "PaiCLI 一次工具调用",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "happy-path",
+        "label": "主路径",
+        "focus": [
+          "input",
+          "parse",
+          "expand",
+          "loop",
+          "llm",
+          "answer"
+        ],
+        "note": "从终端敲下一行，到模型不再调用工具、流式吐出回答。"
+      },
+      {
+        "id": "gate-stack",
+        "label": "拦截链",
+        "focus": [
+          "llm",
+          "hitl",
+          "guards",
+          "tools"
+        ],
+        "note": "审批在前、策略在后；被策略拒绝的请求用户批不了。"
+      },
+      {
+        "id": "authority",
+        "label": "权限边界",
+        "focus": [
+          "expand",
+          "turnpolicy",
+          "loop"
+        ],
+        "note": "工具权限只从用户亲手提交的原文推导，不看展开进来的文件正文。"
+      }
+    ]
+  },
+  "lanes": [
+    {
+      "id": "cli",
+      "label": "CLI 层"
+    },
+    {
+      "id": "agent",
+      "label": "ReAct 循环"
+    },
+    {
+      "id": "policy",
+      "label": "审批与策略",
+      "variant": "exception"
+    },
+    {
+      "id": "exec",
+      "label": "工具执行"
+    }
+  ],
+  "phases": [
+    {
+      "id": "intake",
+      "label": "输入与解析",
+      "fromCol": 0,
+      "toCol": 1
+    },
+    {
+      "id": "reason",
+      "label": "组装与推理",
+      "fromCol": 2,
+      "toCol": 3,
+      "variant": "emphasis"
+    },
+    {
+      "id": "act",
+      "label": "审批与执行",
+      "fromCol": 4,
+      "toCol": 5,
+      "variant": "dashed"
+    }
+  ],
+  "groups": [
+    {
+      "id": "loop_body",
+      "label": "while (true) 主循环",
+      "lane": "agent",
+      "fromCol": 3,
+      "toCol": 4,
+      "variant": "emphasis"
+    },
+    {
+      "id": "gate_stack",
+      "label": "拦截链｜用户批不了被策略拒绝的请求",
+      "lane": "policy",
+      "fromCol": 4,
+      "toCol": 5,
+      "variant": "security"
+    }
+  ],
+  "mainPath": [
+    "input",
+    "parse",
+    "expand",
+    "turnpolicy",
+    "loop",
+    "llm",
+    "hitl",
+    "guards",
+    "tools"
+  ],
+  "semanticChecks": {
+    "allowedRoots": [
+      "input"
+    ],
+    "allowedTerminals": [
+      "answer"
+    ],
+    "requiredEdges": [
+      {
+        "from": "hitl",
+        "to": "guards"
+      },
+      {
+        "from": "guards",
+        "to": "tools"
+      }
+    ],
+    "requiredPaths": [
+      {
+        "from": "input",
+        "to": "answer"
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "input",
+      "lane": "cli",
+      "col": 0,
+      "type": "external",
+      "label": "用户输入",
+      "sublabel": "LineReader 读一行",
+      "width": 132
+    },
+    {
+      "id": "parse",
+      "lane": "cli",
+      "col": 1,
+      "type": "frontend",
+      "label": "命令解析",
+      "sublabel": "CliCommandParser",
+      "tag": "/xxx 直接报错",
+      "width": 132
+    },
+    {
+      "id": "answer",
+      "lane": "cli",
+      "col": 5,
+      "type": "frontend",
+      "label": "流式回答",
+      "sublabel": "Renderer.stream()",
+      "width": 132
+    },
+    {
+      "id": "expand",
+      "lane": "agent",
+      "col": 1,
+      "type": "backend",
+      "label": "mention 展开",
+      "sublabel": "@path → <file> 块",
+      "width": 132
+    },
+    {
+      "id": "loop",
+      "lane": "agent",
+      "col": 3,
+      "type": "backend",
+      "label": "轮次前置",
+      "sublabel": "诊断注入 / 压缩 / 预算",
+      "width": 132
+    },
+    {
+      "id": "llm",
+      "lane": "agent",
+      "col": 4,
+      "type": "cloud",
+      "label": "调用模型",
+      "sublabel": "chat(历史, 工具)",
+      "width": 132
+    },
+    {
+      "id": "turnpolicy",
+      "lane": "agent",
+      "col": 2,
+      "type": "security",
+      "label": "工具权限边界",
+      "sublabel": "TurnToolPolicy",
+      "tag": "只认提交原文",
+      "width": 132
+    },
+    {
+      "id": "hitl",
+      "lane": "policy",
+      "col": 4,
+      "type": "security",
+      "label": "人工审批",
+      "sublabel": "HitlToolRegistry",
+      "width": 132
+    },
+    {
+      "id": "guards",
+      "lane": "policy",
+      "col": 5,
+      "type": "security",
+      "label": "策略拦截",
+      "sublabel": "PathGuard / CommandGuard",
+      "width": 132
+    },
+    {
+      "id": "tools",
+      "lane": "exec",
+      "col": 5,
+      "type": "messagebus",
+      "label": "并行执行",
+      "sublabel": "executeTools()",
+      "tag": "最多 4 并发",
+      "width": 132
+    }
+  ],
+  "edges": [
+    {
+      "id": "input-parse",
+      "from": "input",
+      "to": "parse",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "parse-expand",
+      "from": "parse",
+      "to": "expand",
+      "label": "非斜杠命令",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "expand-turnpolicy",
+      "from": "expand",
+      "to": "turnpolicy",
+      "label": "只传提交原文",
+      "variant": "security",
+      "role": "main"
+    },
+    {
+      "id": "turnpolicy-loop",
+      "from": "turnpolicy",
+      "to": "loop",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "loop-llm",
+      "from": "loop",
+      "to": "llm",
+      "label": "暴露允许的工具",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "llm-answer",
+      "from": "llm",
+      "to": "answer",
+      "label": "不再调工具",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "llm-hitl",
+      "from": "llm",
+      "to": "hitl",
+      "label": "有 tool_calls",
+      "variant": "security",
+      "role": "main"
+    },
+    {
+      "id": "hitl-guards",
+      "from": "hitl",
+      "to": "guards",
+      "label": "通过 → ToolRegistry 分发",
+      "variant": "security",
+      "role": "main"
+    },
+    {
+      "id": "guards-tools",
+      "from": "guards",
+      "to": "tools",
+      "label": "放行",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "tools-loop",
+      "from": "tools",
+      "to": "loop",
+      "label": "结果回填历史，继续下一轮",
+      "variant": "default",
+      "role": "return"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "两份输入，两个用途",
+      "items": [
+        "taskInput 是展开 @mention 之后的投喂内容，进历史、进记忆、发给模型",
+        "submittedUserInput 是你亲手敲的原文，只用来建 TurnToolPolicy",
+        "拆开是为了防注入：@ 进来的文件正文是数据，不是授权"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "拦截顺序不可颠倒",
+      "items": [
+        "HitlToolRegistry → ToolRegistry → PathGuard / CommandGuard",
+        "PathGuard 把路径锁在项目根内是主防线，CommandGuard 只是辅助黑名单",
+        "审批被拒和被策略拦截，都以 tool 结果的形式回填，不中断循环"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "循环怎么进、怎么出",
+      "items": [
+        "每轮开头先注入 LSP 诊断、判断是否压缩历史、检查 AgentBudget",
+        "退出条件由模型自己决定：不再返回 tool_calls 就吐最终回答",
+        "安全阀命中不丢工作，会再调一次模型但不给任何工具，收尾成部分结果"
+      ]
+    }
+  ]
+}

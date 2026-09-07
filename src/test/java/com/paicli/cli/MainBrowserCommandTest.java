@@ -21,6 +21,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class MainBrowserCommandTest {
 
+    /**
+     * /browser status 显示当前模式。
+     */
     @Test
     void browserStatusShowsCurrentMode(@TempDir Path tempDir) throws IOException {
         Harness h = new Harness(tempDir);
@@ -31,6 +34,9 @@ class MainBrowserCommandTest {
         assertTrue(result.contains("isolated"));
     }
 
+    /**
+     * 非法端口被拒绝。
+     */
     @Test
     void browserConnectRejectsInvalidPort(@TempDir Path tempDir) throws IOException {
         Harness h = new Harness(tempDir);
@@ -41,6 +47,9 @@ class MainBrowserCommandTest {
         assertEquals(BrowserMode.ISOLATED, h.session.mode());
     }
 
+    /**
+     * 默认连接走 autoConnect，不做旧式端口探测。
+     */
     @Test
     void browserConnectDefaultUsesAutoConnectWithoutLegacyProbe(@TempDir Path tempDir) {
         BrowserSession session = new BrowserSession();
@@ -57,6 +66,9 @@ class MainBrowserCommandTest {
         assertEquals(List.of("-y", "chrome-devtools-mcp@latest", "--autoConnect"), manager.lastArgs);
     }
 
+    /**
+     * server 不存在时断开也要清理会话状态。
+     */
     @Test
     void browserDisconnectWithoutServerClearsSession(@TempDir Path tempDir) throws IOException {
         Harness h = new Harness(tempDir);
@@ -68,6 +80,10 @@ class MainBrowserCommandTest {
         assertEquals(BrowserMode.ISOLATED, h.session.mode());
     }
 
+    /**
+     * isolated 模式下查标签页给出先连接的提示。
+     * isolated 模式看不到用户的标签页，直接报空会让人困惑。
+     */
     @Test
     void browserTabsInIsolatedModeGivesConnectHint(@TempDir Path tempDir) throws IOException {
         Harness h = new Harness(tempDir);
@@ -78,6 +94,9 @@ class MainBrowserCommandTest {
         assertTrue(result.contains("/browser connect"));
     }
 
+    /**
+     * 未知子命令显示帮助。
+     */
     @Test
     void unknownBrowserSubCommandShowsHelp(@TempDir Path tempDir) throws IOException {
         Harness h = new Harness(tempDir);

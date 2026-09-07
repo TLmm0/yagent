@@ -14,6 +14,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BetterHarnessEvidenceCollectorTest {
 
+    /**
+     * 证据采集有量级上限，且只收元数据不收对话原文。
+     * 报告可能被分享出去，原文里有代码和密钥。
+     */
     @Test
     void collectsBoundedEvidenceWithoutRawConversationContent(@TempDir Path tempDir)
             throws Exception {

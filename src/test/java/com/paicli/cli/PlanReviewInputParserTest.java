@@ -7,6 +7,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 class PlanReviewInputParserTest {
 
+    /**
+     * 空输入（直接回车）表示执行计划。
+     */
     @Test
     void blankInputMeansExecute() {
         PlanReviewInputParser.Decision decision = PlanReviewInputParser.parse("   ");
@@ -15,6 +18,9 @@ class PlanReviewInputParserTest {
         assertNull(decision.feedback());
     }
 
+    /**
+     * 取消指令表示取消。
+     */
     @Test
     void cancelInputMeansCancel() {
         PlanReviewInputParser.Decision decision = PlanReviewInputParser.parse("/cancel");
@@ -23,6 +29,9 @@ class PlanReviewInputParserTest {
         assertNull(decision.feedback());
     }
 
+    /**
+     * ESC 表示取消。
+     */
     @Test
     void escapeInputMeansCancel() {
         PlanReviewInputParser.Decision decision = PlanReviewInputParser.parse("\u001B");
@@ -31,6 +40,9 @@ class PlanReviewInputParserTest {
         assertNull(decision.feedback());
     }
 
+    /**
+     * 普通文本表示补充信息并重新规划。
+     */
     @Test
     void normalTextMeansSupplement() {
         PlanReviewInputParser.Decision decision = PlanReviewInputParser.parse("请先加一个 README 检查步骤");
