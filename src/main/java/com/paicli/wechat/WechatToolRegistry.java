@@ -27,6 +27,6 @@ public class WechatToolRegistry extends ToolRegistry {
                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)));
             return ToolOutput.failure("微信通道策略拒绝: " + decision.reason());
         }
-        return super.doExecuteTool(name, argumentsJson);
+        return super.executeToolOutput(name, argumentsJson);
     }
 }

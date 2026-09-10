@@ -1275,6 +1275,11 @@ public class ToolRegistry {
         }
     }
 
+    /** 只取文本的便捷入口。final：子类改行为一律重写 {@link #executeToolOutput}，避免两个入口各走各的。 */
+    public final String executeTool(String name, String argumentsJson) {
+        return executeToolOutput(name, argumentsJson).text();
+    }
+
     /**
      * 执行工具调用
      *
@@ -1283,18 +1288,7 @@ public class ToolRegistry {
      * - 普通异常 → error
      * - 其他情况 → allow（仅表示工具调用真的发生过，工具内部的业务错误仍以返回字符串呈现给 LLM）
      */
-    public String executeTool(String name, String argumentsJson) {
-        return doExecuteTool(name, argumentsJson).text();
-    }
-
     public ToolOutput executeToolOutput(String name, String argumentsJson) {
-        if (isLegacyExecuteToolOverride()) {
-            return classifyTextOutput(executeTool(name, argumentsJson));
-        }
-        return doExecuteTool(name, argumentsJson);
-    }
-
-    protected ToolOutput doExecuteTool(String name, String argumentsJson) {
         if (CancellationContext.isCancelled()) {
             return ToolOutput.failure("用户取消了此次工具调用");
         }
@@ -1400,16 +1394,6 @@ public class ToolRegistry {
                 || value.startsWith("URL 不能为空")
                 || value.startsWith("⚠️ 搜索")
                 || value.startsWith("浏览器连接器未初始化");
-    }
-
-    private boolean isLegacyExecuteToolOverride() {
-        try {
-            return getClass()
-                    .getMethod("executeTool", String.class, String.class)
-                    .getDeclaringClass() != ToolRegistry.class;
-        } catch (NoSuchMethodException e) {
-            return false;
-        }
     }
 
     protected BrowserCheckResult checkBrowserTool(String name, String argumentsJson, boolean previewOnly) {

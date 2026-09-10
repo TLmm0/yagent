@@ -361,7 +361,7 @@ class ToolRegistryTest {
         AtomicInteger peak = new AtomicInteger();
         ToolRegistry registry = new ToolRegistry() {
             @Override
-            public String executeTool(String name, String argumentsJson) {
+            public ToolOutput executeToolOutput(String name, String argumentsJson) {
                 int now = current.incrementAndGet();
                 peak.updateAndGet(prev -> Math.max(prev, now));
                 bothStarted.countDown();
@@ -372,7 +372,7 @@ class ToolRegistryTest {
                 } finally {
                     current.decrementAndGet();
                 }
-                return "result-" + name;
+                return ToolOutput.text("result-" + name);
             }
         };
 
@@ -400,7 +400,7 @@ class ToolRegistryTest {
         List<String> executionOrder = java.util.Collections.synchronizedList(new ArrayList<>());
         ToolRegistry registry = new ToolRegistry() {
             @Override
-            public String executeTool(String name, String argumentsJson) {
+            public ToolOutput executeToolOutput(String name, String argumentsJson) {
                 int now = current.incrementAndGet();
                 peak.updateAndGet(previous -> Math.max(previous, now));
                 executionOrder.add(name);
@@ -415,7 +415,7 @@ class ToolRegistryTest {
                 } finally {
                     current.decrementAndGet();
                 }
-                return "result-" + name;
+                return ToolOutput.text("result-" + name);
             }
         };
 
@@ -450,7 +450,7 @@ class ToolRegistryTest {
     void shouldCancelToolInvocationWhenBatchTimeoutIsReached() {
         ToolRegistry registry = new ToolRegistry(1, 1) {
             @Override
-            public String executeTool(String name, String argumentsJson) {
+            public ToolOutput executeToolOutput(String name, String argumentsJson) {
                 if ("slow".equals(name)) {
                     try {
                         Thread.sleep(3000);
@@ -458,7 +458,7 @@ class ToolRegistryTest {
                         Thread.currentThread().interrupt();
                     }
                 }
-                return "result-" + name;
+                return ToolOutput.text("result-" + name);
             }
         };
 

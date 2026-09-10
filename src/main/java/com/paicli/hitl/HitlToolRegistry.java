@@ -10,7 +10,7 @@ import java.util.concurrent.TimeUnit;
 /**
  * HITL 工具注册表 - 在危险工具调用前插入人工审批
  *
- * 继承自 ToolRegistry，覆写 executeTool 方法，在执行危险操作之前
+ * 继承自 ToolRegistry，覆写 executeToolOutput 方法，在执行危险操作之前
  * 通过 HitlHandler 向用户请求审批。
  *
  * 如果 HITL 未启用，行为与父类完全相同，无额外开销。
@@ -28,26 +28,21 @@ public class HitlToolRegistry extends ToolRegistry {
     }
 
     @Override
-    public String executeTool(String name, String argumentsJson) {
-        return executeToolOutput(name, argumentsJson).text();
-    }
-
-    @Override
     public ToolOutput executeToolOutput(String name, String argumentsJson) {
         // HITL 未启用或该工具不需要审批，直接执行
         if (!hitlHandler.isEnabled() || !ApprovalPolicy.requiresApproval(name)) {
-            return super.doExecuteTool(name, argumentsJson);
+            return super.executeToolOutput(name, argumentsJson);
         }
         BrowserCheckResult browserCheck = checkBrowserTool(name, argumentsJson, true);
         if (browserCheck.blocked()) {
-            return super.doExecuteTool(name, argumentsJson);
+            return super.executeToolOutput(name, argumentsJson);
         }
         if (browserCheck.requiresPerCallApproval()) {
             return executeAfterExplicitApproval(name, argumentsJson, browserCheck.sensitiveNotice());
         }
         String mcpServer = ApprovalPolicy.mcpServerName(name);
         if (hitlHandler.isApprovedAllByTool(name) || hitlHandler.isApprovedAllByServer(mcpServer)) {
-            return super.doExecuteTool(name, argumentsJson);
+            return super.executeToolOutput(name, argumentsJson);
         }
 
         return executeAfterExplicitApproval(name, argumentsJson, null);
@@ -75,7 +70,7 @@ public class HitlToolRegistry extends ToolRegistry {
 
         // 批准（含修改参数）- 使用 effectiveArguments 获取最终参数；父类执行路径会负责 allow audit
         String effectiveArgs = result.effectiveArguments(argumentsJson);
-        return super.doExecuteTool(name, effectiveArgs);
+        return super.executeToolOutput(name, effectiveArgs);
     }
 
     private static long elapsedMillis(long startNanos) {

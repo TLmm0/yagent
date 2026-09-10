@@ -3,6 +3,7 @@ package com.paicli.agent;
 import com.paicli.llm.LlmClient;
 import com.paicli.tool.ExpandedInput;
 import com.paicli.tool.SubmittedInput;
+import com.paicli.tool.ToolOutput;
 import com.paicli.tool.ToolRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -171,11 +172,11 @@ class AgentWebSearchDecisionTest {
         private String stubWebSearchResult;
 
         @Override
-        public String executeTool(String name, String argumentsJson) {
+        public ToolOutput executeToolOutput(String name, String argumentsJson) {
             if ("web_search".equals(name)) {
                 webSearchCalls++;
             }
-            return super.executeTool(name, argumentsJson);
+            return super.executeToolOutput(name, argumentsJson);
         }
 
         @Override
