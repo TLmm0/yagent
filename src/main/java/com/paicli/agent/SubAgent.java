@@ -12,6 +12,7 @@ import com.paicli.prompt.PromptAssembler;
 import com.paicli.prompt.PromptContext;
 import com.paicli.prompt.PromptMode;
 import com.paicli.prompt.ProjectMemoryLoader;
+import com.paicli.runtime.CancellationContext;
 import com.paicli.skill.SkillContextBuffer;
 import com.paicli.skill.SkillIndexFormatter;
 import com.paicli.skill.SkillRegistry;
@@ -97,7 +98,7 @@ public class SubAgent {
         this.conversationLedger = next;
         if (!conversationHistory.isEmpty()) {
             this.conversationLedger.appendMessage(
-                    "team", name, "session_attach", conversationHistory.get(0));
+                    "subagent", name, "session_attach", conversationHistory.get(0));
         }
     }
 
@@ -151,7 +152,7 @@ public class SubAgent {
             if (compacted) {
                 conversationLedger.appendEvent(
                         "compaction",
-                        "team",
+                        "subagent",
                         name,
                         "automatic",
                         Map.of(
@@ -181,7 +182,7 @@ public class SubAgent {
             LlmClient.Message systemMessage = LlmClient.Message.system(getSystemPrompt());
             conversationHistory.set(0, systemMessage);
             conversationLedger.appendMessage(
-                    "team", name, "system_prompt_refresh", systemMessage);
+                    "subagent", name, "system_prompt_refresh", systemMessage);
         }
     }
 
@@ -254,6 +255,13 @@ public class SubAgent {
 
         // 与 Agent.java 对称：主退出条件 = LLM 自决，默认不限制轮数；budget 只承担安全阀职责。
         while (true) {
+            // 与 Agent.java 对称：子 Agent 原先完全不查取消状态，用户 Ctrl+C 后
+            // 它会一直跑到硬轮数上限才停。
+            if (CancellationContext.isCancelled()) {
+                log.info("[{}] exploration cancelled before iteration", name);
+                streamRenderer.finish();
+                return AgentMessage.result(name, role, "⏹️ 已取消子 Agent 探索。");
+            }
             AgentBudget.ExitReason exitReason = budget.check();
             if (exitReason == AgentBudget.ExitReason.STAGNATION_DETECTED
                     && budget.consumeStagnationNudge()) {
@@ -290,6 +298,12 @@ public class SubAgent {
                         llmClient,
                         response.reasoningContent());
 
+                if (CancellationContext.isCancelled()) {
+                    log.info("[{}] exploration cancelled after LLM response", name);
+                    streamRenderer.finish();
+                    return AgentMessage.result(name, role, "⏹️ 已取消子 Agent 探索。");
+                }
+
                 budget.recordTokens(response.inputTokens(), response.outputTokens(), response.cachedInputTokens());
 
                 if (response.hasToolCalls()) {
@@ -320,7 +334,7 @@ public class SubAgent {
                 // 没有工具调用，返回最终结果
                 conversationHistory.add(LlmClient.Message.assistant(response.content()));
                 conversationLedger.appendMessage(
-                        "team",
+                        "subagent",
                         name,
                         "llm_response",
                         LlmClient.Message.assistant(
@@ -328,6 +342,21 @@ public class SubAgent {
                                 response.content()));
 
                 streamRenderer.finish();
+
+                // 与 Agent 的 "ReAct run finished" 对称：子 Agent 的输出流去了空流，
+                // 屏幕上看不见它转了几轮，日志是唯一能拿到轮次分布的地方——
+                // 而这个分布正是定 ReadOnlyExplorer.MAX_ITERATIONS 的依据。
+                // 两条日志都含 "run finished" 和 "iterations="，可以用同一条 grep 统计。
+                log.info("SubAgent run finished: name={}, role={}, iterations={}, inputTokens={}, "
+                                + "outputTokens={}, cachedInputTokens={}, reasoningChars={}, answerChars={}",
+                        name,
+                        role,
+                        budget.iteration(),
+                        budget.totalInputTokens(),
+                        budget.totalOutputTokens(),
+                        budget.totalCachedInputTokens(),
+                        response.reasoningContent() == null ? 0 : response.reasoningContent().length(),
+                        response.content() == null ? 0 : response.content().length());
 
                 return AgentMessage.result(name, role, response.content());
 
@@ -365,7 +394,7 @@ public class SubAgent {
             String partialResult = formatPartialResult(description, content);
             conversationHistory.add(LlmClient.Message.assistant(partialResult));
             conversationLedger.appendMessage(
-                    "team",
+                    "subagent",
                     name,
                     "budget_finalization_response",
                     LlmClient.Message.assistant(response.reasoningContent(), partialResult));
@@ -438,7 +467,7 @@ public class SubAgent {
         LlmClient.Message systemMsg = conversationHistory.get(0);
         conversationLedger.appendEvent(
                 "history_clear",
-                "team",
+                "subagent",
                 name,
                 "task_boundary",
                 Map.of("discardedViewMessages", Math.max(0, conversationHistory.size() - 1)));
@@ -462,7 +491,7 @@ public class SubAgent {
         if (imageCount > 0) {
             conversationLedger.appendEvent(
                     "view_image_prune",
-                    "team",
+                    "subagent",
                     name,
                     "before_next_task",
                     Map.of("messages", messageCount, "images", imageCount));
@@ -574,7 +603,7 @@ public class SubAgent {
 
     private void appendConversationMessage(LlmClient.Message message, String source) {
         conversationHistory.add(message);
-        conversationLedger.appendMessage("team", name, source, message);
+        conversationLedger.appendMessage("subagent", name, source, message);
     }
 
     private static void printToolCalls(PrintStream out, List<LlmClient.ToolCall> toolCalls) {

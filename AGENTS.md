@@ -16,7 +16,7 @@
 - `PAI.md` 是 PaiCLI 的项目级记忆文件：启动时自动注入 system prompt，适合团队共享的长期稳定规则；个人/会变化的经验继续用 `/save` 长期记忆。
 - 内置 `/better-harness [quick|normal] [--inline]`：并行审查 Session / Project Harness / Agent Customize 三路脱敏证据，默认输出到 `.paicli/better-harness/<run-id>/`。
 - `eval/` 提供 LLM-as-a-Judge 核心库：Rubric 逐维评分由 Java 计算加权总分，Pairwise 通过交换 A/B 位置复评来暴露位置偏见；当前没有 `/eval` 命令、批量 Runner 或人工一致率数据。
-- 下一步：OAuth / sampling / recovery 作为后续 MCP 增强
+- 下一步：OAuth / sampling / recovery 作为后续 MCP 增强；协议已支持 dual-era（modern `2026-07-28` + legacy 回落），extensions 协商尚未实现
 - Banner 版本：`v16.1.0`，Maven 产物：`paicli-1.0-SNAPSHOT.jar`（两者不一致是正常状态）
 
 ## 运行前提
@@ -56,13 +56,19 @@ mvn test -DskipTests=false                  # 全量回归
 
 两个 Agent 入口的双参 `run()` 收的是类型而不是 String：`run(ExpandedInput delivered, SubmittedInput submitted)`。`TurnToolPolicy.fromUserInput` 只接受 `SubmittedInput`，String 重载是**包私有**的、仅供 `com.paicli.tool` 内的测试使用。这样「工具权限只来自用户亲手提交的原文」由编译器保证，而不是靠调用方记得传对参数——这条不变量历史上漏过一次（`storeExplicitBrowserMemoryHint` 收到过展开后的文本）。结构性前提由 `TurnInputTypesTest` 反射锁定，改回 String 或把包私有重载转 public 都会让它失败。
 
-`Agent` 的 `ReAct run finished` 日志带 `iterations=`，这是定预算阈值的唯一数据来源（Plan / SubAgent 路径目前没有等价的 run 级收尾日志）。
+轮次分布是定预算阈值的唯一数据来源，两条路径都有 run 级收尾日志：`Agent` 的 `ReAct run finished` 和 `SubAgent` 的 `SubAgent run finished`，都含 `iterations=` 与 input/output/cached 三档 token，**格式对齐以便同一条 grep 统计**：
+
+```bash
+grep 'run finished' ~/.paicli/logs/paicli.log | grep -o 'iterations=[0-9]*' | sort -t= -k2 -n | uniq -c
+```
+
+子 Agent 那条尤其不能删——它的输出流去了 `OutputStream.nullOutputStream()`（`ReadOnlyExplorer.SILENT`），屏幕上看不见它转了几轮，日志是唯一出口。`ReadOnlyExplorer.MAX_ITERATIONS = 12` 目前是拍脑袋定的，等这个分布攒够了应按 p99 重定。`SubAgentIterationLogTest` 断言了轮次数与格式。（Plan 路径仍无等价日志。）
 
 核心内置工具 10 个：`read_file` / `write_file` / `list_dir` / `glob_files` / `grep_code` / `execute_command` / `create_project` / `web_search` / `web_fetch` / `revert_turn`
 
 长期记忆走「注入索引 + 按需取全文」，不做关键词打分预筛：system prompt 注入的是全部可见记忆的索引（id + 内容或摘要），相关性判断交给模型，需要全文时调 `recall_memory`。短条目（≤60 token）整条进索引，模型不必再调工具；只有标 `[需展开]` 的才要取。老实现按 `keywordScore × timeDecay` 打分挑记忆，`matchedWords == 0` 直接返回 0——查询词与记忆用词零重叠时永远召回不到（「上次那个发布的事」召不回「生产环境用蓝绿部署」），已于 2026-09-07 换掉。**不要重新引入 embedding**：记忆规模是几十到几百条，索引本身才几百 token。
 
-另有 `spawn_agent`：派只读子 Agent 做宽范围探索，只返回摘要。它是条件注册的——`ToolRegistry.setSubAgentSpawner()` 注入 `ReadOnlyExplorer` 之后才进 `getToolDefinitions()`，未注入时模型看不见。子 Agent 走 `AgentRole.EXPLORER` + `PromptMode.SUBAGENT_EXPLORER`，工具白名单为 `read_file` / `list_dir` / `glob_files` / `grep_code`。白名单在两处生效：过滤发给模型的工具定义，以及在执行前拒绝名单外的调用。白名单不含 `spawn_agent`，这就是递归防护的全部机制。硬轮数上限 12（`ReadOnlyExplorer.MAX_ITERATIONS`），命中后照常做部分结果收尾。
+另有 `spawn_agent`：派只读子 Agent 做宽范围探索，只返回摘要。它是条件注册的——`ToolRegistry.setSubAgentSpawner()` 注入 `ReadOnlyExplorer` 之后才进 `getToolDefinitions()`，未注入时模型看不见。**当前只有 `Main` 的交互式启动路径注入了它（`Main.java:321`），微信通道 / Runtime API / TUI / headless 都没有**；要在那些入口启用需各自接线。对照之下 `recall_memory` 由 Agent 构造器注入，只要建了 Agent 就有。子 Agent 走 `AgentRole.EXPLORER` + `PromptMode.SUBAGENT_EXPLORER`，工具白名单为 `read_file` / `list_dir` / `glob_files` / `grep_code`。白名单在两处生效：过滤发给模型的工具定义，以及在执行前拒绝名单外的调用。白名单不含 `spawn_agent`，这就是递归防护的全部机制。硬轮数上限 12（`ReadOnlyExplorer.MAX_ITERATIONS`），命中后照常做部分结果收尾。
 
 子 Agent 专用模型：`/config subagent --provider <p> --model <m> [--base-url <url>]` 写进 `~/.paicli/config.json` 的 `subAgent` 段，`off` 清除。`Main.resolveSubAgentClient(config, mainClient)` 在每次派生时解析，未配置或构造失败都回退主 Agent 当前客户端。走 `LlmClientFactory.createExplicit()` 而不是 `create()`——后者会把 config 里该 provider 的默认模型盖回来，那样会连主 Agent 一起改。注意 `GLMClient.selectApiUrl()` 把非 `glm-5v*` 模型一律路由到 Coding Plan 端点，标准推理端点的资源包必须显式配 `--base-url`。
 
@@ -71,6 +77,8 @@ mvn test -DskipTests=false                  # 全量回归
 代码库理解默认走 Claude Code 式实时探索：`glob_files` 找候选文件、`grep_code` 精确定位符号或字符串、`read_file` 按需读取具体行段。`grep_code` 优先使用本机 `ripgrep`，不可用时回退到 Java 扫描；结果受 `max_results` / `head_limit` / `max_chars` 预算约束，返回 `partial: true` 或 `suggested_reads` 时应继续缩小搜索范围或按建议读取行段。**不提供向量/语义检索**：RAG 相关能力（`search_code` 工具、`/index` `/search` `/graph` 命令、`rag` 包、Embedding 配置）已于 2026-08-31 整体下线。索引天然滞后于代码改动，且与实时探索职责重叠；需要理解代码库时靠多轮 `glob_files` / `grep_code` / `read_file` 迭代，不要重新引入索引层。
 
 MCP 动态工具：`mcp__{server}__{tool}`（+ resources 虚拟工具）
+
+MCP 客户端是 **dual-era**：连接时先发 `server/discover` 探测，谈成就走 modern 协议（`2026-07-28`，**无 initialize 握手**，协议版本与 clientInfo 随每个请求的 `_meta` 走，HTTP 另带 `MCP-Protocol-Version` header）；探测失败回落 legacy（`2025-03-26`，`initialize` + `notifications/initialized`）。判据是**错误的种类而不是有没有错**：`-32022`（`UnsupportedProtocolVersionError`）说明对面是 modern server 只是版本没谈拢，应从 `data.supported` 挑一个继续走 modern，**不能**回落；其他错误（典型 `-32601`）或超时才判定 legacy。不要改成只实现 modern——规范兼容矩阵里「modern 客户端 + legacy server」是明确失败的，而生态里绝大多数 server 仍是 legacy。探测超时默认 5 秒（`paicli.mcp.discover.timeout.seconds` / `PAICLI_MCP_DISCOVER_TIMEOUT_SECONDS`），必须显著短于 initialize 超时——它是每个 legacy server 都要白等一次的固定开销。modern 形态下 `_meta` 由 `McpClient.request()` 统一注入，新增请求方法必须走这个出口，绕过去的方法会被 modern server 单独拒掉且只在运行时暴露。
 
 MCP 配置会合并用户级 `~/.paicli/mcp.json` 与项目级 `.paicli/mcp.json`；`${VAR}` 支持系统环境变量、系统属性、项目 `.env`、用户 `~/.env`。检测到 `STEP_API_KEY` 时会自动内置 `step_search` 远程 MCP（显式同名配置优先）。
 

@@ -105,7 +105,8 @@ public class JsonRpcClient implements AutoCloseable {
         if (error != null && !error.isNull()) {
             future.completeExceptionally(new JsonRpcException(
                     error.path("code").asInt(-32603),
-                    error.path("message").asText("JSON-RPC error")));
+                    error.path("message").asText("JSON-RPC error"),
+                    error.get("data")));
             return;
         }
         future.complete(message.get("result"));

@@ -9,6 +9,7 @@ import com.paicli.mcp.jsonrpc.JsonRpcException;
 import com.paicli.mcp.protocol.McpCallToolRequest;
 import com.paicli.mcp.protocol.McpCallToolResult;
 import com.paicli.mcp.protocol.McpInitializeRequest;
+import com.paicli.mcp.protocol.McpProtocol;
 import com.paicli.mcp.protocol.McpSchemaSanitizer;
 import com.paicli.mcp.protocol.McpToolDescriptor;
 import com.paicli.mcp.resources.McpResourceContent;
@@ -26,11 +27,17 @@ public class McpClient implements AutoCloseable {
     private static final int DEFAULT_INITIALIZE_TIMEOUT_SECONDS = 60;
     private static final String INITIALIZE_TIMEOUT_PROPERTY = "paicli.mcp.initialize.timeout.seconds";
     private static final String INITIALIZE_TIMEOUT_ENV = "PAICLI_MCP_INITIALIZE_TIMEOUT_SECONDS";
+    private static final int DEFAULT_DISCOVER_TIMEOUT_SECONDS = 5;
+    private static final String DISCOVER_TIMEOUT_PROPERTY = "paicli.mcp.discover.timeout.seconds";
+    private static final String DISCOVER_TIMEOUT_ENV = "PAICLI_MCP_DISCOVER_TIMEOUT_SECONDS";
 
     private final String serverName;
     private final JsonRpcClient rpc;
     private final McpTransport transport;
     private volatile JsonNode serverCapabilities = JsonNodeFactory.instance.objectNode();
+    private volatile McpProtocol.Era era = McpProtocol.Era.LEGACY;
+    private volatile String protocolVersion = McpProtocol.LEGACY_VERSION;
+    private volatile String serverInstructions = "";
 
     public McpClient(String serverName, McpTransport transport) {
         this.serverName = serverName;
@@ -38,10 +45,132 @@ public class McpClient implements AutoCloseable {
         this.rpc = new JsonRpcClient(transport);
     }
 
+    /**
+     * 连上 server 并确定用哪一代协议说话。
+     *
+     * <p>本客户端是 <b>dual-era</b>：先发 {@code server/discover} 探测，成功就走 modern
+     * （无握手，版本与身份随每个请求的 {@code _meta} 走）；探测失败则回落 legacy
+     * （{@code initialize} + {@code notifications/initialized}）。</p>
+     *
+     * <p><b>为什么不能只实现 modern</b>：规范的兼容矩阵里「modern 客户端 + legacy server」
+     * 是明确失败的，而当前生态里绝大多数 server 仍是 legacy。只刷版本号等于把现在能连的
+     * server 全断掉。</p>
+     *
+     * <p>探测的判据是<b>错误的种类而不是有没有错</b>：收到
+     * {@link McpProtocol#ERROR_UNSUPPORTED_PROTOCOL_VERSION} 说明对面认得新错误码，
+     * 那是 modern server 只是版本没谈拢，应当从 {@code data.supported} 里挑一个重试，
+     * <b>不能</b>回落 legacy；收到别的错误（典型是 {@code -32601} method not found）
+     * 或超时，才说明对面是 legacy。</p>
+     */
     public void initialize() throws IOException {
-        JsonNode result = rpc.request("initialize", McpInitializeRequest.toJson(), initializeTimeoutSeconds());
+        if (negotiateModern()) {
+            return;
+        }
+        initializeLegacy();
+    }
+
+    /** @return true 表示已确定走 modern 并完成协商；false 表示应回落 legacy。 */
+    private boolean negotiateModern() {
+        String candidate = McpProtocol.MODERN_VERSION;
+        try {
+            JsonNode result = rpc.request(
+                    McpProtocol.METHOD_DISCOVER,
+                    McpProtocol.discoverParams(candidate),
+                    discoverTimeoutSeconds());
+            List<String> supported = McpProtocol.versionList(
+                    result == null ? null : result.get("supportedVersions"));
+            // supportedVersions 缺失时按「它答了 discover 就是 modern」处理，沿用本端请求的版本。
+            String agreed = supported.isEmpty() ? candidate : McpProtocol.negotiate(supported);
+            if (agreed == null) {
+                // 对面是 modern，但和本端没有共同版本。回落 legacy 是唯一还可能连上的路径。
+                return false;
+            }
+            adoptModern(agreed, result);
+            return true;
+        } catch (JsonRpcException e) {
+            if (e.code() != McpProtocol.ERROR_UNSUPPORTED_PROTOCOL_VERSION) {
+                return false;
+            }
+            String agreed = McpProtocol.negotiate(
+                    McpProtocol.versionList(e.data().get("supported")));
+            if (agreed == null) {
+                return false;
+            }
+            // 版本谈拢了，但这一轮 discover 没拿到 capabilities，交给后续请求按能力探测。
+            adoptModern(agreed, null);
+            return true;
+        } catch (Exception e) {
+            // 超时、传输错误、-32601 等一律视为 legacy server。
+            return false;
+        }
+    }
+
+    private void adoptModern(String version, JsonNode discoverResult) {
+        this.era = McpProtocol.Era.MODERN;
+        this.protocolVersion = version;
+        transport.setProtocolVersion(version);
+        if (discoverResult != null) {
+            this.serverCapabilities = discoverResult.path("capabilities");
+            this.serverInstructions = discoverResult.path("instructions").asText("");
+        }
+    }
+
+    private void initializeLegacy() throws IOException {
+        this.era = McpProtocol.Era.LEGACY;
+        this.protocolVersion = McpProtocol.LEGACY_VERSION;
+        transport.setProtocolVersion(McpProtocol.LEGACY_VERSION);
+        JsonNode result = rpc.request(
+                McpProtocol.METHOD_INITIALIZE, McpInitializeRequest.toJson(), initializeTimeoutSeconds());
         serverCapabilities = result == null ? JsonNodeFactory.instance.objectNode() : result.path("capabilities");
-        rpc.sendNotification("notifications/initialized", JsonNodeFactory.instance.objectNode());
+        rpc.sendNotification(McpProtocol.METHOD_INITIALIZED, JsonNodeFactory.instance.objectNode());
+    }
+
+    /**
+     * 所有业务请求的统一出口：modern 形态下给 params 挂上 {@code _meta}。
+     *
+     * <p>集中在这里注入，而不是在七个调用点各写一遍——漏掉任何一个，
+     * modern server 都会以「缺少必需的 _meta」拒掉那个方法，而且只在运行时暴露。</p>
+     */
+    private JsonNode request(String method, ObjectNode params, long timeoutSeconds) throws IOException {
+        if (era == McpProtocol.Era.MODERN) {
+            params.set(McpProtocol.META, McpProtocol.clientMeta(protocolVersion));
+        }
+        return rpc.request(method, params, timeoutSeconds);
+    }
+
+    /** 当前协商出来的协议形态。 */
+    public McpProtocol.Era era() {
+        return era;
+    }
+
+    /** 当前生效的协议版本号。 */
+    public String protocolVersion() {
+        return protocolVersion;
+    }
+
+    /** modern server 通过 {@code DiscoverResult.instructions} 给模型的使用建议；legacy 下为空。 */
+    public String serverInstructions() {
+        return serverInstructions;
+    }
+
+    /**
+     * discover 探针的超时。必须比 {@link #initializeTimeoutSeconds()} 短得多——
+     * 它是接每个 legacy server 都要先白等一次的固定开销，长了会拖慢启动首屏。
+     */
+    static int discoverTimeoutSeconds() {
+        String configured = System.getProperty(DISCOVER_TIMEOUT_PROPERTY);
+        if (configured == null || configured.isBlank()) {
+            configured = System.getenv(DISCOVER_TIMEOUT_ENV);
+        }
+        if (configured == null || configured.isBlank()) {
+            return DEFAULT_DISCOVER_TIMEOUT_SECONDS;
+        }
+        try {
+            int seconds = Integer.parseInt(configured.trim());
+            return seconds > 0 ? seconds : DEFAULT_DISCOVER_TIMEOUT_SECONDS;
+        } catch (NumberFormatException ignored) {
+            return DEFAULT_DISCOVER_TIMEOUT_SECONDS;
+        }
     }
 
     static int initializeTimeoutSeconds() {
@@ -69,7 +198,7 @@ public class McpClient implements AutoCloseable {
     }
 
     public List<McpToolDescriptor> listTools() throws IOException {
-        JsonNode result = rpc.request("tools/list", JsonNodeFactory.instance.objectNode(), 30);
+        JsonNode result = request("tools/list", JsonNodeFactory.instance.objectNode(), 30);
         JsonNode tools = result.path("tools");
         if (!tools.isArray()) {
             return List.of();
@@ -105,7 +234,7 @@ public class McpClient implements AutoCloseable {
             args = MAPPER.readTree(argumentsJson);
         }
         ObjectNode params = McpCallToolRequest.toJson(toolName, args);
-        JsonNode result = rpc.request("tools/call", params, 60);
+        JsonNode result = request("tools/call", params, 60);
         McpCallToolResult callResult = MAPPER.treeToValue(result, McpCallToolResult.class);
         ToolOutput output = callResult.toToolOutput();
         if (callResult.isError()) {
@@ -116,7 +245,7 @@ public class McpClient implements AutoCloseable {
 
     public List<McpResourceDescriptor> listResources() throws IOException {
         try {
-            JsonNode result = rpc.request("resources/list", JsonNodeFactory.instance.objectNode(), 30);
+            JsonNode result = request("resources/list", JsonNodeFactory.instance.objectNode(), 30);
             JsonNode resources = result.path("resources");
             if (!resources.isArray()) {
                 return List.of();
@@ -140,7 +269,7 @@ public class McpClient implements AutoCloseable {
     public List<McpResourceContent> readResource(String uri) throws IOException {
         ObjectNode params = JsonNodeFactory.instance.objectNode();
         params.put("uri", uri);
-        JsonNode result = rpc.request("resources/read", params, 60);
+        JsonNode result = request("resources/read", params, 60);
         JsonNode contents = result.path("contents");
         if (!contents.isArray()) {
             return List.of();
@@ -158,12 +287,12 @@ public class McpClient implements AutoCloseable {
     public void subscribeResource(String uri) throws IOException {
         ObjectNode params = JsonNodeFactory.instance.objectNode();
         params.put("uri", uri);
-        rpc.request("resources/subscribe", params, 30);
+        request("resources/subscribe", params, 30);
     }
 
     public List<String> listPrompts() throws IOException {
         try {
-            JsonNode result = rpc.request("prompts/list", JsonNodeFactory.instance.objectNode(), 30);
+            JsonNode result = request("prompts/list", JsonNodeFactory.instance.objectNode(), 30);
             JsonNode prompts = result.path("prompts");
             if (!prompts.isArray()) {
                 return List.of();

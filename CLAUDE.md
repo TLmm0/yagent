@@ -38,7 +38,11 @@ mvn test -DskipTests=false                # 全量回归，发版或大重构前
 
 **`pom.xml` 里 `<skipTests>true</skipTests>` 是全局默认**，日常打包优先出可手工验收的 jar。任何不带 profile 的 `mvn test` 都会静默跳过全部测试——必须显式加 `-DskipTests=false`，否则会误判「测试通过」。
 
-`-Pquick` 排除了 5 个慢测试（外部进程 / 网络超时 / 命令超时路径）：`McpServerManagerTest`、`StdioTransportTest`、`StreamableHttpTransportTest`、`ToolRegistryTest`、`WebFetcherTest`。改到 MCP transport、ToolRegistry 或 web fetch 时，quick 通过不代表安全，要单独跑对应类。
+**删除或重命名类时必须带 `clean`。** 增量编译不会重编引用了已删除类的测试，`mvn test-compile` 会报通过，`clean test-compile` 才暴露。本会话踩过一次：删掉 `MemoryRetriever` 后 `MemoryRetrieverTest` 仍在，增量编译给了假绿。
+
+`-Pquick` 排除了 7 个慢测试（外部进程 / 网络超时 / 命令超时 / 真实 LLM 调用）：`McpServerManagerTest`、`StdioTransportTest`、`StreamableHttpTransportTest`、`ToolRegistryTest`、`WebFetcherTest`、`AgentPlaygroundTest`、`CodeSearchEndToEndEvalTest`。改到 MCP transport、ToolRegistry 或 web fetch 时，quick 通过不代表安全，要单独跑对应类。
+
+**已知失败基线**：`-Pquick` 全量跑会稳定挂 1 个 `TerminalMarkdownRendererTest.wrapsWideMultiColumnTableInsideTerminalWidth`，单独跑该类却通过。原因是 `AnsiStyle.ENABLED` 是 `static final`，值在类首次加载时定死，于是取决于哪个测试类先加载它——执行顺序依赖，不是回归。**看到它失败不要去查自己的改动**；除它以外必须全绿。
 
 按改动范围选验证路径：
 
@@ -47,11 +51,14 @@ mvn test -DskipTests=false                # 全量回归，发版或大重构前
 | 代码搜索工具 | `mvn test -Dtest=ToolRegistryTest,CodeSearchGoldenSetTest,ApprovalPolicyTest -DskipTests=false` |
 | 命令解析 | `mvn test -Dtest=CliCommandParserTest,PlanReviewInputParserTest,MainInputNormalizationTest -DskipTests=false` |
 | DAG / Plan | `mvn test -Dtest=ExecutionPlanTest -DskipTests=false` |
+| Agent 安全阀 / 停滞检测 | `mvn test -Dtest=AgentBudgetTest,AgentBudgetFinalizationTest -DskipTests=false` |
+| 记忆 | `mvn test -Dtest=MemoryIndexBuilderTest,MemoryManagerTest,LongTermMemoryTest,MemoryEntryTest -DskipTests=false` |
+| 子 Agent | `mvn test -Dtest=ReadOnlyExplorerTest,SubAgentTest -DskipTests=false` |
 | TUI / 渲染 | `mvn test -Pphase16-smoke` |
 
 ### 非交互入口
 
-`Main.main()` 在进入交互循环前分流三种模式（`Main.java:201`）：
+`Main.main()` 在进入交互循环前分流三种模式（`Main.java:203`）：
 
 ```bash
 java -jar target/paicli-1.0-SNAPSHOT.jar wechat setup|start|status|daemon|help
@@ -74,6 +81,9 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
 |------|------|------|
 | ReAct | `agent/Agent.java` | 默认 |
 | Plan-and-Execute | `agent/PlanExecuteAgent.java` + `plan/Planner.java` | `/plan` |
+| 只读探索子 Agent | `agent/SubAgent.java` + `agent/ReadOnlyExplorer.java` | 模型调 `spawn_agent` |
+
+第三条不是用户显式选的模式，是模型在宽范围探索时自己派生的。Multi-Agent 编排（`/team` + `AgentOrchestrator`，Planner/Worker/Reviewer 三角色）已于 2026-09-06 下线，上下文隔离的价值改由 `spawn_agent` 承担；`AgentRole` 现在只剩 `EXPLORER` 一个值。
 
 三条路径共享 `ToolRegistry` / `MemoryManager` / `SnapshotService`。**不要给某一条路径造孤立能力**——新增工具或记忆行为要让三条路径都能用。并行工具执行统一走 `ToolRegistry.executeTools()`（默认最多 4 并发，结果保持原始顺序），不要在 Agent 里手写 for-loop。
 
@@ -83,14 +93,16 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
 
 | 位置 | 内容 |
 |------|------|
-| `Main.java:201` | `main()` 三模式分流（wechat / serve --http / 交互） |
-| `Main.java:365` | 交互主循环 `while (true)` |
-| `Main.java:405` | 斜杠命令主 switch，84 个 `case` |
-| `Main.java:791` | `case NONE` —— 普通输入展开 mention 后进 Agent |
-| `Main.java:1527` | `slashCommandHints()`，补全与 slash palette 的唯一数据源 |
-| `ToolRegistry.java:1027` | `getToolDefinitions()`，发给模型的工具 schema |
-| `ToolRegistry.java:1100` | `executeTool()` 单个分发 |
-| `ToolRegistry.java:1196` | `executeTools()` 并行入口 |
+| `Main.java:203` | `main()` 三模式分流（wechat / serve --http / 交互） |
+| `Main.java:381` | 交互主循环 `while (true)` |
+| `Main.java:417` | 斜杠命令主 switch，41 个 `case`（与 `CommandType` 枚举值一一对应） |
+| `Main.java:804` | `case NONE` —— 普通输入展开 mention 后进 Agent |
+| `Main.java:1559` | `slashCommandHints()`，补全与 slash palette 的唯一数据源 |
+| `ToolRegistry.java:1213` | `getToolDefinitions()`，发给模型的工具 schema |
+| `ToolRegistry.java:1286` | `executeTool()` 单个分发 |
+| `ToolRegistry.java:1433` | `executeTools()` 并行入口 |
+
+> 行号会随改动漂移，最后一次核实 2026-09-08（逐条 grep 验证过）。发现对不上时按方法名 grep，并顺手把这张表和下文引用同一行号的地方一起更新。
 
 ### 一次工具调用的完整链路
 
@@ -107,11 +119,26 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
 
 拦截顺序是 **HitlToolRegistry → ToolRegistry → PathGuard/CommandGuard**，且**用户无法批准被策略拒绝的请求**。`PathGuard` 强制路径限定在项目根内，是主防线；`CommandGuard` 只是辅助黑名单。
 
+### 循环退出与安全阀（`agent/AgentBudget.java`）
+
+**主循环默认不设轮数上限。** `hardMaxIterations` 默认 `Integer.MAX_VALUE`，只有显式 `-Dpaicli.react.hard.max.iterations=N` 才启用——长上下文模型加套餐用户，固定轮数墙会把正常的复杂任务掐死。`ReadOnlyExplorer.MAX_ITERATIONS = 12` 是**子 Agent 的**上限，经 `setBudgetSupplier` 注入，两者常被混为一谈。
+
+所以默认生效的防护是**停滞检测**：判据不是「跑了多少轮」，而是最近若干轮的工具调用签名是否构成长度 1~`MAX_STAGNATION_PERIOD`(=3) 的重复循环节，且循环节重复了 `stagnationWindow`(默认 3) 次。周期 1 = 连续 N 轮完全相同，周期 2 抓 `A→B→A→B` 交替，周期 3 抓三步循环。签名 = 工具名 + **JSON 规范化后**的参数（递归按键排序，消除键序与空白差异）；模型某轮不调工具时记哨兵 `<no-tools>` 而不是清空窗口，否则「调用 → 解释两句 → 再调用」这种边说边重试的循环永远攒不满。
+
+这样 20 轮各不相同的正经任务不构成周期、永不触发，而从第 3 轮开始打转的第 6 轮就被抓到。
+
+**首次命中不直接杀**：三条路径都先调 `consumeStagnationNudge()` 往历史追加一条提醒（actor 标签 `stagnation_nudge`）并清空签名窗口，每次 run 只提醒一次，再次攒满才走 `finalizePartialResult()`。误杀比漏杀贵——正常的重试和轮询不该被当成死循环。`check()` 的契约不变，仍在停滞时返回 `STAGNATION_DETECTED`，nudge 由调用点显式消费。
+
 ### 工具集
 
 内置 10 个核心工具：`read_file` / `write_file` / `list_dir` / `glob_files` / `grep_code` / `execute_command` / `create_project` / `web_search` / `web_fetch` / `revert_turn`，另有 `load_skill` / `save_memory` / `recall_memory` / `browser_*`。MCP 工具动态注册为 `mcp__{server}__{tool}`。
 
-`spawn_agent` 只在 `Main` 注入 `ReadOnlyExplorer` 之后才注册（`ToolRegistry.setSubAgentSpawner`），没注入时不出现在工具定义里。它派一个 `AgentRole.EXPLORER` 子 Agent，工具白名单硬编码为 `read_file` / `list_dir` / `glob_files` / `grep_code`——**不含 `spawn_agent` 本身，递归防护只靠这个白名单，没有深度计数器**。子 Agent 与主 Agent 共享同一个 ToolRegistry（PathGuard 照常生效），但有独立 `conversationHistory`，中间过程不回流，只返回摘要。硬轮数上限 12。
+`spawn_agent` 和 `recall_memory` 都是条件注册，但注入点不同，导致可用范围不同：
+
+- `recall_memory` 由 **Agent 构造器**注入（`Agent.java:81` / `PlanExecuteAgent.java:164`），只要建了 Agent 就有；裸 `new ToolRegistry()`（测试里常见）没有它。
+- `spawn_agent` 只在 **`Main` 交互式启动路径**注入（`Main.java:321`）。所以**微信通道 / Runtime API / TUI / headless 都拿不到它**——那不是 bug，是没接线。要在这些入口启用，得在各自的启动路径上也调 `setSubAgentSpawner`。
+
+没注入时工具不出现在 `getToolDefinitions()` 里，模型看不见就不会调用，不需要在提示词里解释「此工具当前不可用」。它派一个 `AgentRole.EXPLORER` 子 Agent，工具白名单硬编码为 `read_file` / `list_dir` / `glob_files` / `grep_code`——**不含 `spawn_agent` 本身，递归防护只靠这个白名单，没有深度计数器**。子 Agent 与主 Agent 共享同一个 ToolRegistry（PathGuard 照常生效），但有独立 `conversationHistory`，中间过程不回流，只返回摘要。硬轮数上限 12。
 
 子 Agent 可以跑在和主 Agent 不同的模型上：`/config subagent --provider glm --model glm-4.5-air` 写进 `config.json` 的 `subAgent` 段，`Main.resolveSubAgentClient()` 每次派生时重新解析（改完下次即生效）。provider 与 model 都填了才启用，构造失败静默回退主模型。`--base-url` 单独可配，用于同一 provider 有多条计费通道的情况——`GLMClient` 默认把非 `glm-5v*` 的模型路由到 Coding Plan 端点，走标准推理端点的资源包需要显式指定 `https://open.bigmodel.cn/api/paas/v4`。
 
@@ -149,6 +176,8 @@ Provider 相关的坑：
 
 ### MCP
 
+客户端是 **dual-era**：连接先发 `server/discover` 探测,谈成走 modern(`2026-07-28`,**无 initialize 握手**,版本与身份随每个请求的 `_meta` 走),失败回落 legacy(`2025-03-26` 握手)。判据是错误的种类:`-32022` 说明对面是 modern server 只是版本没谈拢,要从 `data.supported` 挑一个继续 modern,**不能**回落;`-32601` 之类或超时才是 legacy。别改成只实现 modern——规范里「modern 客户端 + legacy server」是明确失败的。modern 下 `_meta` 由 `McpClient.request()` 统一注入,新方法必须走这个出口。探测超时默认 5 秒(`paicli.mcp.discover.timeout.seconds`)。
+
 配置合并用户级 `~/.paicli/mcp.json` 与项目级 `.paicli/mcp.json`；`${VAR}` 可取系统环境变量、系统属性、项目 `.env`、用户 `~/.env`。检测到 `STEP_API_KEY` 时自动内置 `step_search` 远程 MCP（显式同名配置优先）。
 
 启动期 MCP 不阻塞首屏：最多等 8 秒（`PAICLI_MCP_STARTUP_WAIT_SECONDS` / `-Dpaicli.mcp.startup.wait.seconds`），超时后保留 `STARTING` 并后台继续初始化。
@@ -159,12 +188,13 @@ Provider 相关的坑：
 
 | 改动 | 必须一起改 |
 |------|------------|
-| 命令入口 | `CliCommandParser.CommandType` 枚举 + `parse()` **和** `Main.java:405` 的 switch **和** `Main.slashCommandHints()`（漏第三处 = 命令能跑但补全/palette 里看不见）+ 测试 + `README.md` + `AGENTS.md` |
+| 命令入口 | `CliCommandParser.CommandType` 枚举 + `parse()` **和** `Main.java:417` 的 switch **和** `Main.slashCommandHints()`（漏第三处 = 命令能跑但补全/palette 里看不见）+ 测试 + `README.md` + `AGENTS.md` |
 | Plan 审阅交互 | `Main.java` + `PlanReviewInputParser.java` + 测试 + 手工验证（含 raw mode 和回退路径） |
 | 工具集 | `ToolRegistry.java` + Agent/PlanExecuteAgent/SubAgent 提示词 + 可能的 Planner 提示词 + 文档 |
 | 模型 / 接口 | 对应 `*Client.java` + `LlmClientFactory.java` + `.env.example` + 文档 |
 | Web / 搜索 | `web/` + `ToolRegistry` + `.env.example` + 文档 + 测试 |
-| Memory | `MemoryManager` + `LongTermMemory` + `TokenBudget` + 测试 + 文档 |
+| Memory | `MemoryManager` + `LongTermMemory` + `MemoryIndexBuilder` + `TokenBudget` + 测试 + 文档 |
+| 循环退出 / 安全阀 | `AgentBudget` + Agent/PlanExecuteAgent/SubAgent 三处 nudge 消费点 + 测试 + 文档（三条路径必须对称） |
 | HITL / 策略 | `policy/` + `ToolRegistry` + `HitlToolRegistry` + 提示词 + `.env.example` + 文档 + 测试 |
 | MCP | `mcp/` + `ToolRegistry` + HITL + `AuditLog` + 提示词 + 文档 + 测试 |
 

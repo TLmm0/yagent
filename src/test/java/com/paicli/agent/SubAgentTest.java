@@ -2,6 +2,8 @@ package com.paicli.agent;
 
 import com.paicli.llm.GLMClient;
 import com.paicli.llm.LlmClient;
+import com.paicli.runtime.CancellationContext;
+import com.paicli.runtime.CancellationToken;
 import com.paicli.tool.ToolRegistry;
 import org.junit.jupiter.api.Test;
 
@@ -26,6 +28,50 @@ class SubAgentTest {
     void shouldEnableToolsForExplorerRole() throws Exception {
         assertTrue(invokeShouldUseTools(new SubAgent("explorer", AgentRole.EXPLORER,
                 new GLMClient("test-key"), new ToolRegistry())));
+    }
+
+    /**
+     * 用户取消后，子 Agent 必须在进入下一轮前退出，不能一路跑到硬轮数上限。
+     *
+     * <p>回归用例：子 Agent 曾经完全不查 {@code CancellationContext}（主 Agent 查 2 处、
+     * 它查 0 处），Ctrl+C 之后卡在探索循环里的任务要跑满 12 轮才停。</p>
+     */
+    @Test
+    void shouldStopImmediatelyWhenCancelledBeforeIteration() {
+        CancellationToken token = CancellationContext.startRun();
+        try {
+            token.cancel();
+            SubAgent explorer = new SubAgent("test-explorer", AgentRole.EXPLORER,
+                    new NeverCalledClient(), new ToolRegistry());
+
+            AgentMessage result = explorer.execute(
+                    AgentMessage.task("main", "查一件事"), silentOut());
+
+            assertTrue(result.content().contains("已取消"), result.content());
+        } finally {
+            CancellationContext.clear(token);
+        }
+    }
+
+    /** 取消后 LLM 一次都不该被调用——被调到就说明取消检查在循环里的位置不对。 */
+    private static final class NeverCalledClient extends GLMClient {
+        private NeverCalledClient() {
+            super("test-key");
+        }
+
+        @Override
+        public ChatResponse chat(List<Message> messages, List<Tool> tools) {
+            throw new AssertionError("已取消后不应再调用 LLM");
+        }
+
+        @Override
+        public ChatResponse chat(List<Message> messages, List<Tool> tools, StreamListener listener) {
+            throw new AssertionError("已取消后不应再调用 LLM");
+        }
+    }
+
+    private static PrintStream silentOut() {
+        return new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
     }
 
     /**

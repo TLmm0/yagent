@@ -32,12 +32,14 @@ import static org.junit.jupiter.api.Assertions.*;
 class McpServerManagerTest {
 
     private MockWebServer webServer;
+    private java.util.Queue<MockResponse> pendingResponses;
     private ToolRegistry registry;
     private McpServerManager manager;
 
     @BeforeEach
     void setUp(@TempDir Path tempDir) throws IOException {
         webServer = new MockWebServer();
+        installIdEchoingDispatcher();
         webServer.start();
         registry = new ToolRegistry();
         // 用空 config loader 占位，单独把 server 直接放进 manager（避开真实文件读取）
@@ -125,9 +127,10 @@ class McpServerManagerTest {
      */
     @Test
     void boundedStartupWaitReturnsWhileSlowServerContinuesStarting() throws Exception {
-        webServer.enqueue(new MockResponse()
+        enqueueDiscoverUnsupported();
+        enqueue(new MockResponse()
                 .setHeader("Content-Type", "application/json")
-                .setBody("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-03-26\"}}")
+                .setBody("{\"jsonrpc\":\"2.0\",\"id\":__ID__,\"result\":{\"protocolVersion\":\"2025-03-26\"}}")
                 .setBodyDelay(3, TimeUnit.SECONDS));
 
         loadServersFromMap(Map.of("slow", httpConfig(webServer)));
@@ -170,8 +173,9 @@ class McpServerManagerTest {
      */
     @Test
     void restartReregistersToolsAfterFailure() throws Exception {
-        // 第一次启动：失败（401）
-        webServer.enqueue(new MockResponse().setResponseCode(401));
+        // 第一次启动：失败（401）。探测和握手两次请求都会被拒。
+        enqueue(new MockResponse().setResponseCode(401));
+        enqueue(new MockResponse().setResponseCode(401));
 
         loadServersFromMap(Map.of("demo", httpConfig(webServer)));
         manager.startAll();
@@ -220,47 +224,99 @@ class McpServerManagerTest {
 
     // ---- helpers ----
 
+    /**
+     * 仍按 FIFO 取预排响应，但把响应体里的 {@code __ID__} 换成本次请求真实的 JSON-RPC id。
+     *
+     * <p>原来响应体把 id 写死成 1/2/3/4，恰好和当时的请求顺序对上。客户端一旦多发一个请求
+     * （dual-era 的 server/discover 探测就是），id 全体错位，响应会被
+     * {@code JsonRpcClient} 当作无主消息丢弃，症状是所有请求超时——排查成本远高于回显 id。</p>
+     */
+    private void installIdEchoingDispatcher() {
+        final java.util.Queue<MockResponse> queued = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        this.pendingResponses = queued;
+        webServer.setDispatcher(new okhttp3.mockwebserver.Dispatcher() {
+            @Override
+            public MockResponse dispatch(okhttp3.mockwebserver.RecordedRequest request) {
+                MockResponse response = queued.poll();
+                if (response == null) {
+                    return new MockResponse().setResponseCode(500);
+                }
+                String id = extractId(request.getBody().readUtf8());
+                String body = response.getBody() == null ? "" : response.getBody().readUtf8();
+                if (body.contains("__ID__")) {
+                    response.setBody(body.replace("__ID__", id));
+                } else {
+                    response.setBody(body);
+                }
+                return response;
+            }
+        });
+    }
+
+    private static String extractId(String requestBody) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\"id\"\\s*:\\s*(\\d+)").matcher(requestBody);
+        return m.find() ? m.group(1) : "0";
+    }
+
     private void enqueueInitialize() {
         enqueueInitialize(null);
     }
 
+    /**
+     * 客户端是 dual-era：握手前一定先发一次 server/discover 探测。
+     * 真实 legacy server 不认识这个方法，回 -32601，客户端据此回落握手。
+     * MockWebServer 是 FIFO 队列，漏排这一条会让后面所有响应整体错位。
+     */
+    private void enqueueDiscoverUnsupported() {
+        enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"jsonrpc\":\"2.0\",\"id\":__ID__,\"error\":"
+                        + "{\"code\":-32601,\"message\":\"method not found: server/discover\"}}"));
+    }
+
     private void enqueueInitialize(String capabilitiesJson) {
         String capabilities = capabilitiesJson == null ? "" : ",\"capabilities\":" + capabilitiesJson;
+        enqueueDiscoverUnsupported();
         // initialize 请求响应
-        webServer.enqueue(new MockResponse()
+        enqueue(new MockResponse()
                 .setHeader("Content-Type", "application/json")
                 .setHeader("Mcp-Session-Id", "session-test")
-                .setBody("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-03-26\"" + capabilities + "}}"));
+                .setBody("{\"jsonrpc\":\"2.0\",\"id\":__ID__,\"result\":{\"protocolVersion\":\"2025-03-26\"" + capabilities + "}}"));
         // initialized 通知（无 id），server 仍要返回 200，body 任意
-        webServer.enqueue(new MockResponse()
+        enqueue(new MockResponse()
                 .setHeader("Content-Type", "application/json")
                 .setBody(""));
     }
 
     private void enqueueToolsList(String toolJson) {
-        webServer.enqueue(new MockResponse()
+        enqueue(new MockResponse()
                 .setHeader("Content-Type", "application/json")
-                .setBody("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[" + toolJson + "]}}"));
+                .setBody("{\"jsonrpc\":\"2.0\",\"id\":__ID__,\"result\":{\"tools\":[" + toolJson + "]}}"));
     }
 
     private void enqueueResourcesList() {
-        webServer.enqueue(new MockResponse()
+        enqueue(new MockResponse()
                 .setHeader("Content-Type", "application/json")
                 .setBody("""
-                        {"jsonrpc":"2.0","id":3,"result":{"resources":[
+                        {"jsonrpc":"2.0","id":__ID__,"result":{"resources":[
                           {"uri":"file://README.md","name":"README.md","description":"docs","mimeType":"text/markdown"}
                         ]}}
                         """));
     }
 
     private void enqueuePromptsList() {
-        webServer.enqueue(new MockResponse()
+        enqueue(new MockResponse()
                 .setHeader("Content-Type", "application/json")
                 .setBody("""
-                        {"jsonrpc":"2.0","id":4,"result":{"prompts":[
+                        {"jsonrpc":"2.0","id":__ID__,"result":{"prompts":[
                           {"name":"review","title":"Review","description":"Review code"}
                         ]}}
                         """));
+    }
+
+    private void enqueue(MockResponse response) {
+        pendingResponses.add(response);
     }
 
     private static String toolJson(String name, String description) {

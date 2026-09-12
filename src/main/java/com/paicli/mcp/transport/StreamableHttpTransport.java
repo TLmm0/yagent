@@ -2,7 +2,7 @@ package com.paicli.mcp.transport;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.paicli.mcp.protocol.McpInitializeRequest;
+import com.paicli.mcp.protocol.McpProtocol;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -32,10 +32,19 @@ public class StreamableHttpTransport implements McpTransport {
     private final Map<String, String> headers;
     private final List<Consumer<JsonNode>> listeners = new CopyOnWriteArrayList<>();
     private volatile String sessionId;
+    /** 协商前先按 legacy 发；{@link #setProtocolVersion} 在探测完成后改写。 */
+    private volatile String protocolVersion = McpProtocol.LEGACY_VERSION;
 
     public StreamableHttpTransport(String url, Map<String, String> headers) {
         this.url = url;
         this.headers = headers == null ? Map.of() : Map.copyOf(headers);
+    }
+
+    @Override
+    public void setProtocolVersion(String protocolVersion) {
+        if (protocolVersion != null && !protocolVersion.isBlank()) {
+            this.protocolVersion = protocolVersion;
+        }
     }
 
     @Override
@@ -45,7 +54,7 @@ public class StreamableHttpTransport implements McpTransport {
                 .url(url)
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json, text/event-stream")
-                .header("MCP-Protocol-Version", McpInitializeRequest.PROTOCOL_VERSION)
+                .header("MCP-Protocol-Version", protocolVersion)
                 .post(body);
         headers.forEach(builder::header);
         if (sessionId != null && !sessionId.isBlank()) {
@@ -101,7 +110,7 @@ public class StreamableHttpTransport implements McpTransport {
         }
         Request.Builder builder = new Request.Builder()
                 .url(url)
-                .header("MCP-Protocol-Version", McpInitializeRequest.PROTOCOL_VERSION)
+                .header("MCP-Protocol-Version", protocolVersion)
                 .header("Mcp-Session-Id", sessionId)
                 .delete();
         headers.forEach(builder::header);

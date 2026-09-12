@@ -52,10 +52,48 @@ import java.util.Locale;
  */
 public class AgentBudget {
 
+    /**
+     * {@link #check()} 的判定结果。声明顺序即判定优先级——停滞排在 token 预算之前，
+     * 因为「原地打转」比「超预算」更有诊断价值：前者指向具体故障，后者只说明跑得久。
+     *
+     * <p>注意这四个值都不是循环的**主**退出条件。主退出条件是模型不再返回 tool_calls，
+     * 由 LLM 自己决定；这里只是防止异常情况下无限跑下去的保险阀。</p>
+     */
     public enum ExitReason {
+        /** 未触发任何保险阀，继续下一轮。 */
         WITHIN_BUDGET,
+
+        /**
+         * 累计 input + output token 超过 {@code tokenBudget}。
+         *
+         * <p><b>默认不启用</b>（{@code Integer.MAX_VALUE}）。长上下文模型配合套餐用户，
+         * 固定 token 墙会把正常的长任务掐死；CI、无人值守或严格成本控制场景用
+         * {@link #PROP_TOKEN_BUDGET} 显式开。</p>
+         */
         TOKEN_BUDGET_EXCEEDED,
+
+        /**
+         * 工具调用签名构成重复的循环节，判定为原地打转。
+         *
+         * <p><b>唯一默认生效的保险阀</b>，也是不设轮数上限之后的主要防护。判据不是
+         * 「跑了多少轮」而是「最近若干轮有没有构成周期」，所以 20 轮各不相同的正经任务
+         * 永不触发，而从第 3 轮开始交替打转的第 6 轮就会命中。详见
+         * {@link #recordToolCalls(java.util.List)}。</p>
+         *
+         * <p>返回这个值**不代表必须立刻收尾**：调用方应先用
+         * {@link #consumeStagnationNudge()} 提醒模型一次（每次 run 只提醒一次），
+         * 再次攒满循环节才真正走收尾。误杀比漏杀贵——正常的重试和轮询不该被当成死循环。</p>
+         */
         STAGNATION_DETECTED,
+
+        /**
+         * 迭代轮数达到 {@code hardMaxIterations}。
+         *
+         * <p><b>主循环默认不启用</b>（{@code UNLIMITED_ITERATIONS}），需显式配
+         * {@link #PROP_HARD_MAX_ITERATIONS}。容易混淆的是
+         * {@code ReadOnlyExplorer.MAX_ITERATIONS = 12}——那是**子 Agent** 的上限，
+         * 经 {@code setBudgetSupplier} 注入，和主循环无关。</p>
+         */
         HARD_ITERATION_LIMIT
     }
 

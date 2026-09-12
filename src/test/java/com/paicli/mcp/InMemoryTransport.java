@@ -24,8 +24,26 @@ public class InMemoryTransport implements McpTransport {
     private final List<JsonNode> sent = new ArrayList<>();
     private boolean closed;
 
+    private final java.util.Map<String, ObjectNode> errorHandlers = new java.util.LinkedHashMap<>();
+
     public InMemoryTransport handle(String method, Function<JsonNode, JsonNode> handler) {
         handlers.put(method, handler);
+        return this;
+    }
+
+    /**
+     * 让某个 method 返回 JSON-RPC error 而不是 result。
+     * 协议协商要靠错误码和 {@code data} 区分「对面是老 server」和「是新 server 但版本没谈拢」，
+     * 只能造 -32601 是测不出这个分支的。
+     */
+    public InMemoryTransport handleError(String method, int code, String message, JsonNode data) {
+        ObjectNode error = MAPPER.createObjectNode();
+        error.put("code", code);
+        error.put("message", message);
+        if (data != null) {
+            error.set("data", data);
+        }
+        errorHandlers.put(method, error);
         return this;
     }
 
@@ -47,6 +65,14 @@ public class InMemoryTransport implements McpTransport {
         ObjectNode response = MAPPER.createObjectNode();
         response.put("jsonrpc", "2.0");
         response.set("id", idNode);
+        ObjectNode presetError = errorHandlers.get(method);
+        if (presetError != null) {
+            response.set("error", presetError.deepCopy());
+            for (Consumer<JsonNode> listener : listeners) {
+                listener.accept(response);
+            }
+            return;
+        }
         if (handler == null) {
             ObjectNode error = response.putObject("error");
             error.put("code", -32601);

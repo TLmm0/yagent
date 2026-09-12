@@ -2,6 +2,7 @@ package com.paicli.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.paicli.mcp.protocol.McpProtocol;
 import com.paicli.mcp.protocol.McpToolDescriptor;
 import com.paicli.mcp.resources.McpResourceContent;
 import com.paicli.mcp.resources.McpResourceDescriptor;
@@ -16,11 +17,12 @@ class McpClientTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     /**
-     * 初始化要发握手请求，并在收到响应后补发 initialized 通知。
+     * 对 legacy server：先发 server/discover 探测，被拒后回落握手，并补发 initialized 通知。
      * 少发这条通知，不少 server 会一直不进入就绪态。
      */
     @Test
-    void initializeSendsHandshakeAndInitializedNotification() throws Exception {
+    void initializeProbesDiscoverThenFallsBackToLegacyHandshake() throws Exception {
+        // 不注册 server/discover：InMemoryTransport 会回 -32601，等价于老 server 不认识这个方法
         InMemoryTransport transport = new InMemoryTransport()
                 .handle("initialize", params -> MAPPER.createObjectNode());
         McpClient client = new McpClient("demo", transport);
@@ -28,11 +30,101 @@ class McpClientTest {
         client.initialize();
 
         List<JsonNode> sent = transport.sentMessages();
-        assertEquals(2, sent.size(), "initialize 需要发出请求 + initialized 通知");
-        assertEquals("initialize", sent.get(0).path("method").asText());
-        assertTrue(sent.get(0).has("id"), "初始化请求必须有 id");
-        assertEquals("notifications/initialized", sent.get(1).path("method").asText());
-        assertFalse(sent.get(1).has("id"), "initialized 是 notification，不应有 id");
+        assertEquals(3, sent.size(), "探测 + 握手请求 + initialized 通知");
+        assertEquals("server/discover", sent.get(0).path("method").asText());
+        assertEquals("initialize", sent.get(1).path("method").asText());
+        assertTrue(sent.get(1).has("id"), "初始化请求必须有 id");
+        assertEquals("notifications/initialized", sent.get(2).path("method").asText());
+        assertFalse(sent.get(2).has("id"), "initialized 是 notification，不应有 id");
+        assertEquals(McpProtocol.Era.LEGACY, client.era());
+        assertEquals(McpProtocol.LEGACY_VERSION, client.protocolVersion());
+        client.close();
+    }
+
+    /**
+     * 对 modern server：discover 谈成版本后<b>不再发 initialize</b>，
+     * 且此后每个请求的 params 都要带上 _meta（协议版本 + 客户端身份）。
+     * 漏带 _meta 的方法会被 modern server 单独拒掉，是只在运行时才暴露的错误。
+     */
+    @Test
+    void modernServerSkipsHandshakeAndStampsMetaOnEveryRequest() throws Exception {
+        InMemoryTransport transport = new InMemoryTransport()
+                .handle("server/discover", params -> readJson("""
+                        {"resultType":"complete",
+                         "supportedVersions":["2026-07-28"],
+                         "capabilities":{"tools":{},"resources":{}},
+                         "instructions":"use me wisely"}
+                        """))
+                .handle("tools/list", p -> readJson("""
+                        {"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}
+                        """));
+        McpClient client = new McpClient("demo", transport);
+
+        client.initialize();
+        client.listTools();
+
+        List<JsonNode> sent = transport.sentMessages();
+        assertEquals(2, sent.size(), "modern 不发 initialize，也没有 initialized 通知");
+        assertEquals("server/discover", sent.get(0).path("method").asText());
+        assertEquals("tools/list", sent.get(1).path("method").asText());
+
+        JsonNode meta = sent.get(1).path("params").path("_meta");
+        assertEquals(McpProtocol.MODERN_VERSION,
+                meta.path("io.modelcontextprotocol/protocolVersion").asText(),
+                "业务请求必须声明协议版本");
+        assertEquals("paicli",
+                meta.path("io.modelcontextprotocol/clientInfo").path("name").asText());
+
+        assertEquals(McpProtocol.Era.MODERN, client.era());
+        assertTrue(client.supportsResources(), "capabilities 应取自 DiscoverResult");
+        assertEquals("use me wisely", client.serverInstructions());
+        client.close();
+    }
+
+    /**
+     * 收到 -32022 说明对面认得新错误码，是 modern server 只是版本没谈拢——
+     * 这时要从 data.supported 里挑版本继续走 modern，而不是回落 legacy。
+     */
+    @Test
+    void unsupportedVersionErrorStaysModernWhenAVersionIsShared() throws Exception {
+        InMemoryTransport transport = new InMemoryTransport()
+                .handleError("server/discover",
+                        McpProtocol.ERROR_UNSUPPORTED_PROTOCOL_VERSION,
+                        "Unsupported protocol version",
+                        readJson("{\"supported\":[\"2026-07-28\",\"2099-01-01\"]}"))
+                .handle("tools/list", p -> readJson("{\"tools\":[]}"));
+        McpClient client = new McpClient("demo", transport);
+
+        client.initialize();
+        client.listTools();
+
+        List<JsonNode> sent = transport.sentMessages();
+        assertFalse(sent.stream().anyMatch(m -> "initialize".equals(m.path("method").asText())),
+                "-32022 不是老 server 的信号，不该回落握手");
+        assertEquals(McpProtocol.Era.MODERN, client.era());
+        assertEquals(McpProtocol.MODERN_VERSION, client.protocolVersion());
+        client.close();
+    }
+
+    /**
+     * 同样是 -32022，但没有任何共同版本时只能回落 legacy——那是唯一还可能连上的路径。
+     */
+    @Test
+    void unsupportedVersionErrorWithoutSharedVersionFallsBackToLegacy() throws Exception {
+        InMemoryTransport transport = new InMemoryTransport()
+                .handleError("server/discover",
+                        McpProtocol.ERROR_UNSUPPORTED_PROTOCOL_VERSION,
+                        "Unsupported protocol version",
+                        readJson("{\"supported\":[\"2099-01-01\"]}"))
+                .handle("initialize", p -> MAPPER.createObjectNode());
+        McpClient client = new McpClient("demo", transport);
+
+        client.initialize();
+
+        assertEquals(McpProtocol.Era.LEGACY, client.era());
+        assertTrue(transport.sentMessages().stream()
+                        .anyMatch(m -> "initialize".equals(m.path("method").asText())),
+                "没有共同版本时应回落握手");
         client.close();
     }
 
