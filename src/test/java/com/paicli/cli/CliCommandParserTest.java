@@ -615,4 +615,21 @@ class CliCommandParserTest {
         assertEquals(CliCommandParser.CommandType.SKILL_OFF, off.type());
         assertEquals("verbose-debug", off.payload());
     }
+
+    /**
+     * /balance 与别名 /quota 都要能解析。漏了 parse 这一处，命令能补全但一敲就报"未识别"。
+     */
+    @org.junit.jupiter.api.Test
+    void parsesBalanceCommandAndItsAlias() {
+        org.junit.jupiter.api.Assertions.assertEquals(
+                CliCommandParser.CommandType.BALANCE,
+                CliCommandParser.parse("/balance").type());
+        org.junit.jupiter.api.Assertions.assertEquals(
+                CliCommandParser.CommandType.BALANCE,
+                CliCommandParser.parse("/quota").type());
+        org.junit.jupiter.api.Assertions.assertEquals(
+                CliCommandParser.CommandType.BALANCE,
+                CliCommandParser.parse("  /BALANCE  ").type(),
+                "大小写和空白要归一");
+    }
 }

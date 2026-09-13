@@ -48,6 +48,27 @@ public class KimiClient extends AbstractOpenAiCompatibleClient {
         return "kimi";
     }
 
+    /** Kimi 的余额挂在 data 下，另给代金券/现金拆分。 */
+    @Override
+    public AccountBalance queryBalance() {
+        try {
+            com.fasterxml.jackson.databind.JsonNode root = BalanceHttp.get(
+                    "https://api.moonshot.cn/v1/users/me/balance", apiKey, BalanceHttp.Auth.BEARER);
+            com.fasterxml.jackson.databind.JsonNode data = root.path("data");
+            if (data.isMissingNode() || data.isNull()) {
+                return AccountBalance.error("kimi", "响应里没有 data");
+            }
+            com.fasterxml.jackson.databind.JsonNode available = data.has("available_balance")
+                    ? data.path("available_balance")
+                    : data.path("total_balance");
+            String detail = "  现金: " + data.path("cash_balance").asText("?")
+                    + "\n  代金券: " + data.path("voucher_balance").asText("?");
+            return AccountBalance.amount("kimi", available.asText("?") + " CNY", detail);
+        } catch (Exception e) {
+            return AccountBalance.error("kimi", e.getMessage() == null ? "未知错误" : e.getMessage());
+        }
+    }
+
     @Override
     public int maxContextWindow() {
         return 256_000;

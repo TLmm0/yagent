@@ -70,6 +70,31 @@ public class DeepSeekClient extends AbstractOpenAiCompatibleClient {
         return "deepseek";
     }
 
+    /** DeepSeek 给真金额，且把赠金和充值分开列——快用完时这个拆分决定要不要充值。 */
+    @Override
+    public AccountBalance queryBalance() {
+        try {
+            com.fasterxml.jackson.databind.JsonNode root = BalanceHttp.get(
+                    "https://api.deepseek.com/user/balance", apiKey, BalanceHttp.Auth.BEARER);
+            com.fasterxml.jackson.databind.JsonNode infos = root.path("balance_infos");
+            if (!infos.isArray() || infos.isEmpty()) {
+                return AccountBalance.error("deepseek", "响应里没有 balance_infos");
+            }
+            com.fasterxml.jackson.databind.JsonNode info = infos.get(0);
+            String currency = info.path("currency").asText("CNY");
+            String total = info.path("total_balance").asText("?");
+            String summary = total + " " + currency;
+            if (!root.path("is_available").asBoolean(true)) {
+                summary += "（账户当前不可用）";
+            }
+            String detail = "  赠金: " + info.path("granted_balance").asText("?") + " " + currency
+                    + "\n  充值: " + info.path("topped_up_balance").asText("?") + " " + currency;
+            return AccountBalance.amount("deepseek", summary, detail);
+        } catch (Exception e) {
+            return AccountBalance.error("deepseek", e.getMessage() == null ? "未知错误" : e.getMessage());
+        }
+    }
+
     @Override
     public int maxContextWindow() {
         return 1_000_000;

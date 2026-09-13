@@ -43,6 +43,7 @@ final class CliCommandParser {
         BETTER_HARNESS,
         CONFIG,
         BUDGET,
+        BALANCE,
         EXPORT
     }
 
@@ -181,6 +182,11 @@ final class CliCommandParser {
 
         if (trimmed.equalsIgnoreCase("/budget")) {
             return new ParsedCommand(CommandType.BUDGET, null);
+        }
+
+        if (trimmed.equalsIgnoreCase("/balance")
+                || trimmed.equalsIgnoreCase("/quota")) {
+            return new ParsedCommand(CommandType.BALANCE, null);
         }
 
         if (trimmed.regionMatches(true, 0, "/budget ", 0, 8)) {

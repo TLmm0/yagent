@@ -78,6 +78,12 @@ grep 'run finished' ~/.paicli/logs/paicli.log | grep -o 'iterations=[0-9]*' | so
 
 子 Agent 的中间过程不回流主 Agent 的 conversationHistory，但交互式启动路径会把它的执行过程打到终端（`ReadOnlyExplorer.setOutputSupplier(renderer::stream)`，`Main.java` 注入）。必须走 `Renderer.stream()` 而不是裸 `System.out`，否则会和 JLine 托管的滚动区域打架；默认值是空流，非交互入口（微信 / Runtime API / headless）不要改。
 
+`/balance`（别名 `/quota`）查当前 provider 的余额或配额，走 `LlmClient.queryBalance()`，默认实现返回「不支持」。**各家给的量不是一回事，展示层不要抹平**：DeepSeek `/user/balance`、Kimi `/v1/users/me/balance`、StepFun `/v1/accounts` 给金额；智谱 `/api/monitor/usage/quota/limit` 只给配额（套餐制下不存在「余额」这个量），且鉴权是 **key 原样放 Authorization，不带 Bearer 前缀**（写成 Bearer 会 401，和没配 key 的症状分不开）；Anthropic / 讯飞等没有公开接口，必须落在 `UNSUPPORTED` 而不是 `ERROR`——渲染成失败会让用户以为是自己配错了。实现必须自己吞掉网络异常转成 `AccountBalance.error`，不能让一次查询把交互主循环炸掉。
+
+每轮任务结束后会打一行当前资源包余量（`Main.printRemainingQuota`），`-Dpaicli.quota.after.turn=false` / `PAICLI_QUOTA_AFTER_TURN=false` 关闭。**只在一轮任务结束时查一次，不是每次 LLM 调用**——一个 ReAct 任务可能转二十轮。查询走独立守护线程且硬上限 2 秒（`BalanceHttp` 自己的 10 秒超时是按 `/balance` 命令定的，用户主动等结果时可以久一点），超时或失败一律静默：这是附带信息，不该在每轮结尾刷红字。
+
+智谱那条端点是实测挑出来的，别换：`/api/monitor/usage/quota/limit` 只服务 Coding Plan 订阅用户，资源包用户会收到「当前用户不存在coding plan」；`/api/biz/account/query-customer-account-report` 只给现金余额，资源包用户恒为 0；`getTokenMagnitude` 给的是商品面额不是本人余量；`/api/biz/customer/accountSet` 直接回「APIKey not allow access」。只有 `/api/biz/tokenAccounts/list/my` 既认 API Key 又给本人资源包余量，按 `suitableModel` 匹配当前模型（账户下常有多个不同模型的包，加总显示会让人以为当前模型还有很多额度）。
+
 MCP 动态工具：`mcp__{server}__{tool}`（+ resources 虚拟工具）
 
 MCP 客户端是 **dual-era**：连接时先发 `server/discover` 探测，谈成就走 modern 协议（`2026-07-28`，**无 initialize 握手**，协议版本与 clientInfo 随每个请求的 `_meta` 走，HTTP 另带 `MCP-Protocol-Version` header）；探测失败回落 legacy（`2025-03-26`，`initialize` + `notifications/initialized`）。判据是**错误的种类而不是有没有错**：`-32022`（`UnsupportedProtocolVersionError`）说明对面是 modern server 只是版本没谈拢，应从 `data.supported` 挑一个继续走 modern，**不能**回落；其他错误（典型 `-32601`）或超时才判定 legacy。不要改成只实现 modern——规范兼容矩阵里「modern 客户端 + legacy server」是明确失败的，而生态里绝大多数 server 仍是 legacy。探测超时默认 5 秒（`paicli.mcp.discover.timeout.seconds` / `PAICLI_MCP_DISCOVER_TIMEOUT_SECONDS`），必须显著短于 initialize 超时——它是每个 legacy server 都要白等一次的固定开销。modern 形态下 `_meta` 由 `McpClient.request()` 统一注入，新增请求方法必须走这个出口，绕过去的方法会被 modern server 单独拒掉且只在运行时暴露。

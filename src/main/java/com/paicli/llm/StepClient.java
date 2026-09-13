@@ -45,6 +45,23 @@ public class StepClient extends AbstractOpenAiCompatibleClient {
         return "step";
     }
 
+    /** 阶跃星辰把余额放在顶层，现金/代金券分列。 */
+    @Override
+    public AccountBalance queryBalance() {
+        try {
+            com.fasterxml.jackson.databind.JsonNode root = BalanceHttp.get(
+                    "https://api.stepfun.com/v1/accounts", apiKey, BalanceHttp.Auth.BEARER);
+            if (root.has("error")) {
+                return AccountBalance.error("step", root.path("error").path("message").asText("查询被拒绝"));
+            }
+            String detail = "  现金: " + root.path("total_cash_balance").asText("?")
+                    + "\n  代金券: " + root.path("total_voucher_balance").asText("?");
+            return AccountBalance.amount("step", root.path("balance").asText("?") + " CNY", detail);
+        } catch (Exception e) {
+            return AccountBalance.error("step", e.getMessage() == null ? "未知错误" : e.getMessage());
+        }
+    }
+
     @Override
     public int maxContextWindow() {
         return 256_000;

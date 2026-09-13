@@ -16,6 +16,23 @@ public interface LlmClient {
 
     String getProviderName();
 
+    /**
+     * 查询该 provider 的账户余额或用量配额。
+     *
+     * <p>默认返回「不支持」——<b>绝大多数 provider 确实没有公开这个接口</b>（Anthropic、讯飞等），
+     * 这是常态而不是异常，所以默认值不是抛异常也不是返回 null。</p>
+     *
+     * <p>覆写时注意各家给的量不是一回事：DeepSeek / Kimi / StepFun 给金额，
+     * 智谱只给配额（套餐制下不存在「余额」这个量）。用 {@link AccountBalance.Kind} 如实标注，
+     * 不要为了展示统一把配额硬说成金额。</p>
+     *
+     * <p>实现必须自己吞掉网络异常并转成 {@link AccountBalance#error}：
+     * 这是用户敲命令时同步调用的，不该让一次查询失败把交互主循环炸掉。</p>
+     */
+    default AccountBalance queryBalance() {
+        return AccountBalance.unsupported(getProviderName());
+    }
+
     default int maxContextWindow() {
         return 128_000;
     }
