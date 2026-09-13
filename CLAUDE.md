@@ -138,7 +138,7 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
 - `recall_memory` 由 **Agent 构造器**注入（`Agent.java:81` / `PlanExecuteAgent.java:164`），只要建了 Agent 就有；裸 `new ToolRegistry()`（测试里常见）没有它。
 - `spawn_agent` 只在 **`Main` 交互式启动路径**注入（`Main.java:321`）。所以**微信通道 / Runtime API / TUI / headless 都拿不到它**——那不是 bug，是没接线。要在这些入口启用，得在各自的启动路径上也调 `setSubAgentSpawner`。
 
-没注入时工具不出现在 `getToolDefinitions()` 里，模型看不见就不会调用，不需要在提示词里解释「此工具当前不可用」。它派一个 `AgentRole.EXPLORER` 子 Agent，工具白名单硬编码为 `read_file` / `list_dir` / `glob_files` / `grep_code`——**不含 `spawn_agent` 本身，递归防护只靠这个白名单，没有深度计数器**。子 Agent 与主 Agent 共享同一个 ToolRegistry（PathGuard 照常生效），但有独立 `conversationHistory`，中间过程不回流，只返回摘要。硬轮数上限 12。
+没注入时工具不出现在 `getToolDefinitions()` 里，模型看不见就不会调用，不需要在提示词里解释「此工具当前不可用」。它派一个 `AgentRole.EXPLORER` 子 Agent，工具白名单硬编码为 `read_file` / `list_dir` / `glob_files` / `grep_code`——**不含 `spawn_agent` 本身，递归防护只靠这个白名单，没有深度计数器**。子 Agent 与主 Agent 共享同一个 ToolRegistry（PathGuard 照常生效），但有独立 `conversationHistory`，中间过程不回流，只返回摘要。**「不回流」指的是不进主 Agent 的上下文，不等于不给人看**：交互式路径通过 `ReadOnlyExplorer.setOutputSupplier(renderer::stream)` 把执行过程（思考、工具调用、输出）打到终端，非交互入口（微信 / Runtime API / headless / 测试）保持静默空流。打印不改变返回值，交付物仍然只有摘要。硬轮数上限 12。
 
 子 Agent 可以跑在和主 Agent 不同的模型上：`/config subagent --provider glm --model glm-4.5-air` 写进 `config.json` 的 `subAgent` 段，`Main.resolveSubAgentClient()` 每次派生时重新解析（改完下次即生效）。provider 与 model 都填了才启用，构造失败静默回退主模型。`--base-url` 单独可配，用于同一 provider 有多条计费通道的情况——`GLMClient` 默认把非 `glm-5v*` 的模型路由到 Coding Plan 端点，走标准推理端点的资源包需要显式指定 `https://open.bigmodel.cn/api/paas/v4`。
 
@@ -204,6 +204,7 @@ Provider 相关的坑：
 - **只有一道压缩**：`ConversationHistoryCompactor` 压 `conversationHistory`，也就是真正发给 LLM 的消息列表。自动阈值按 `window - 20k - 13k` 预留摘要输出和缓冲。曾经并存的短期记忆「记事本」及其 `ContextCompressor` 已于 2026-09-07 删除——它是模型看不见的副本，压它不减少任何 input token。
 - **微信通道无审批面板**：必须走非交互式默认拒绝策略——只读工具默认允许，`execute_command` 精确命中白名单，`mcp__*` 命中 MCP 白名单，`revert_turn` 和浏览器会话切换默认拒绝。
 - **Plan 审阅按键**：`Enter` 执行 / `Ctrl+O` 展开 / `ESC` 取消 / `I` 补充重规划；方向键不能被误判为 ESC。
+- **退出与取消**：提示符处 Ctrl+C 连击两次退出（`Main.classifyInterrupt()`，缓冲区非空时只清空输入，不计连击），Ctrl+D 一次退出。任务执行中 ESC 是优雅取消，Ctrl+C 走 SIGINT 硬杀——后者靠 `paicli-terminal-restore` shutdown hook 恢复终端属性，别删。
 - **浏览器**：已知 URL 先 `web_fetch`，SPA / 防爬墙才 fallback 到 Chrome DevTools MCP；读取优先 `take_snapshot` 而非 `take_screenshot`；公开页面不要提前切 shared 模式。
 - **不提交** `.env` / 真实 API Key / `target/` 产物。
 - **仓库根的 `demo/` `demo-*/` `landing/` `ppt/` `poster/` `output/` `img/` `tools/` 是演示与物料产物，不参与构建**（根 `pom.xml` 无 `<modules>`）。`demo/` 自带独立 pom，别在里面跑根项目的命令。

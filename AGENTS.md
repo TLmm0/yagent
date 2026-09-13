@@ -76,6 +76,8 @@ grep 'run finished' ~/.paicli/logs/paicli.log | grep -o 'iterations=[0-9]*' | so
 
 代码库理解默认走 Claude Code 式实时探索：`glob_files` 找候选文件、`grep_code` 精确定位符号或字符串、`read_file` 按需读取具体行段。`grep_code` 优先使用本机 `ripgrep`，不可用时回退到 Java 扫描；结果受 `max_results` / `head_limit` / `max_chars` 预算约束，返回 `partial: true` 或 `suggested_reads` 时应继续缩小搜索范围或按建议读取行段。**不提供向量/语义检索**：RAG 相关能力（`search_code` 工具、`/index` `/search` `/graph` 命令、`rag` 包、Embedding 配置）已于 2026-08-31 整体下线。索引天然滞后于代码改动，且与实时探索职责重叠；需要理解代码库时靠多轮 `glob_files` / `grep_code` / `read_file` 迭代，不要重新引入索引层。
 
+子 Agent 的中间过程不回流主 Agent 的 conversationHistory，但交互式启动路径会把它的执行过程打到终端（`ReadOnlyExplorer.setOutputSupplier(renderer::stream)`，`Main.java` 注入）。必须走 `Renderer.stream()` 而不是裸 `System.out`，否则会和 JLine 托管的滚动区域打架；默认值是空流，非交互入口（微信 / Runtime API / headless）不要改。
+
 MCP 动态工具：`mcp__{server}__{tool}`（+ resources 虚拟工具）
 
 MCP 客户端是 **dual-era**：连接时先发 `server/discover` 探测，谈成就走 modern 协议（`2026-07-28`，**无 initialize 握手**，协议版本与 clientInfo 随每个请求的 `_meta` 走，HTTP 另带 `MCP-Protocol-Version` header）；探测失败回落 legacy（`2025-03-26`，`initialize` + `notifications/initialized`）。判据是**错误的种类而不是有没有错**：`-32022`（`UnsupportedProtocolVersionError`）说明对面是 modern server 只是版本没谈拢，应从 `data.supported` 挑一个继续走 modern，**不能**回落；其他错误（典型 `-32601`）或超时才判定 legacy。不要改成只实现 modern——规范兼容矩阵里「modern 客户端 + legacy server」是明确失败的，而生态里绝大多数 server 仍是 legacy。探测超时默认 5 秒（`paicli.mcp.discover.timeout.seconds` / `PAICLI_MCP_DISCOVER_TIMEOUT_SECONDS`），必须显著短于 initialize 超时——它是每个 legacy server 都要白等一次的固定开销。modern 形态下 `_meta` 由 `McpClient.request()` 统一注入，新增请求方法必须走这个出口，绕过去的方法会被 modern server 单独拒掉且只在运行时暴露。
@@ -147,6 +149,8 @@ src/main/java/com/paicli/
 - 默认 CLI 启动路径应尽早建立 `Terminal -> LineReader -> Renderer`，启动 Banner、模型加载、MCP 启动、Skill summary、ReAct 提示和退出提示都应走 `Renderer.stream()`；除 fatal bootstrap / runtime API / legacy TUI 降级外，不要在交互主路径新增裸 `System.out.println`。
 - 启动期 MCP 不得阻塞首屏：CLI 默认最多等待 8 秒（`PAICLI_MCP_STARTUP_WAIT_SECONDS` / `-Dpaicli.mcp.startup.wait.seconds` 可调），超时后保留未完成 server 为 `STARTING` 并后台继续初始化；`/mcp` 查看最新状态。
 - `LineReader` 使用 `PaiCliHighlighter` 做输入实时高亮：slash 命令、`@` 引用、`@image:`、`@clipboard`、敏感词和明显危险 shell 片段会在编辑阶段被标记；不要把这类视觉提示混入最终提交文本。
+- 提示符处的 Ctrl+C 是**连击退出**：缓冲区非空时清空输入；空输入下第一次提示「再按一次 Ctrl+C 退出」，连续第二次才走和 Ctrl+D 相同的退出路径。判定逻辑抽在 `Main.classifyInterrupt()`，改动要同步 `MainInterruptExitTest`。不要改成一按就退——Ctrl+C 的肌肉记忆是「取消当前动作」，误触会连带丢掉整段 conversationHistory。
+- 任务执行期间 `enterRawMode()` 保留 `ISIG`，此时 Ctrl+C 是 SIGINT 直接终止 JVM，恢复终端属性的 `finally` 不会执行。`Main` 在建好 terminal 后注册了 `paicli-terminal-restore` shutdown hook 兜底，**删掉它会让用户的终端在这条路径上被留在不回显状态**。任务执行中的优雅取消是 ESC，不是 Ctrl+C。
 - `LineReader` 使用 `PaiCliCompleter` 做上下文补全：`/model` provider、`/mcp` 子命令与 server、`/skill` 子命令与 skill name、`/task` / `/browser` / `/snapshot` 子命令、`@image:` 本地路径、本地 `@path` 和 MCP resource `@server:uri` 引用都应从同一个 completer 出口维护。
 - 普通用户输入进入 Agent 前会先展开 MCP resource mention，再由 `LocalPathMentionExpander` 展开本地 `@path`：文件会内联为 `<file>` 块，目录会内联为 `<directory>` 列表；绝对路径或符号链接逃逸项目根时保持原文不展开。
 - `LineReader` 使用 `PaiCliHistory` 持久化输入历史到 `~/.paicli/history/input.history`；如果 `paicli.history.file` / `PAICLI_HISTORY_FILE` 指向目录，也会自动使用该目录下的 `input.history`，避免把目录当文件读；默认忽略空白、重复、明显密钥/Bearer、base64 图片和超长输入，用户可用 `/history clear` 清空本机输入历史。

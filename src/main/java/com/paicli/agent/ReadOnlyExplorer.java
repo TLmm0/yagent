@@ -44,13 +44,30 @@ public final class ReadOnlyExplorer implements SubAgentSpawner {
 
     private static final int STAGNATION_WINDOW = 3;
 
-    /** 子 Agent 的输出不进主 transcript，丢到空流里；它的交付物只有返回的摘要。 */
+    /**
+     * 默认输出目标：空流。
+     *
+     * <p>子 Agent 的中间过程不回流到主 Agent 的 conversationHistory——这一点永远成立，
+     * 它的交付物只有返回的摘要。但「不进模型上下文」和「不给人看」是两件事：
+     * 交互式启动路径会通过 {@link #setOutputSupplier} 换成 {@code Renderer.stream()}，
+     * 让用户能看见它转了几轮、调了哪些工具。</p>
+     *
+     * <p>非交互入口（微信通道 / Runtime API / headless / 测试）保持空流：
+     * 那些地方要么没有终端，要么输出会污染协议流。</p>
+     */
     private static final PrintStream SILENT = new PrintStream(OutputStream.nullOutputStream(),
             true, StandardCharsets.UTF_8);
 
     private final Supplier<LlmClient> llmClientSupplier;
     private final ToolRegistry toolRegistry;
     private final AtomicLong sequence = new AtomicLong();
+
+    /**
+     * 每次派生时重新取流，而不是构造期捕获一个 PrintStream——理由和
+     * {@link #llmClientSupplier} 相同：renderer 的生命周期不由本类掌握，
+     * 捕获实例会在 renderer 被替换后写进一个已经没人读的流里。
+     */
+    private volatile Supplier<PrintStream> outputSupplier = () -> SILENT;
 
     /**
      * 取 LlmClient 用 Supplier 而不是直接持有实例：用户可以用 {@code /model} 在会话中途换模型，
@@ -63,6 +80,16 @@ public final class ReadOnlyExplorer implements SubAgentSpawner {
 
     public ReadOnlyExplorer(LlmClient llmClient, ToolRegistry toolRegistry) {
         this(() -> llmClient, toolRegistry);
+    }
+
+    /**
+     * 把子 Agent 的执行过程写到指定流。交互式启动路径传 {@code renderer::stream}，
+     * 不调用则保持 {@link #SILENT}。
+     *
+     * <p>传 null 会恢复默认的空流，便于调用方在关闭 renderer 时摘掉引用。</p>
+     */
+    public void setOutputSupplier(Supplier<PrintStream> outputSupplier) {
+        this.outputSupplier = outputSupplier == null ? () -> SILENT : outputSupplier;
     }
 
     @Override
@@ -83,7 +110,9 @@ public final class ReadOnlyExplorer implements SubAgentSpawner {
 
         try (ModelContext.Scope ignored =
                      ModelContext.bind(llmClient.getProviderName(), llmClient.getModelName())) {
-            AgentMessage result = explorer.execute(AgentMessage.task("main", task), SILENT);
+            PrintStream out = outputSupplier.get();
+            AgentMessage result = explorer.execute(
+                    AgentMessage.task("main", task), out == null ? SILENT : out);
             if (result.type() == AgentMessage.Type.ERROR) {
                 log.warn("[{}] exploration failed: {}", name, result.content());
                 return "子 Agent 探索失败: " + result.content();

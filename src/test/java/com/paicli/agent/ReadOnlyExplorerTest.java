@@ -41,6 +41,78 @@ class ReadOnlyExplorerTest {
     }
 
     /**
+     * 不注入输出流时必须保持静默。
+     *
+     * <p>微信通道 / Runtime API / headless 没有终端，stdio 场景下多写一个字节还会污染协议流，
+     * 所以默认值不能是 System.out —— 这条守的是「默认安全」。</p>
+     */
+    @Test
+    void subAgentStaysSilentUntilAnOutputStreamIsInjected(@TempDir Path tempDir) {
+        RecordingClient llm = new RecordingClient(List.of(
+                new LlmClient.ChatResponse("assistant", "查完了。", null, 10, 5)));
+        ToolRegistry registry = new ToolRegistry();
+        registry.setProjectPath(tempDir.toString());
+
+        java.io.ByteArrayOutputStream captured = new java.io.ByteArrayOutputStream();
+        java.io.PrintStream original = System.out;
+        System.setOut(new java.io.PrintStream(captured, true, java.nio.charset.StandardCharsets.UTF_8));
+        try {
+            new ReadOnlyExplorer(llm, registry).explore("这个项目的记忆存在哪");
+        } finally {
+            System.setOut(original);
+        }
+
+        assertEquals("", captured.toString(java.nio.charset.StandardCharsets.UTF_8),
+                "没注入输出流时子 Agent 不应往 stdout 写任何东西");
+    }
+
+    /**
+     * 注入之后，子 Agent 的执行过程要落到那个流上。
+     *
+     * <p>上下文隔离说的是「中间过程不回流到主 Agent 的 conversationHistory」，
+     * 不是「不给人看」。两者独立：这里写出去的字节不进任何模型的上下文。</p>
+     */
+    @Test
+    void injectedStreamReceivesSubAgentProgress(@TempDir Path tempDir) {
+        RecordingClient llm = new RecordingClient(List.of(
+                new LlmClient.ChatResponse("assistant", "记忆存在 memory 目录下。", null, 10, 5)));
+        ToolRegistry registry = new ToolRegistry();
+        registry.setProjectPath(tempDir.toString());
+
+        java.io.ByteArrayOutputStream captured = new java.io.ByteArrayOutputStream();
+        ReadOnlyExplorer explorer = new ReadOnlyExplorer(llm, registry);
+        explorer.setOutputSupplier(() ->
+                new java.io.PrintStream(captured, true, java.nio.charset.StandardCharsets.UTF_8));
+
+        String summary = explorer.explore("这个项目的记忆存在哪");
+
+        String printed = captured.toString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(printed.contains("explorer-"),
+                "输出要带子 Agent 名字，否则分不清是主 Agent 还是子 Agent 在说话，实际：" + printed);
+        assertTrue(printed.contains("记忆存在 memory 目录下"),
+                "子 Agent 的流式内容要落到注入的流上，实际：" + printed);
+        assertEquals("记忆存在 memory 目录下。", summary,
+                "打印不改变返回值：交付物仍然只有摘要");
+    }
+
+    /**
+     * 传 null 要退回静默，方便调用方在关掉 renderer 时摘掉引用而不是留一个悬空流。
+     */
+    @Test
+    void nullOutputSupplierFallsBackToSilence(@TempDir Path tempDir) {
+        RecordingClient llm = new RecordingClient(List.of(
+                new LlmClient.ChatResponse("assistant", "查完了。", null, 10, 5)));
+        ToolRegistry registry = new ToolRegistry();
+        registry.setProjectPath(tempDir.toString());
+
+        ReadOnlyExplorer explorer = new ReadOnlyExplorer(llm, registry);
+        explorer.setOutputSupplier(null);
+
+        assertEquals("查完了。", explorer.explore("随便问问"),
+                "摘掉输出流不应影响执行本身");
+    }
+
+    /**
      * 发给模型的工具定义只保留白名单内的。模型看不见的工具不会被想起来调用，
      * 这是比执行期拒绝更省 token 的一道。
      */
@@ -162,6 +234,17 @@ class ReadOnlyExplorerTest {
             ChatResponse response = responses.poll();
             if (response == null) {
                 throw new IOException("缺少预设响应");
+            }
+            // 真实 client 会把 reasoning/content 以 delta 推给 listener，SubAgentStreamRenderer
+            // 只认 delta。桩如果直接返回完整响应而不推 delta，渲染相关的断言会假绿——
+            // 看起来「没输出」，实际是桩没模拟流式。
+            if (listener != null) {
+                if (response.reasoningContent() != null && !response.reasoningContent().isEmpty()) {
+                    listener.onReasoningDelta(response.reasoningContent());
+                }
+                if (response.content() != null && !response.content().isEmpty()) {
+                    listener.onContentDelta(response.content());
+                }
             }
             return response;
         }

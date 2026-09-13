@@ -343,9 +343,11 @@ public class SubAgent {
 
                 streamRenderer.finish();
 
-                // 与 Agent 的 "ReAct run finished" 对称：子 Agent 的输出流去了空流，
-                // 屏幕上看不见它转了几轮，日志是唯一能拿到轮次分布的地方——
-                // 而这个分布正是定 ReadOnlyExplorer.MAX_ITERATIONS 的依据。
+                // 与 Agent 的 "ReAct run finished" 对称。交互式路径下输出流已接到
+                // Renderer.stream()（见 ReadOnlyExplorer.setOutputSupplier），屏幕上看得见轮次；
+                // 但非交互入口（微信 / Runtime API / headless / 测试）仍是空流，
+                // 那里日志是唯一能拿到轮次分布的地方——而这个分布正是定
+                // ReadOnlyExplorer.MAX_ITERATIONS 的依据。
                 // 两条日志都含 "run finished" 和 "iterations="，可以用同一条 grep 统计。
                 log.info("SubAgent run finished: name={}, role={}, iterations={}, inputTokens={}, "
                                 + "outputTokens={}, cachedInputTokens={}, reasoningChars={}, answerChars={}",

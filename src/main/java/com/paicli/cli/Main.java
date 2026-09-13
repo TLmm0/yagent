@@ -230,6 +230,18 @@ public class Main {
 
         try (Terminal terminal = TerminalBuilder.builder().system(true).dumb(true).build()) {
             refreshTerminalColumns(terminal);
+            // 任务执行期间会 enterRawMode() 监听 ESC，而 raw mode 保留 ISIG——此时按 Ctrl+C
+            // 是 SIGINT 直接终止 JVM，那几处恢复属性的 finally 根本不会执行，
+            // 用户的终端会被留在不回显、方向键失灵的状态。shutdown hook 是这条路径上
+            // 唯一还会跑的代码，所以把恢复挂在这里。
+            Attributes pristineAttributes = terminal.getAttributes();
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                try {
+                    terminal.setAttributes(pristineAttributes);
+                } catch (Exception ignored) {
+                    // 终端已经关掉或不可写，没有更好的兜底，也不该让退出因此失败
+                }
+            }, "paicli-terminal-restore"));
             TerminalHitlHandler terminalHitlHandler = new TerminalHitlHandler(false);
             SwitchableHitlHandler hitlHandler = new SwitchableHitlHandler(terminalHitlHandler);
             HitlToolRegistry hitlToolRegistry = new HitlToolRegistry(hitlHandler);
@@ -318,8 +330,13 @@ public class Main {
             hitlToolRegistry.setSkillRegistry(skillRegistry);
             hitlToolRegistry.setSkillContextBuffer(skillContextBuffer);
             // 注入后 spawn_agent 才会出现在工具定义里；三条执行路径共享同一个 registry，所以都能用。
-            hitlToolRegistry.setSubAgentSpawner(new com.paicli.agent.ReadOnlyExplorer(
-                    () -> resolveSubAgentClient(config, llmClientRef.get()), hitlToolRegistry));
+            com.paicli.agent.ReadOnlyExplorer subAgentSpawner = new com.paicli.agent.ReadOnlyExplorer(
+                    () -> resolveSubAgentClient(config, llmClientRef.get()), hitlToolRegistry);
+            // 子 Agent 的中间过程仍然不进主 Agent 的 conversationHistory（交付物只有摘要），
+            // 但在交互式路径下要让用户看见它转了几轮、调了哪些工具。走 Renderer.stream()
+            // 而不是裸 System.out，否则会和 JLine 托管的滚动区域打架。
+            subAgentSpawner.setOutputSupplier(renderer::stream);
+            hitlToolRegistry.setSubAgentSpawner(subAgentSpawner);
 
             ConversationLedger conversationLedger;
             try {
@@ -378,6 +395,11 @@ public class Main {
             bindCtrlVToClipboardImage(lineReader);
             bindEscToClearInput(lineReader);
 
+            // 连击退出的中间态：上一次 readLine 是否已经收到过一次「空输入 + Ctrl+C」。
+            // 用连击而不是一按就退，是因为 Ctrl+C 的肌肉记忆是「取消我正在做的事」；
+            // 一下就杀掉会话会连带丢掉整段 conversationHistory，误触代价远高于多按一次。
+            boolean exitArmed = false;
+
             while (true) {
                 refreshTerminalColumns(terminal);
                 PromptInput promptInput;
@@ -385,10 +407,20 @@ public class Main {
                     promptInput = readPromptInput(terminal, lineReader, renderer,
                             nextTaskUsePlanMode, spaciousPrompt);
                 } catch (UserInterruptException e) {
-                    continue;  // Ctrl+C 跳过
+                    InterruptAction action = classifyInterrupt(e.getPartialLine(), exitArmed);
+                    if (action == InterruptAction.EXIT) {
+                        break;  // 连续第二次 Ctrl+C，和 Ctrl+D 走同一条正常退出路径
+                    }
+                    exitArmed = action == InterruptAction.ARM_EXIT;
+                    if (exitArmed) {
+                        ui.println(AnsiStyle.subtle("(再按一次 Ctrl+C 退出，或输入 /exit)"));
+                    }
+                    continue;
                 } catch (EndOfFileException e) {
                     break;  // Ctrl+D 退出
                 }
+                // 只要成功读到一行（哪怕是空行），连击就断了
+                exitArmed = false;
                 if (renderer instanceof InlineRenderer inline) {
                     inline.clearAcceptedInput(promptInput.text());
                 }
@@ -2849,6 +2881,35 @@ public class Main {
         } catch (NumberFormatException ignored) {
             return Duration.ofSeconds(8);
         }
+    }
+
+    /** 提示符处收到 Ctrl+C 时该做什么。 */
+    enum InterruptAction {
+        /** 缓冲区里还有没提交的字：这一下只是清空输入。 */
+        CLEAR_INPUT,
+        /** 空输入下的第一次：提示一下，进入待退出状态。 */
+        ARM_EXIT,
+        /** 空输入下连续第二次：退出。 */
+        EXIT
+    }
+
+    /**
+     * Ctrl+C 的三态判定。
+     *
+     * <p>不做成「一按就退」，是因为 Ctrl+C 的肌肉记忆是「取消我正在做的事」而不是「结束会话」；
+     * 在 Agent CLI 里一下杀掉会连带丢整段 conversationHistory，误触的代价远高于多按一次。</p>
+     *
+     * <p>缓冲区非空时不计入连击：那种情况用户想清掉这行重打，不是想退出。所以
+     * 「打了半行 → Ctrl+C 清空 → Ctrl+C」只会 arm，不会直接退。</p>
+     *
+     * @param partialLine JLine 交回的未提交输入，可能为 null
+     * @param exitArmed   上一次是否已经是空输入下的 Ctrl+C
+     */
+    static InterruptAction classifyInterrupt(String partialLine, boolean exitArmed) {
+        if (partialLine != null && !partialLine.isBlank()) {
+            return InterruptAction.CLEAR_INPUT;
+        }
+        return exitArmed ? InterruptAction.EXIT : InterruptAction.ARM_EXIT;
     }
 
     static String normalizeLineEndings(String rawInput) {
