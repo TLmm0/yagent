@@ -167,7 +167,8 @@ public class Agent {
         TurnToolPolicy turnToolPolicy = TurnToolPolicy.fromUserInput(
                 submittedUserInput,
                 toolRegistry.isSharedBrowserSession(),
-                toolRegistry.hasAgentOwnedCurrentBrowserPage());
+                toolRegistry.hasAgentOwnedCurrentBrowserPage(),
+                hasPriorToolUse());
         pruneHistoricalImagePayloads();
         storeExplicitBrowserMemoryHint(submittedUserInput.text());
 
@@ -789,6 +790,25 @@ public class Agent {
             reasoningTranscript.append("\n\n");
         }
         reasoningTranscript.append(reasoningContent.trim());
+    }
+
+    /**
+     * 本轮之前这段会话里有没有真的调过工具。
+     *
+     * <p>判据是 conversationHistory 里存在过 assistant 的 tool_calls，也就是<b>执行事实</b>，
+     * 不是文本内容——所以读进来的文件正文、网页正文没法伪造出「之前调过工具」来放宽权限。
+     * 这一点和 TurnToolPolicy 只认 submittedUserInput 是同一条不变量。</p>
+     *
+     * <p>用途见 {@code TurnToolPolicy.localToolsAllowed()}：让「继续」这类续接词能接着用本地工具，
+     * 同时不放过「粘一条标题就开干」那个场景（那时没有上文，priorToolUse 为 false）。</p>
+     */
+    private boolean hasPriorToolUse() {
+        for (LlmClient.Message message : conversationHistory) {
+            if (message.toolCalls() != null && !message.toolCalls().isEmpty()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private List<ToolExecutionResult> executeToolCalls(List<LlmClient.ToolCall> toolCalls,

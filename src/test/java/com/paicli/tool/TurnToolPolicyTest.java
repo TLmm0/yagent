@@ -919,4 +919,54 @@ class TurnToolPolicyTest {
             }
         }
     }
+
+    /**
+     * 「继续」这类续接词不含祈使词、不是问句，looksActionable 必然判 false。
+     * 但只要这段会话之前已经调过工具，上下文就明摆在那儿——该让它接着用本地工具。
+     *
+     * <p>改之前这里是 0 个工具，模型会静默编一个回答而不是接着干活；
+     * 实测历史日志里四成轮次都是 tools=0。</p>
+     */
+    @Test
+    void continuationAfterPriorToolUseKeepsLocalTools() {
+        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("继续", true);
+        List<String> exposed = policy.expose(definitions()).definitions().stream()
+                .map(LlmClient.Tool::name).toList();
+
+        assertTrue(exposed.contains("read_file"), "本地只读工具要可用，实际：" + exposed);
+        assertFalse(exposed.contains("web_search"), "没有联网意图，外部工具仍然不给：" + exposed);
+        assertFalse(exposed.contains("web_fetch"), exposed.toString());
+    }
+
+    /**
+     * 同样一句「继续」，但会话里还没调过任何工具 —— 等价于「粘一条标题就开干」那个场景，
+     * 仍然一个工具都不给。这是两档判定的分界线。
+     */
+    @Test
+    void continuationWithoutPriorToolUseStillExposesNothing() {
+        assertTrue(TurnToolPolicy.fromUserInput("继续", false)
+                .expose(definitions()).definitions().isEmpty());
+    }
+
+    /**
+     * 有上文也不能放宽联网：执行期的 authorize 必须和 expose 用同一条规则，
+     * 否则会变成「工具看得见但一调就被拒」，模型会反复重试。
+     */
+    @Test
+    void priorToolUseDoesNotUnlockNetworkAtExecutionTime() {
+        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("继续", true);
+        TurnToolPolicy.ToolExposure exposure = policy.expose(definitions());
+        RecordingRegistry registry = new RecordingRegistry();
+
+        List<ToolExecutionResult> results = policy.execute(registry, List.of(
+                invocation("s", "web_search", "{\"query\":\"随便\"}"),
+                invocation("f", "read_file", "{\"path\":\"README.md\"}")), exposure);
+
+        assertTrue(results.get(0).result().contains("[NO_ACTION]"), results.get(0).result());
+        List<String> executedNames = registry.executed.stream()
+                .map(ToolInvocation::name).toList();
+        assertTrue(executedNames.contains("read_file"),
+                "本地工具要真的执行到，实际：" + executedNames);
+        assertFalse(executedNames.contains("web_search"), executedNames.toString());
+    }
 }
