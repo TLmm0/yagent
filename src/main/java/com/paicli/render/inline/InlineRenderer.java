@@ -447,6 +447,29 @@ public final class InlineRenderer implements Renderer {
                 }
                 expandedLines.add(stripTrailingNewline(line));
 
+                // 短代码块直接铺开：折叠头自己就占一行，压缩三行内容毫无收益，
+                // 还要求用户多按一次 ctrl+o 才能看到。
+                if (!FoldPolicy.shouldFold(expandedLines.size())) {
+                    for (int i = 0; i < expandedLines.size(); i++) {
+                        String expandedLine = expandedLines.get(i) + "\n";
+                        emit(expandedLine);
+                        // header 已经在进入代码块时入过 transcript（codeStartTranscriptIndex 处），
+                        // 屏幕上那一份刚被上面的 moveUp+CLEAR_TO_EOS 抹掉，但 transcript 里还在，
+                        // 这里重复 add 会让 redrawTranscript() 把 header 打两遍。
+                        if (i == 0 && codeHeaderEmitted) {
+                            renderedRows += estimateRows(expandedLine);
+                            continue;
+                        }
+                        transcript.add(new TextEntry(expandedLine));
+                        renderedRows += estimateRows(expandedLine);
+                    }
+                    codeBodyLines.clear();
+                    codeHeaderLine = null;
+                    codeStartTranscriptIndex = -1;
+                    codeHeaderEmitted = false;
+                    return;
+                }
+
                 FoldableBlock block = new FoldableBlock(out, collapsedHeader, expandedLines, "⏷ collapse (ctrl+o)");
                 blockRegistry.register(block);
 

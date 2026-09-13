@@ -39,6 +39,18 @@ public final class ToolCallRenderer {
         String header = collapsedHeader(grouped);
         List<String> expanded = expandedLines(grouped);
 
+        // 一两行的工具调用不值得折：折叠头本身就占一行，压完还得多按一次 ctrl+o。
+        // 真正需要折的是一次调十几个工具、参数又长的那种。
+        if (!FoldPolicy.shouldFold(expanded.size())) {
+            synchronized (out) {
+                for (String line : expanded) {
+                    out.println(line);
+                }
+                out.flush();
+            }
+            return;
+        }
+
         FoldableBlock block = new FoldableBlock(out, header, expanded);
         registry.register(block);
         block.renderInitial();

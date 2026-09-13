@@ -114,6 +114,8 @@ class InlineRendererTest {
      */
     @Test
     void streamedCodeBlockUsesCollapsedHeaderWithPrintAbove() {
+        // 测的是折叠机制，夹具只有两三行；不压阈值就走不进折叠路径。
+        System.setProperty(FoldPolicy.PROPERTY, "0");
         Terminal terminal = Mockito.mock(Terminal.class);
         Mockito.when(terminal.getType()).thenReturn("xterm-256color");
         Mockito.when(terminal.getSize()).thenReturn(new Size(120, 40));
@@ -386,6 +388,8 @@ class InlineRendererTest {
      */
     @Test
     void streamedCodeBlockCollapsesIntoFoldableHeader() {
+        // 测的是折叠机制，夹具只有两三行；不压阈值就走不进折叠路径。
+        System.setProperty(FoldPolicy.PROPERTY, "0");
         Terminal terminal = Mockito.mock(Terminal.class);
         Mockito.when(terminal.getType()).thenReturn("xterm-256color");
         Mockito.when(terminal.getSize()).thenReturn(new Size(120, 40));
@@ -421,6 +425,8 @@ class InlineRendererTest {
      */
     @Test
     void streamedCodeBlockTogglesToExpandedOnRedraw() {
+        // 测的是折叠机制，夹具只有两三行；不压阈值就走不进折叠路径。
+        System.setProperty(FoldPolicy.PROPERTY, "0");
         Terminal terminal = Mockito.mock(Terminal.class);
         Mockito.when(terminal.getType()).thenReturn("xterm-256color");
         Mockito.when(terminal.getSize()).thenReturn(new Size(120, 40));
@@ -467,6 +473,38 @@ class InlineRendererTest {
             assertTrue(emitted.contains("普通段落 2"), emitted);
             // 不应出现折叠箭头
             assertFalse(emitted.contains("⏵"));
+        } finally {
+            renderer.close();
+        }
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void clearFoldOverride() {
+        System.clearProperty(FoldPolicy.PROPERTY);
+    }
+
+    /**
+     * 默认阈值下，短代码块原样铺开，不折。
+     * 之前是无条件折叠，三行代码也要用户按一次 ctrl+o 才看得到。
+     */
+    @Test
+    void shortCodeBlockIsNotFolded() {
+        Terminal terminal = Mockito.mock(Terminal.class);
+        Mockito.when(terminal.getType()).thenReturn("xterm-256color");
+        Mockito.when(terminal.getSize()).thenReturn(new Size(120, 40));
+        ByteArrayOutputStream sink = new ByteArrayOutputStream();
+        InlineRenderer renderer = new InlineRenderer(terminal,
+                new PrintStream(sink, true, StandardCharsets.UTF_8));
+        try {
+            renderer.beginTurn();
+            renderer.stream().println("\u250c\u2500 code: java");
+            renderer.stream().println("    public class Main {");
+            renderer.stream().println("    }");
+            renderer.stream().println("\u2514\u2500 end");
+
+            String emitted = sink.toString(StandardCharsets.UTF_8);
+            assertFalse(emitted.contains("ctrl+o"), "短代码块不该出现展开提示: " + emitted);
+            assertTrue(emitted.contains("public class Main"), "代码应直接可见: " + emitted);
         } finally {
             renderer.close();
         }

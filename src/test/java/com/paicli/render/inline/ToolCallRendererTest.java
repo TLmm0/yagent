@@ -86,6 +86,9 @@ class ToolCallRendererTest {
      */
     @Test
     void rendererCreatesAndRegistersFoldableBlock() {
+        // 这条测的是折叠机制本身，不是「该不该折」的策略，所以显式把阈值压到 0 强制折叠。
+        // 否则单个工具调用只有一两行，按默认阈值根本不会进折叠路径。
+        System.setProperty(FoldPolicy.PROPERTY, "0");
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
         BlockRegistry registry = new BlockRegistry();
         ToolCallRenderer r = new ToolCallRenderer(
@@ -150,5 +153,27 @@ class ToolCallRendererTest {
 
     private static LlmClient.ToolCall tc(String name, String args) {
         return new LlmClient.ToolCall(name + "-id", new LlmClient.ToolCall.Function(name, args));
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void clearFoldOverride() {
+        System.clearProperty(FoldPolicy.PROPERTY);
+    }
+
+    /**
+     * 默认阈值下，单个工具调用直接铺开，不产生折叠块。
+     * 折叠头自己就占一行，压一行内容是负收益。
+     */
+    @Test
+    void shortToolCallIsRenderedInlineWithoutFolding() {
+        ByteArrayOutputStream sink = new ByteArrayOutputStream();
+        BlockRegistry registry = new BlockRegistry();
+        new ToolCallRenderer(new PrintStream(sink, true, StandardCharsets.UTF_8), registry)
+                .render(List.of(tc("read_file", "{\"path\":\"a.md\"}")));
+
+        assertEquals(0, registry.size(), "短内容不该注册可折叠块");
+        String emitted = sink.toString(StandardCharsets.UTF_8);
+        assertFalse(emitted.contains("ctrl+o"), "不该出现展开提示: " + emitted);
+        assertTrue(emitted.contains("读取"), "内容要直接可见: " + emitted);
     }
 }

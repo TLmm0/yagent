@@ -171,6 +171,7 @@ Provider 相关的坑：
 - **交互主路径不要新增裸 `System.out.println`**，一律走 `Renderer.stream()`。例外只有 fatal bootstrap / runtime API / legacy TUI 降级。
 - 启动顺序必须是 `Terminal → LineReader → Renderer`；inline 首屏通过 `InlineRenderer.installStartupScreen(...)` 挂到 `LineReader.CALLBACK_INIT`，不能在 `readLine` 前裸写 stdout，否则 logo 会被首次重绘滚出可视区。
 - `BottomStatusBar` 由 JLine `Status` 托管滚动区域，不要手写 `\n` / `moveUp` / `CLEAR_TO_EOS`。
+- 行内折叠有阈值：`FoldPolicy` 默认超过 10 行才折，短代码块/单个工具调用直接铺开。`-Dpaicli.inline.fold.min.lines=N`（0 = 一律折叠，很大 = 从不折叠）。
 - live thinking 区只能清理自己刚打印的几行，不能用独立 `Display.update()` / `CLEAR_TO_EOS` 向上覆盖 transcript。
 - 状态栏 `ctx` = 仍会带入下一轮请求的上下文估算；`in/out/cache` = 最近一次任务的 LLM 调用统计。**两者语义不同，不要混用。**
 
