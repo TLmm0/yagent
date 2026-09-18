@@ -54,11 +54,11 @@ class AnthropicMessageConverterTest {
                 LlmClient.Message.user("读这三个文件"),
                 LlmClient.Message.assistant(null, List.of(
                         new LlmClient.ToolCall("toolu_1",
-                                new LlmClient.ToolCall.Function("read_file", "{\"path\":\"a.java\"}")),
+                                "read_file", "{\"path\":\"a.java\"}"),
                         new LlmClient.ToolCall("toolu_2",
-                                new LlmClient.ToolCall.Function("read_file", "{\"path\":\"b.java\"}")),
+                                "read_file", "{\"path\":\"b.java\"}"),
                         new LlmClient.ToolCall("toolu_3",
-                                new LlmClient.ToolCall.Function("read_file", "{\"path\":\"c.java\"}")))),
+                                "read_file", "{\"path\":\"c.java\"}"))),
                 LlmClient.Message.tool("toolu_1", "class A {}"),
                 LlmClient.Message.tool("toolu_2", "class B {}"),
                 LlmClient.Message.tool("toolu_3", "class C {}")
@@ -83,8 +83,8 @@ class AnthropicMessageConverterTest {
         AnthropicMessageConverter.Converted converted = AnthropicMessageConverter.convert(List.of(
                 LlmClient.Message.user("读文件"),
                 LlmClient.Message.assistant("我来读", List.of(
-                        new LlmClient.ToolCall("toolu_1", new LlmClient.ToolCall.Function(
-                                "read_file", "{\"path\":\"src/Main.java\",\"limit\":50}"))))
+                        new LlmClient.ToolCall("toolu_1", 
+                                "read_file", "{\"path\":\"src/Main.java\",\"limit\":50}")))
         ), true);
 
         List<ContentBlockParam> blocks = blocksOf(converted.messages().get(1));
@@ -112,7 +112,7 @@ class AnthropicMessageConverterTest {
                 LlmClient.Message.user("读文件"),
                 LlmClient.Message.assistant(null, List.of(
                         new LlmClient.ToolCall("toolu_1",
-                                new LlmClient.ToolCall.Function("read_file", "{不是合法 JSON"))))
+                                "read_file", "{不是合法 JSON")))
         ), true);
 
         var toolUse = blocksOf(converted.messages().get(1)).get(0).toolUse().orElseThrow();
@@ -141,7 +141,7 @@ class AnthropicMessageConverterTest {
         AnthropicMessageConverter.Converted converted = AnthropicMessageConverter.convert(List.of(
                 LlmClient.Message.user("跑一下"),
                 LlmClient.Message.assistant(null, List.of(new LlmClient.ToolCall(
-                        "toolu_1", new LlmClient.ToolCall.Function("execute_command", "{}")))),
+                        "toolu_1", "execute_command", "{}"))),
                 LlmClient.Message.tool("toolu_1", "")
         ), true);
 

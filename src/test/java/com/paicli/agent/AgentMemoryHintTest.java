@@ -72,7 +72,7 @@ class AgentMemoryHintTest {
 
             LlmClient.ToolCall readNotes = new LlmClient.ToolCall(
                     "call_1",
-                    new LlmClient.ToolCall.Function("read_file", "{\"path\":\"notes.md\"}"));
+                    "read_file", "{\"path\":\"notes.md\"}");
             StubGLMClient llmClient = new StubGLMClient(List.of(
                     new LlmClient.ChatResponse("assistant", "", List.of(readNotes), 10, 2),
                     new LlmClient.ChatResponse("assistant", "看完了。", null, 20, 10),

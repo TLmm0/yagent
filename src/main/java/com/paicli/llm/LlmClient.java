@@ -204,9 +204,14 @@ public interface LlmClient {
         }
     }
 
-    record ToolCall(String id, Function function) {
-        public record Function(String name, String arguments) {}
-    }
+    /**
+     * 一次工具调用。{@code arguments} 是模型吐出的 JSON 文本，不保证合法，解析失败是常态路径。
+     *
+     * <p>线上格式的差异留在序列化层：OpenAI 兼容 provider 发出去时补 {@code type:"function"}
+     * 并套一层 {@code function} 对象；Anthropic 转成 {@code tool_use} block 并把
+     * {@code arguments} 解析成对象。内存里统一保持平的。
+     */
+    record ToolCall(String id, String name, String arguments) {}
 
     record Tool(String name, String description, JsonNode parameters) {}
 

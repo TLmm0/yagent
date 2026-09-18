@@ -170,7 +170,7 @@ public class AnthropicClient implements LlmClient {
         } catch (Exception e) {
             arguments = "{}";
         }
-        return new ToolCall(toolUse.id(), new ToolCall.Function(toolUse.name(), arguments));
+        return new ToolCall(toolUse.id(), toolUse.name(), arguments);
     }
 
     @Override

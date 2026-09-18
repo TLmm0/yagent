@@ -2532,8 +2532,8 @@ public class Main {
             if (msg.toolCalls() != null && !msg.toolCalls().isEmpty()) {
                 md.append("**工具调用**:\n\n");
                 for (LlmClient.ToolCall tc : msg.toolCalls()) {
-                    String toolName = tc.function() != null ? tc.function().name() : "unknown";
-                    String toolArgs = tc.function() != null ? tc.function().arguments() : "{}";
+                    String toolName = tc.name() != null ? tc.name() : "unknown";
+                    String toolArgs = tc.arguments() != null ? tc.arguments() : "{}";
                     md.append("- **").append(toolName).append("**:\n");
                     appendFencedBlock(md, formatJsonArg(toolArgs), "json", "  ");
                     md.append("\n");

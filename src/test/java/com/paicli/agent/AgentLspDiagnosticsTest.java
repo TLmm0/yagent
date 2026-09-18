@@ -25,11 +25,8 @@ class AgentLspDiagnosticsTest {
     void injectsPostEditDiagnosticsBeforeNextLlmCall(@TempDir Path tempDir) {
         LlmClient.ToolCall writeBrokenJava = new LlmClient.ToolCall(
                 "call_1",
-                new LlmClient.ToolCall.Function(
-                        "write_file",
-                        "{\"path\":\"Broken.java\",\"content\":\"class Broken {\"}"
-                )
-        );
+                "write_file",
+                "{\"path\":\"Broken.java\",\"content\":\"class Broken {\"}");
         RecordingClient llm = new RecordingClient(List.of(
                 new LlmClient.ChatResponse("assistant", "", List.of(writeBrokenJava), 10, 2),
                 new LlmClient.ChatResponse("assistant", "已看到诊断。", null, 20, 5)

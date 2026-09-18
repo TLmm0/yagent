@@ -329,9 +329,9 @@ public class AgentBudget {
     private static String signatureOf(List<LlmClient.ToolCall> toolCalls) {
         StringBuilder sb = new StringBuilder();
         for (LlmClient.ToolCall tc : toolCalls) {
-            sb.append(tc.function().name())
+            sb.append(tc.name())
                     .append('|')
-                    .append(canonicalizeArguments(tc.function().arguments()))
+                    .append(canonicalizeArguments(tc.arguments()))
                     .append(';');
         }
         return sb.toString();

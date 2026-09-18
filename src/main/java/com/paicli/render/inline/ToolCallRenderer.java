@@ -59,7 +59,7 @@ public final class ToolCallRenderer {
     static Map<String, List<LlmClient.ToolCall>> group(List<LlmClient.ToolCall> toolCalls) {
         Map<String, List<LlmClient.ToolCall>> grouped = new LinkedHashMap<>();
         for (LlmClient.ToolCall tc : toolCalls) {
-            grouped.computeIfAbsent(tc.function().name(), k -> new ArrayList<>()).add(tc);
+            grouped.computeIfAbsent(tc.name(), k -> new ArrayList<>()).add(tc);
         }
         return grouped;
     }
@@ -82,7 +82,7 @@ public final class ToolCallRenderer {
             List<LlmClient.ToolCall> calls = group.getValue();
             lines.add(AnsiStyle.subtle("  " + toolLabel(toolName, calls.size())));
             for (LlmClient.ToolCall tc : calls) {
-                String detail = extractKeyParam(toolName, tc.function().arguments());
+                String detail = extractKeyParam(toolName, tc.arguments());
                 if (!detail.isEmpty()) {
                     lines.add(AnsiStyle.subtle("    └ " + detail));
                 }
@@ -130,7 +130,7 @@ public final class ToolCallRenderer {
         if (count != 1 || calls == null || calls.isEmpty()) {
             return label;
         }
-        String detail = extractKeyParam(toolName, calls.get(0).function().arguments());
+        String detail = extractKeyParam(toolName, calls.get(0).arguments());
         if (detail.isBlank()) {
             return label;
         }

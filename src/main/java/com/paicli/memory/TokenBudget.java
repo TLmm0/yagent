@@ -121,7 +121,7 @@ public class TokenBudget {
             // 工具调用的 arguments 也计算
             if (msg.toolCalls() != null) {
                 for (LlmClient.ToolCall tc : msg.toolCalls()) {
-                    total += MemoryEntry.estimateTokens(tc.function().arguments());
+                    total += MemoryEntry.estimateTokens(tc.arguments());
                 }
             }
         }

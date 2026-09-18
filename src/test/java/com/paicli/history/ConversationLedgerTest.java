@@ -38,7 +38,7 @@ class ConversationLedgerTest {
                 "I will inspect it",
                 List.of(new LlmClient.ToolCall(
                         "call-1",
-                        new LlmClient.ToolCall.Function("read_file", "{\"path\":\"README.md\"}"))));
+                        "read_file", "{\"path\":\"README.md\"}")));
         LlmClient.Message toolResult = LlmClient.Message.tool("call-1", "complete tool output");
         LlmClient.Message assistant =
                 LlmClient.Message.assistant("final reasoning", "final answer");
@@ -59,9 +59,9 @@ class ConversationLedgerTest {
         assertEquals("llm_response", entries.get(2).source());
         assertEquals("private reasoning", entries.get(2).message().reasoningContent());
         assertEquals("call-1", entries.get(2).message().toolCalls().get(0).id());
-        assertEquals("read_file", entries.get(2).message().toolCalls().get(0).function().name());
+        assertEquals("read_file", entries.get(2).message().toolCalls().get(0).name());
         assertEquals("{\"path\":\"README.md\"}",
-                entries.get(2).message().toolCalls().get(0).function().arguments());
+                entries.get(2).message().toolCalls().get(0).arguments());
         assertEquals("call-1", entries.get(3).message().toolCallId());
         assertEquals("complete tool output", entries.get(3).message().content());
         assertEquals("raw-image-data", entries.get(1).message().contentParts().get(1).imageBase64());

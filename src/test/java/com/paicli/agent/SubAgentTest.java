@@ -125,8 +125,7 @@ class SubAgentTest {
                                 "准备调用工具……",
                                 List.of(new LlmClient.ToolCall(
                                         "call_1",
-                                        new LlmClient.ToolCall.Function("list_dir", "{\"path\":\".\"}")
-                                )),
+                                        "list_dir", "{\"path\":\".\"}")),
                                 10, 5
                         )
                 ),
@@ -208,7 +207,7 @@ class SubAgentTest {
                             "",
                             List.of(new LlmClient.ToolCall(
                                     "call_1",
-                                    new LlmClient.ToolCall.Function("list_dir", "{\"path\":\".\"}"))),
+                                    "list_dir", "{\"path\":\".\"}")),
                             10,
                             2),
                     new LlmClient.ChatResponse(

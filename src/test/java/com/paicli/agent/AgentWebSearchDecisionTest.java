@@ -163,7 +163,7 @@ class AgentWebSearchDecisionTest {
     }
 
     private static LlmClient.ToolCall toolCall(String id, String name, String arguments) {
-        return new LlmClient.ToolCall(id, new LlmClient.ToolCall.Function(name, arguments));
+        return new LlmClient.ToolCall(id, name, arguments);
     }
 
     private static final class RecordingToolRegistry extends ToolRegistry {

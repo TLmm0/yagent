@@ -141,8 +141,8 @@ class ReadOnlyExplorerTest {
         RecordingClient llm = new RecordingClient(List.of(
                 new LlmClient.ChatResponse("assistant", "",
                         List.of(new LlmClient.ToolCall("call_1",
-                                new LlmClient.ToolCall.Function("write_file",
-                                        "{\"path\":\"should-not-exist.txt\",\"content\":\"x\"}"))),
+                                "write_file",
+                                "{\"path\":\"should-not-exist.txt\",\"content\":\"x\"}")),
                         10, 2),
                 new LlmClient.ChatResponse("assistant", "被拒了，我改用 read_file。", null, 10, 5)));
         ToolRegistry registry = new ToolRegistry();
@@ -169,7 +169,7 @@ class ReadOnlyExplorerTest {
         RecordingClient llm = new RecordingClient(List.of(
                 new LlmClient.ChatResponse("assistant", "",
                         List.of(new LlmClient.ToolCall("call_1",
-                                new LlmClient.ToolCall.Function("read_file", "{\"path\":\"notes.md\"}"))),
+                                "read_file", "{\"path\":\"notes.md\"}")),
                         10, 2),
                 new LlmClient.ChatResponse("assistant",
                         "结论：记忆存在 notes.md，见 notes.md:1。", null, 10, 5)));
@@ -191,7 +191,7 @@ class ReadOnlyExplorerTest {
         for (int i = 0; i < ReadOnlyExplorer.MAX_ITERATIONS + 2; i++) {
             loop.add(new LlmClient.ChatResponse("assistant", "",
                     List.of(new LlmClient.ToolCall("call_" + i,
-                            new LlmClient.ToolCall.Function("list_dir", "{\"path\":\".\"}"))),
+                            "list_dir", "{\"path\":\".\"}")),
                     10, 2));
         }
         loop.add(new LlmClient.ChatResponse("assistant", "只查到了目录结构。", null, 10, 5));

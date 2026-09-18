@@ -817,8 +817,8 @@ public class Agent {
                                                        TurnToolPolicy.ToolExposure toolExposure) {
         List<ToolInvocation> invocations = new ArrayList<>();
         for (LlmClient.ToolCall toolCall : toolCalls) {
-            String toolName = toolCall.function().name();
-            String toolArgs = toolCall.function().arguments();
+            String toolName = toolCall.name();
+            String toolArgs = toolCall.arguments();
             log.info("Scheduling tool: {} (iteration={})", toolName, iteration);
             log.debug("Tool args [{}]: {}", toolName, toolArgs);
             invocations.add(new ToolInvocation(toolCall.id(), toolName, toolArgs));

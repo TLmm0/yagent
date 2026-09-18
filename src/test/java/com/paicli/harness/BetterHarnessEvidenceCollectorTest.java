@@ -36,9 +36,8 @@ class BetterHarnessEvidenceCollectorTest {
                         "",
                         List.of(new LlmClient.ToolCall(
                                 "call-1",
-                                new LlmClient.ToolCall.Function(
-                                        "read_file",
-                                        "{\"path\":\"SECRET_PATH\"}")))));
+                                "read_file",
+                                "{\"path\":\"SECRET_PATH\"}"))));
 
         BetterHarnessEvidenceCollector.EvidenceBundle bundle =
                 new BetterHarnessEvidenceCollector(tempDir, ledger, null)

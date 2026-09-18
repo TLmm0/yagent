@@ -144,8 +144,7 @@ class WechatRendererTest {
         assertFalse(renderer.rendersReasoning());
         renderer.appendToolCalls(List.of(new com.paicli.llm.LlmClient.ToolCall(
                 "1",
-                new com.paicli.llm.LlmClient.ToolCall.Function("read_file", "{}")
-        )));
+                "read_file", "{}")));
         renderer.flushBuffer();
         assertTrue(sent.isEmpty());
     }

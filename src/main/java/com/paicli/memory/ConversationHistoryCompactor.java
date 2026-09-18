@@ -158,8 +158,8 @@ public class ConversationHistoryCompactor {
             }
             if (m.toolCalls() != null) {
                 for (LlmClient.ToolCall tc : m.toolCalls()) {
-                    sb.append("\n  TOOL_CALL ").append(tc.function().name())
-                            .append(": ").append(tc.function().arguments());
+                    sb.append("\n  TOOL_CALL ").append(tc.name())
+                            .append(": ").append(tc.arguments());
                 }
             }
             sb.append("\n\n");

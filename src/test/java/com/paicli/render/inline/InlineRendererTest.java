@@ -379,7 +379,7 @@ class InlineRendererTest {
     }
 
     private static LlmClient.ToolCall tc(String name, String args) {
-        return new LlmClient.ToolCall(name + "-id", new LlmClient.ToolCall.Function(name, args));
+        return new LlmClient.ToolCall(name + "-id", name, args);
     }
 
     /**

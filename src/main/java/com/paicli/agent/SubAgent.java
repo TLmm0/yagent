@@ -569,8 +569,8 @@ public class SubAgent {
                                                        TurnToolPolicy.ToolExposure toolExposure) {
         List<ToolInvocation> invocations = new ArrayList<>();
         for (LlmClient.ToolCall toolCall : toolCalls) {
-            String toolName = toolCall.function().name();
-            String toolArgs = toolCall.function().arguments();
+            String toolName = toolCall.name();
+            String toolArgs = toolCall.arguments();
             log.info("[{}] scheduling tool: {}", name, toolName);
             log.debug("[{}] tool args [{}]: {}", name, toolName, toolArgs);
             invocations.add(new ToolInvocation(toolCall.id(), toolName, toolArgs));
@@ -611,14 +611,14 @@ public class SubAgent {
     private static void printToolCalls(PrintStream out, List<LlmClient.ToolCall> toolCalls) {
         Map<String, List<LlmClient.ToolCall>> grouped = new LinkedHashMap<>();
         for (LlmClient.ToolCall tc : toolCalls) {
-            grouped.computeIfAbsent(tc.function().name(), k -> new ArrayList<>()).add(tc);
+            grouped.computeIfAbsent(tc.name(), k -> new ArrayList<>()).add(tc);
         }
         for (var group : grouped.entrySet()) {
             String toolName = group.getKey();
             List<LlmClient.ToolCall> calls = group.getValue();
             out.println(AnsiStyle.subtle("  " + toolLabel(toolName, calls.size())));
             for (LlmClient.ToolCall tc : calls) {
-                String detail = extractKeyParam(toolName, tc.function().arguments());
+                String detail = extractKeyParam(toolName, tc.arguments());
                 if (!detail.isEmpty()) {
                     out.println(AnsiStyle.subtle("    └ " + detail));
                 }

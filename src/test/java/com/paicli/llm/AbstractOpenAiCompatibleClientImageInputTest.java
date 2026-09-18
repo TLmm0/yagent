@@ -142,8 +142,7 @@ class AbstractOpenAiCompatibleClientImageInputTest {
                     "",
                     List.of(new LlmClient.ToolCall(
                             "call_1",
-                            new LlmClient.ToolCall.Function("read_file", "{\"path\":\"README.md\"}")
-                    ))
+                            "read_file", "{\"path\":\"README.md\"}"))
             )), null);
 
             RecordedRequest request = server.takeRequest();
@@ -177,8 +176,7 @@ class AbstractOpenAiCompatibleClientImageInputTest {
                     "",
                     List.of(new LlmClient.ToolCall(
                             "call_1",
-                            new LlmClient.ToolCall.Function("read_file", "{\"path\":\"README.md\"}")
-                    ))
+                            "read_file", "{\"path\":\"README.md\"}"))
             )), null);
 
             JsonNode message = MAPPER.readTree(server.takeRequest().getBody().readUtf8())

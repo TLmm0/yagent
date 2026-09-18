@@ -116,7 +116,7 @@ class CodeSearchEndToEndEvalTest {
 
             for (LlmClient.ToolCall toolCall : response.toolCalls()) {
                 String result = registry.executeTool(
-                        toolCall.function().name(), toolCall.function().arguments());
+                        toolCall.name(), toolCall.arguments());
                 if (result != null && result.contains(expectedPath)) {
                     return true;
                 }

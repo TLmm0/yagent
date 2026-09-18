@@ -29,7 +29,7 @@ class AgentBudgetFinalizationTest {
             System.setProperty("paicli.react.hard.max.iterations", "1");
             LlmClient.ToolCall listDir = new LlmClient.ToolCall(
                     "call_1",
-                    new LlmClient.ToolCall.Function("list_dir", "{\"path\":\".\"}"));
+                    "list_dir", "{\"path\":\".\"}");
             RecordingClient llm = new RecordingClient(List.of(
                     new LlmClient.ChatResponse("assistant", "", List.of(listDir), 10, 2),
                     new LlmClient.ChatResponse(

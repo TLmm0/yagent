@@ -169,11 +169,11 @@ final class AnthropicMessageConverter {
         }
         if (msg.toolCalls() != null) {
             for (LlmClient.ToolCall call : msg.toolCalls()) {
-                if (call == null || call.function() == null) {
+                if (call == null || call.name() == null) {
                     continue;
                 }
                 ToolUseBlockParam.Input.Builder input = ToolUseBlockParam.Input.builder();
-                JsonNode parsed = parseArguments(call.function().arguments());
+                JsonNode parsed = parseArguments(call.arguments());
                 Iterator<Map.Entry<String, JsonNode>> fields = parsed.fields();
                 while (fields.hasNext()) {
                     Map.Entry<String, JsonNode> field = fields.next();
@@ -181,7 +181,7 @@ final class AnthropicMessageConverter {
                 }
                 blocks.add(ContentBlockParam.ofToolUse(ToolUseBlockParam.builder()
                         .id(call.id())
-                        .name(call.function().name())
+                        .name(call.name())
                         .input(input.build())
                         .build()));
             }

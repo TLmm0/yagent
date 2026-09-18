@@ -124,7 +124,7 @@ class ConversationHistoryCompactorTest {
         // 保留的最近两轮，每轮带 tool_call
         history.add(LlmClient.Message.user("RecentQ1"));
         List<LlmClient.ToolCall> tcs1 = List.of(new LlmClient.ToolCall("c1",
-                new LlmClient.ToolCall.Function("read_file", "{\"path\":\"a\"}")));
+                "read_file", "{\"path\":\"a\"}"));
         history.add(LlmClient.Message.assistant(null, null, tcs1));
         history.add(new LlmClient.Message("tool", "file content", null, null, "c1"));
         history.add(LlmClient.Message.assistant("done1"));

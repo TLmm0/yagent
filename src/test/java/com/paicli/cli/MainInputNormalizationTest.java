@@ -338,8 +338,8 @@ class MainInputNormalizationTest {
                         "模型思考",
                         "准备调用工具",
                         List.of(new LlmClient.ToolCall("call_1",
-                                new LlmClient.ToolCall.Function("write_file",
-                                        "{\"path\":\"demo.md\",\"content\":\"```java\\nclass A {}\\n```\"}")))),
+                                "write_file",
+                                "{\"path\":\"demo.md\",\"content\":\"```java\\nclass A {}\\n```\"}"))),
                 LlmClient.Message.tool("call_1", "工具结果里也有围栏:\n```java\nclass B {}\n```")
         );
 

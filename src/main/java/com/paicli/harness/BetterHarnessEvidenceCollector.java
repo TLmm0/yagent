@@ -83,8 +83,8 @@ public final class BetterHarnessEvidenceCollector {
                 continue;
             }
             for (LlmClient.ToolCall toolCall : message.toolCalls()) {
-                if (toolCall != null && toolCall.function() != null) {
-                    increment(toolCounts, toolCall.function().name());
+                if (toolCall != null && toolCall.name() != null) {
+                    increment(toolCounts, toolCall.name());
                 }
             }
         }

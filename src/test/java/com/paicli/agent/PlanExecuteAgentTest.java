@@ -49,11 +49,8 @@ class PlanExecuteAgentTest {
                         "",
                         List.of(new LlmClient.ToolCall(
                                 "call_1",
-                                new LlmClient.ToolCall.Function(
-                                        "read_file",
-                                        "{\"path\":\"" + sampleFile.toString().replace("\\", "\\\\") + "\"}"
-                                )
-                        )),
+                                "read_file",
+                                "{\"path\":\"" + sampleFile.toString().replace("\\", "\\\\") + "\"}")),
                         120,
                         30
                 ),
@@ -102,9 +99,8 @@ class PlanExecuteAgentTest {
                         "",
                         List.of(new LlmClient.ToolCall(
                                 "call_" + i,
-                                new LlmClient.ToolCall.Function(
-                                        "read_file",
-                                        "{\"path\":\"" + file.toString().replace("\\", "\\\\") + "\"}"))),
+                                "read_file",
+                                "{\"path\":\"" + file.toString().replace("\\", "\\\\") + "\"}")),
                         10,
                         2));
             }
@@ -244,11 +240,8 @@ class PlanExecuteAgentTest {
     void supplementRebuildsToolPolicyBeforeReplanning() throws Exception {
         LlmClient.ToolCall search = new LlmClient.ToolCall(
                 "call_search",
-                new LlmClient.ToolCall.Function(
-                        "web_search",
-                        "{\"query\":\"最新 Agent 资料\"}"
-                )
-        );
+                "web_search",
+                "{\"query\":\"最新 Agent 资料\"}");
         StubGLMClient llmClient = new StubGLMClient(List.of(
                 new LlmClient.ChatResponse("assistant", "", List.of(search), 10, 2),
                 new LlmClient.ChatResponse("assistant", "已按搜索结果改写", null, 20, 5)
@@ -281,7 +274,7 @@ class PlanExecuteAgentTest {
     void noWebSupplementTightensToolPolicyBeforeReplanning() throws Exception {
         LlmClient.ToolCall search = new LlmClient.ToolCall(
                 "call_search",
-                new LlmClient.ToolCall.Function("web_search", "{\"query\":\"最新资料\"}"));
+                "web_search", "{\"query\":\"最新资料\"}");
         StubGLMClient llmClient = new StubGLMClient(List.of(
                 new LlmClient.ChatResponse("assistant", "", List.of(search), 10, 2),
                 new LlmClient.ChatResponse("assistant", "已仅按已有文本改写", null, 20, 5)
@@ -313,12 +306,11 @@ class PlanExecuteAgentTest {
         StubGLMClient llmClient = new StubGLMClient(List.of(
                 new LlmClient.ChatResponse("assistant", "", List.of(new LlmClient.ToolCall(
                         "search",
-                        new LlmClient.ToolCall.Function("web_search", "{\"query\":\"目标文章\"}"))), 10, 2),
+                        "web_search", "{\"query\":\"目标文章\"}")), 10, 2),
                 new LlmClient.ChatResponse("assistant", "已定位目标文章", null, 10, 2),
                 new LlmClient.ChatResponse("assistant", "", List.of(new LlmClient.ToolCall(
                         "fetch",
-                        new LlmClient.ToolCall.Function(
-                                "web_fetch", "{\"url\":\"https://example.com/article\"}"))), 10, 2),
+                        "web_fetch", "{\"url\":\"https://example.com/article\"}")), 10, 2),
                 new LlmClient.ChatResponse("assistant", "已抓取正文", null, 10, 2)
         ));
         RecordingToolRegistry registry = new RecordingToolRegistry();

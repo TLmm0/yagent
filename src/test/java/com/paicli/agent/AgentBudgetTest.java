@@ -44,7 +44,7 @@ class AgentBudgetTest {
         AgentBudget budget = new AgentBudget(1_000_000, 3, 50);
         List<LlmClient.ToolCall> sameCall = List.of(
                 new LlmClient.ToolCall("call_1",
-                        new LlmClient.ToolCall.Function("read_file", "{\"path\":\"a.txt\"}"))
+                        "read_file", "{\"path\":\"a.txt\"}")
         );
 
         budget.recordToolCalls(sameCall);
@@ -321,6 +321,6 @@ class AgentBudgetTest {
 
     private LlmClient.ToolCall toolCall(String name, String args) {
         return new LlmClient.ToolCall("call_" + name + "_" + args.hashCode(),
-                new LlmClient.ToolCall.Function(name, args));
+                name, args);
     }
 }

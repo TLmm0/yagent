@@ -398,11 +398,11 @@ public final class TurnToolPolicy {
         ToolExposure effectiveExposure = exposure == null ? ToolExposure.none() : exposure;
         return toolCalls.stream()
                 .filter(Objects::nonNull)
-                .filter(toolCall -> toolCall.function() != null)
+                .filter(toolCall -> toolCall.name() != null)
                 .filter(toolCall -> authorize(new ToolInvocation(
                         toolCall.id(),
-                        toolCall.function().name(),
-                        toolCall.function().arguments()), effectiveExposure).allowed())
+                        toolCall.name(),
+                        toolCall.arguments()), effectiveExposure).allowed())
                 .toList();
     }
 

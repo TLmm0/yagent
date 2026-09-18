@@ -32,7 +32,7 @@ class AgentConversationLedgerTest {
     void reactLedgerPreservesToolProtocolAndFinalReasoning(@TempDir Path tempDir) throws Exception {
         LlmClient.ToolCall toolCall = new LlmClient.ToolCall(
                 "call-1",
-                new LlmClient.ToolCall.Function("read_file", "{\"path\":\"README.md\"}"));
+                "read_file", "{\"path\":\"README.md\"}");
         QueueClient llm = new QueueClient(List.of(
                 new LlmClient.ChatResponse(
                         "assistant", "先读取文件", "tool reasoning", List.of(toolCall), 10, 3),

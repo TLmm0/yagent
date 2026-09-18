@@ -75,8 +75,8 @@ public final class LanternaRenderer implements Renderer {
             return;
         }
         for (LlmClient.ToolCall tc : toolCalls) {
-            String name = tc.function().name();
-            String args = tc.function().arguments();
+            String name = tc.name();
+            String args = tc.arguments();
             window.runOnGuiThread(() -> centerPane.appendToolCall(name, args));
         }
     }

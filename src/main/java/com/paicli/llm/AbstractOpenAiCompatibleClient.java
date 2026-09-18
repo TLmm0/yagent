@@ -338,8 +338,8 @@ public abstract class AbstractOpenAiCompatibleClient implements LlmClient {
                     tcNode.put("id", tc.id());
                     tcNode.put("type", "function");
                     ObjectNode functionNode = tcNode.putObject("function");
-                    functionNode.put("name", tc.function().name());
-                    functionNode.put("arguments", tc.function().arguments());
+                    functionNode.put("name", tc.name());
+                    functionNode.put("arguments", tc.arguments());
                 }
             }
 
@@ -484,10 +484,7 @@ public abstract class AbstractOpenAiCompatibleClient implements LlmClient {
             if (acc.id == null || acc.id.isBlank()) {
                 continue;
             }
-            toolCalls.add(new ToolCall(
-                    acc.id,
-                    new ToolCall.Function(acc.name.toString(), acc.arguments.toString())
-            ));
+            toolCalls.add(new ToolCall(acc.id, acc.name.toString(), acc.arguments.toString()));
         }
         return toolCalls.isEmpty() ? null : toolCalls;
     }
