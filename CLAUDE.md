@@ -34,15 +34,18 @@ mvn test -Pphase16-smoke                  # 终端 / TUI / inline renderer 冒�
 mvn test -Dtest=XxxTest -DskipTests=false # 单个测试类（-DskipTests=false 必带）
 mvn test -Dtest=XxxTest#methodName -DskipTests=false
 mvn test -DskipTests=false                # 全量回归，发版或大重构前跑
+
+mvn test -Dtest=EvalDatasetTest -DskipTests=false            # 评测数据集 + harness 自检（免费，2 秒）
+mvn test -Dtest=Layer1EvalTest -DskipTests=false -Dpaicli.eval=true   # 第一层评测（真调模型，花钱）
 ```
 
 **`pom.xml` 里 `<skipTests>true</skipTests>` 是全局默认**，日常打包优先出可手工验收的 jar。任何不带 profile 的 `mvn test` 都会静默跳过全部测试——必须显式加 `-DskipTests=false`，否则会误判「测试通过」。
 
 **删除或重命名类时必须带 `clean`。** 增量编译不会重编引用了已删除类的测试，`mvn test-compile` 会报通过，`clean test-compile` 才暴露。本会话踩过一次：删掉 `MemoryRetriever` 后 `MemoryRetrieverTest` 仍在，增量编译给了假绿。
 
-`-Pquick` 排除了 7 个慢测试（外部进程 / 网络超时 / 命令超时 / 真实 LLM 调用）：`McpServerManagerTest`、`StdioTransportTest`、`StreamableHttpTransportTest`、`ToolRegistryTest`、`WebFetcherTest`、`AgentPlaygroundTest`、`CodeSearchEndToEndEvalTest`。改到 MCP transport、ToolRegistry 或 web fetch 时，quick 通过不代表安全，要单独跑对应类。
+`-Pquick` 排除了 8 个慢测试（外部进程 / 网络超时 / 命令超时 / 真实 LLM 调用）：`McpServerManagerTest`、`StdioTransportTest`、`StreamableHttpTransportTest`、`ToolRegistryTest`、`WebFetcherTest`、`AgentPlaygroundTest`、`CodeSearchEndToEndEvalTest`、`Layer1EvalTest`。改到 MCP transport、ToolRegistry 或 web fetch 时，quick 通过不代表安全，要单独跑对应类。
 
-**已知失败基线**：`-Pquick` 全量跑会稳定挂 1 个 `TerminalMarkdownRendererTest.wrapsWideMultiColumnTableInsideTerminalWidth`，单独跑该类却通过。原因是 `AnsiStyle.ENABLED` 是 `static final`，值在类首次加载时定死，于是取决于哪个测试类先加载它——执行顺序依赖，不是回归。**看到它失败不要去查自己的改动**；除它以外必须全绿。
+**当前 `-Pquick` 应当全绿（909 个用例）。** 曾经长期挂着的 `TerminalMarkdownRendererTest.wrapsWideMultiColumnTableInsideTerminalWidth` 已于 2026-09-13 修复：它不是「执行顺序依赖的 flake」，是**断言量错了东西**——用 `String.length()` 量带 ANSI 转义的行，而 `AnsiStyle.ENABLED` 是 `static final`，值取决于哪个测试类先加载它，于是单独跑绿、全量跑红。现在按显示宽度断言。**不要再把测试失败归因为「已知基线」**：那条红线挂了很久，代价是所有人（包括 agent）养成了跳过它的习惯，而它守的恰恰是宽表格渲染——真出问题时没人看。
 
 按改动范围选验证路径：
 
@@ -55,6 +58,7 @@ mvn test -DskipTests=false                # 全量回归，发版或大重构前
 | 记忆 | `mvn test -Dtest=MemoryIndexBuilderTest,MemoryManagerTest,LongTermMemoryTest,MemoryEntryTest -DskipTests=false` |
 | 子 Agent | `mvn test -Dtest=ReadOnlyExplorerTest,SubAgentTest -DskipTests=false` |
 | TUI / 渲染 | `mvn test -Pphase16-smoke` |
+| 评测体系 | `mvn test -Dtest=EvalDatasetTest -DskipTests=false`（免费）；改了判定逻辑再跑 `-Dtest=Layer1EvalTest -Dpaicli.eval=true` |
 
 ### 非交互入口
 
@@ -117,6 +121,8 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
   → PathGuard / CommandGuard           策略拦截
 ```
 
+`TurnToolPolicy` 的曝光分两档:`localToolsAllowed() = actionable || priorToolUse` 管本地工具,`actionable` 单独管外部工具(web/browser/带 url 的 mcp)。`priorToolUse` 从 conversationHistory 里有没有过 assistant tool_calls 推出,是执行事实不是文本。`expose()` 和 `authorize()` 必须同规则。别改回「不 actionable 就全砍」——那样"继续"这类输入拿到 0 工具,模型不报错而是静默编答案。
+
 拦截顺序是 **HitlToolRegistry → ToolRegistry → PathGuard/CommandGuard**，且**用户无法批准被策略拒绝的请求**。`PathGuard` 强制路径限定在项目根内，是主防线；`CommandGuard` 只是辅助黑名单。
 
 ### 循环退出与安全阀（`agent/AgentBudget.java`）
@@ -130,6 +136,8 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
 **首次命中不直接杀**：三条路径都先调 `consumeStagnationNudge()` 往历史追加一条提醒（actor 标签 `stagnation_nudge`）并清空签名窗口，每次 run 只提醒一次，再次攒满才走 `finalizePartialResult()`。误杀比漏杀贵——正常的重试和轮询不该被当成死循环。`check()` 的契约不变，仍在停滞时返回 `STAGNATION_DETECTED`，nudge 由调用点显式消费。
 
 ### 工具集
+
+工具结果有全局兜底：`executeToolOutput()` 出口截到 `MAX_TOOL_RESULT_CHARS`(80000) 并提示模型"已截断"。别改成逐个工具补——`mcp__*` 动态注册没法逐个管。`list_dir` 300 条，`read_file` 单次最多 2000 行 / 40000 字符，超出截断并提示 `offset=N` 续读——没有读全文的分支。
 
 内置 10 个核心工具：`read_file` / `write_file` / `list_dir` / `glob_files` / `grep_code` / `execute_command` / `create_project` / `web_search` / `web_fetch` / `revert_turn`，另有 `load_skill` / `save_memory` / `recall_memory` / `browser_*`。MCP 工具动态注册为 `mcp__{server}__{tool}`。
 
@@ -171,7 +179,7 @@ Provider 相关的坑：
 - **交互主路径不要新增裸 `System.out.println`**，一律走 `Renderer.stream()`。例外只有 fatal bootstrap / runtime API / legacy TUI 降级。
 - 启动顺序必须是 `Terminal → LineReader → Renderer`；inline 首屏通过 `InlineRenderer.installStartupScreen(...)` 挂到 `LineReader.CALLBACK_INIT`，不能在 `readLine` 前裸写 stdout，否则 logo 会被首次重绘滚出可视区。
 - `BottomStatusBar` 由 JLine `Status` 托管滚动区域，不要手写 `\n` / `moveUp` / `CLEAR_TO_EOS`。
-- 行内折叠有阈值：`FoldPolicy` 默认超过 10 行才折，短代码块/单个工具调用直接铺开。`-Dpaicli.inline.fold.min.lines=N`（0 = 一律折叠，很大 = 从不折叠）。
+- 行内折叠有阈值：`FoldPolicy` 默认超过 200 行才折，短代码块/单个工具调用直接铺开。`-Dpaicli.inline.fold.min.lines=N`（0 = 一律折叠，很大 = 从不折叠）。
 - live thinking 区只能清理自己刚打印的几行，不能用独立 `Display.update()` / `CLEAR_TO_EOS` 向上覆盖 transcript。
 - 状态栏 `ctx` = 仍会带入下一轮请求的上下文估算；`in/out/cache` = 最近一次任务的 LLM 调用统计。**两者语义不同，不要混用。**
 
@@ -207,6 +215,7 @@ Provider 相关的坑：
 - **Plan 审阅按键**：`Enter` 执行 / `Ctrl+O` 展开 / `ESC` 取消 / `I` 补充重规划；方向键不能被误判为 ESC。
 - **退出与取消**：提示符处 Ctrl+C 连击两次退出（`Main.classifyInterrupt()`，缓冲区非空时只清空输入，不计连击），Ctrl+D 一次退出。任务执行中 ESC 是优雅取消，Ctrl+C 走 SIGINT 硬杀——后者靠 `paicli-terminal-restore` shutdown hook 恢复终端属性，别删。
 - **浏览器**：已知 URL 先 `web_fetch`，SPA / 防爬墙才 fallback 到 Chrome DevTools MCP；读取优先 `take_snapshot` 而非 `take_screenshot`；公开页面不要提前切 shared 模式。
+- **评测**：第一层（确定性判定）已交付，见 `docs/eval-layer1.md`。`Layer1EvalTest` 要 `-Dpaicli.eval=true` 才跑、真花钱、不进 `-Pquick`；`EvalDatasetTest` 免费且必须留在日常回归里，它守的是「答案键有没有随代码改坏」。**改了 `locate-cases.json` 里锚点所在的代码，先跑 `EvalDatasetTest`**，`ROTTED` 是数据集过期不是模型退化，两者混进一个数字就都治不了。`temperature` 在本仓库是死配置（没有 client 读它），所以评测靠重复采样取多数压方差，单次结果不作数。
 - **不提交** `.env` / 真实 API Key / `target/` 产物。
 - **仓库根的 `demo/` `demo-*/` `landing/` `ppt/` `poster/` `output/` `img/` `tools/` 是演示与物料产物，不参与构建**（根 `pom.xml` 无 `<modules>`）。`demo/` 自带独立 pom，别在里面跑根项目的命令。
 

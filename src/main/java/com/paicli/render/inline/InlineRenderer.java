@@ -452,12 +452,24 @@ public final class InlineRenderer implements Renderer {
                 if (!FoldPolicy.shouldFold(expandedLines.size())) {
                     for (int i = 0; i < expandedLines.size(); i++) {
                         String expandedLine = expandedLines.get(i) + "\n";
-                        emit(expandedLine);
-                        // header 已经在进入代码块时入过 transcript（codeStartTranscriptIndex 处），
-                        // 屏幕上那一份刚被上面的 moveUp+CLEAR_TO_EOS 抹掉，但 transcript 里还在，
-                        // 这里重复 add 会让 redrawTranscript() 把 header 打两遍。
+                        // codeHeaderEmitted 时上面刚做过 moveUp + CLEAR_TO_EOS 的光标回退，
+                        // 这时必须直写 out：printAbove 是追加式输出，和光标回退混用会让
+                        // 行错位、内容重叠。折叠分支下面那段也是同样的分叉，别改成统一走 emit()。
+                        if (codeHeaderEmitted) {
+                            out.print(expandedLine);
+                            out.flush();
+                        } else {
+                            emit(expandedLine);
+                        }
+                        // header 在进入代码块时已经入过 transcript、也已经计过 renderedRows
+                        // （见上面 codeStartTranscriptIndex 那段）。屏幕上那一份刚被
+                        // moveUp+CLEAR_TO_EOS 抹掉又原样重打，净占用行数不变——
+                        // 所以这里既不能重复 add，也不能重复计数。
+                        //
+                        // 重复计数的后果不是「差一行」这么轻：renderedRows 驱动
+                        // redrawTranscript() 的 moveUp(move)，数字偏大会让光标往上跳过头，
+                        // 随后的 CLEAR_TO_EOS 把 transcript 上方的正常输出一并擦掉。
                         if (i == 0 && codeHeaderEmitted) {
-                            renderedRows += estimateRows(expandedLine);
                             continue;
                         }
                         transcript.add(new TextEntry(expandedLine));
@@ -518,6 +530,11 @@ public final class InlineRenderer implements Renderer {
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    /** 测试可见：transcript 条目数。用于验证不折叠路径没有把 header 记两遍。 */
+    int transcriptSizeForTest() {
+        return transcript.size();
     }
 
     private void emit(String text) {

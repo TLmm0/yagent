@@ -8,12 +8,12 @@
 
 ## What This Is
 
-PaiCLI 是面向商业使用的 Java Agent CLI 产品，对标 Claude Code；当前主路径是 ReAct、Plan-and-Execute、Multi-Agent 三套执行模式。
+PaiCLI 是面向商业使用的 Java Agent CLI 产品，对标 Claude Code；三条执行路径是 ReAct（默认）、Plan-and-Execute（`/plan`）、只读探索子 Agent（模型调 `spawn_agent` 自行派生）。
 
 ## Architecture
 
 - 三条执行路径共享 `ToolRegistry` / `MemoryManager` / `SnapshotService`，不要为某个模式创建孤立能力。
-- 精确代码定位优先 `glob_files` / `grep_code` / `read_file`，`search_code` 只做 RAG 语义辅助。
+- 代码定位走实时探索：`glob_files` 找候选 → `grep_code` 精确定位 → `read_file` 按行段读。没有向量检索——`search_code` / `/index` / `rag` 包已于 2026-08-31 整体下线，索引天然滞后于代码且与实时探索职责重叠。
 - system prompt 由 `PromptAssembler` 分层组装，内置 prompt 在 `src/main/resources/prompts/`，支持 `~/.paicli/prompts/` 和 `.paicli/prompts/` 覆盖。
 
 ## Things That Will Bite You

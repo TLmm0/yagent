@@ -509,4 +509,35 @@ class InlineRendererTest {
             renderer.close();
         }
     }
+
+    /**
+     * 不折叠的短代码块不能把 renderedRows 算多。
+     *
+     * <p>renderedRows 驱动 redrawTranscript() 的 moveUp(move)：算多了光标会往上跳过头，
+     * 随后的 CLEAR_TO_EOS 把 transcript 上方的正常输出一起擦掉——症状是「输出乱七八糟」，
+     * 而不是「少一行」。header 在进入代码块时已经计过一次，屏幕上那份被抹掉又原样重打，
+     * 净占用不变，所以不能再计第二次。</p>
+     */
+    @Test
+    void shortCodeBlockDoesNotDoubleCountRenderedRows() {
+        Terminal terminal = Mockito.mock(Terminal.class);
+        Mockito.when(terminal.getType()).thenReturn("xterm-256color");
+        Mockito.when(terminal.getSize()).thenReturn(new Size(120, 40));
+        ByteArrayOutputStream sink = new ByteArrayOutputStream();
+        InlineRenderer renderer = new InlineRenderer(terminal,
+                new PrintStream(sink, true, StandardCharsets.UTF_8));
+        try {
+            renderer.beginTurn();
+            renderer.stream().println("\u250c\u2500 code: java");
+            renderer.stream().println("    int a = 1;");
+            renderer.stream().println("\u2514\u2500 end");
+
+            // 4 行内容（header + 1 body + end + 这里没有额外行），transcript 条目数
+            // 必须和实际打印的行数对得上，不能因为 header 被重复记账而虚高。
+            assertEquals(3, renderer.transcriptSizeForTest(),
+                    "header 只能入 transcript 一次");
+        } finally {
+            renderer.close();
+        }
+    }
 }

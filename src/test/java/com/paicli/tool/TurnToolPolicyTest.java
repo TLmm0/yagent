@@ -969,4 +969,48 @@ class TurnToolPolicyTest {
                 "本地工具要真的执行到，实际：" + executedNames);
         assertFalse(executedNames.contains("web_search"), executedNames.toString());
     }
+
+    /**
+     * 指代当前项目/代码的提问必须拿到工具，哪怕它是会话第一句、不含祈使词。
+     *
+     * <p>这是实际踩到的坑：用户开一个新会话问「这个项目里大模型是怎么实际调用的」，
+     * 拿到 0 个工具。原因是 CHINESE_QUESTION 的词表是穷举的——有「怎么做」「怎么样」
+     * 「怎么办」，却没有光杆的「怎么」。继续往词表加词是打地鼠，
+     * 「有没有指代当前项目」才是结构性判据。</p>
+     */
+    @Test
+    void questionsAboutTheCurrentProjectAreActionableOnTheFirstTurn() {
+        List<String> asks = List.of(
+                "这个项目里大模型是怎么实际调用的",
+                "这段代码有什么问题",
+                "这个项目的MCP客户端是怎么实现的",
+                "当前的工具注册逻辑在哪",
+                "Main.java 的主循环在做什么");
+
+        for (String ask : asks) {
+            List<String> exposed = TurnToolPolicy.fromUserInput(ask, false)
+                    .expose(definitions()).definitions().stream()
+                    .map(LlmClient.Tool::name).toList();
+            assertTrue(exposed.contains("read_file"),
+                    "「" + ask + "」是对当前项目的提问，第一轮就该有本地工具，实际：" + exposed);
+        }
+    }
+
+    /**
+     * 上一条的反面：标题仍然一个工具都不给。
+     * looksLikeHeadline 排在新判据之前提前返回，所以标题优先级更高。
+     */
+    @Test
+    void pastedHeadlinesStayNonActionableAfterTheLocalContextSignal() {
+        List<String> headlines = List.of(
+                "打开 Agent 世界的大门：从 Tool Calling 到 MCP",
+                "搜索改变编程的方式：AI Agent 实战",
+                "最新 Agent 面试题 50 道（2026版）",
+                "DeepSeek V4 发布：百万上下文真的有用吗？");
+
+        for (String headline : headlines) {
+            assertTrue(TurnToolPolicy.fromUserInput(headline, false)
+                    .expose(definitions()).definitions().isEmpty(), headline);
+        }
+    }
 }

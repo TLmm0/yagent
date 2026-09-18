@@ -215,6 +215,10 @@
                                 <exclude>**/cli/AgentPlaygroundTest.java</exclude>
                                 <!-- 端到端代码检索评测要调真实模型，不属于回归测试。 -->
                                 <exclude>**/tool/CodeSearchEndToEndEvalTest.java</exclude>
+                                <!-- 第一层评测要调真实模型。注意 EvalDatasetTest 不在此列：
+                                     它不调模型、跑完只要 2 秒，守的是「答案键有没有随代码改坏」和
+                                     「harness 自己有没有坏」，必须留在日常回归里。 -->
+                                <exclude>**/eval/Layer1EvalTest.java</exclude>
                             </excludes>
                         </configuration>
                     </plugin>

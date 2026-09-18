@@ -20,7 +20,20 @@ public final class TerminalMarkdownRenderer {
     private static final int COMPACT_TABLE_MAX_CELL_LENGTH = 24;
     private static final int COMPACT_TABLE_MAX_TOTAL_WIDTH = 80;
     private static final int DEFAULT_TERMINAL_COLUMNS = 120;
+    /**
+     * 匹配「作强调用」的下划线串：前面不是单词字符，或者后面不是单词字符。
+     * 两侧都是单词字符的（read_file 中间那个）不匹配，因而被保留。
+     */
+    private static final Pattern INTRAWORD_SAFE_UNDERSCORE =
+            Pattern.compile("(?<![\\p{L}\\p{N}])_+|_+(?![\\p{L}\\p{N}])");
+
     private static final int MIN_TABLE_CELL_WIDTH = 4;
+    /**
+     * 单元格窄到这个宽度以下，画成框表就没有可读性了：一个中文字占 2 列，
+     * 8 列宽最多放 4 个汉字，再窄就是把每个词切成碎片。到这一步应该换成
+     * 逐行块渲染，而不是继续压——挤进终端宽度不等于人能看懂。
+     */
+    private static final int LEGIBLE_TABLE_CELL_WIDTH = 8;
 
     private final PrintStream out;
     private final IntSupplier terminalColumnsSupplier;
@@ -216,6 +229,17 @@ public final class TerminalMarkdownRenderer {
                 naturalWidths[i] = Math.max(naturalWidths[i], maxDisplayWidth(cell));
             }
         }
+
+        // 列太多时不要硬挤。allocateTableWidths 会一路压到 MIN_TABLE_CELL_WIDTH=4，
+        // 结果是「宽度合法但完全读不了」：每个单元格被切成三四个字符的碎片，
+        // 中文更惨——一个汉字占 2 列，4 列宽只能放 2 个字。
+        // 宁可放弃表格形态，也不要输出一屏乱码。
+        if (rows.size() >= 2 && !canRenderLegibleTable(columnCount)) {
+            renderRowBlocks(rows, columnCount);
+            writeBlankLine();
+            return;
+        }
+
         int[] widths = allocateTableWidths(rows, naturalWidths, columnCount);
 
         String border = buildTableBorder(widths);
@@ -246,6 +270,48 @@ public final class TerminalMarkdownRenderer {
         }
         writeLine(AnsiStyle.subtle(border), BlockType.TABLE);
         writeBlankLine();
+    }
+
+    /** 当前终端宽度下，这么多列还能不能每列都留到可读宽度。 */
+    private boolean canRenderLegibleTable(int columnCount) {
+        if (columnCount <= 0) {
+            return false;
+        }
+        // 每列除内容外还要 "| " 和 " " 三个字符，最后再加一个收尾的 "|"
+        int chrome = columnCount * 3 + 1;
+        int usable = terminalColumns() - chrome;
+        return usable / columnCount >= LEGIBLE_TABLE_CELL_WIDTH;
+    }
+
+    /**
+     * 宽表格的降级形态：每一行渲染成一个以首列为标题的块，其余列按「表头: 值」逐条列出。
+     *
+     * <p>放弃了列对齐，换来的是每个值都完整可读。空单元格直接跳过——宽表格里空格子很多，
+     * 全列出来只会稀释信息。</p>
+     */
+    private void renderRowBlocks(List<List<String>> rows, int columnCount) {
+        List<String> header = rows.get(0);
+        for (int rowIndex = 1; rowIndex < rows.size(); rowIndex++) {
+            List<String> row = rows.get(rowIndex);
+            String title = row.isEmpty() ? "" : sanitizeInline(row.get(0));
+            if (title.isBlank()) {
+                title = "(" + rowIndex + ")";
+            }
+            writeLine(AnsiStyle.emphasis("▸ " + title), BlockType.TABLE);
+            for (int i = 1; i < columnCount; i++) {
+                String value = i < row.size() ? sanitizeInline(row.get(i)) : "";
+                if (value.isBlank()) {
+                    continue;
+                }
+                String label = i < header.size() ? sanitizeInline(header.get(i)) : "";
+                writeLine(label.isBlank()
+                        ? "    " + value
+                        : "    " + AnsiStyle.subtle(label + ": ") + value, BlockType.TABLE);
+            }
+            if (rowIndex < rows.size() - 1) {
+                writeBlankLine();
+            }
+        }
     }
 
     private boolean shouldRenderAsKeyValue(List<List<String>> rows) {
@@ -419,11 +485,15 @@ public final class TerminalMarkdownRenderer {
 
         String sanitized = value
                 .replace("**", "")
-                .replace("__", "")
                 .replace("`", "")
                 .replace("~~", "")
-                .replace("*", "")
-                .replace("_", "");
+                .replace("*", "");
+
+        // 下划线只有在词边界上才是强调标记；词内部的是字面量。
+        // 无条件 replace("_","") 会把 read_file 写成 readfile、
+        // mcp__server__tool 写成 mcpservertool —— 这个项目里所有工具名都是 snake_case，
+        // 表格和正文里一旦出现就会被悄悄改写成不存在的名字。
+        sanitized = INTRAWORD_SAFE_UNDERSCORE.matcher(sanitized).replaceAll("");
 
         sanitized = sanitized.replaceAll("\\[(.+?)]\\((.+?)\\)", "$1");
         return sanitized.stripTrailing();

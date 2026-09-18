@@ -84,6 +84,12 @@ grep 'run finished' ~/.paicli/logs/paicli.log | grep -o 'iterations=[0-9]*' | so
 
 智谱那条端点是实测挑出来的，别换：`/api/monitor/usage/quota/limit` 只服务 Coding Plan 订阅用户，资源包用户会收到「当前用户不存在coding plan」；`/api/biz/account/query-customer-account-report` 只给现金余额，资源包用户恒为 0；`getTokenMagnitude` 给的是商品面额不是本人余量；`/api/biz/customer/accountSet` 直接回「APIKey not allow access」。只有 `/api/biz/tokenAccounts/list/my` 既认 API Key 又给本人资源包余量，按 `suitableModel` 匹配当前模型（账户下常有多个不同模型的包，加总显示会让人以为当前模型还有很多额度）。
 
+**每个工具的结果都必须有上限，且 `ToolRegistry.executeToolOutput()` 出口有一道全局兜底** `MAX_TOOL_RESULT_CHARS`(80000)。兜底的值高于每个工具自己的显式上限（grep 的 max_chars 最高 60000），所以正常路径永远轮不到它——它只在某个工具压根没有上限时起作用。**不要改成逐个工具补**：`mcp__*` 是动态注册的、内容来自外部进程，没法逐个补，而且新增工具时一定会忘。截断提示必须写给模型看（"已截断、不要当作完整内容"），否则它会把截断结果当成全部——这类静默降级比报错难发现得多。截断会打一条 `log.warn`，理由同上：不留痕的能力裁剪查不出来。
+
+现有各工具上限：`read_file` 2000 行 / 40000 字符，`grep_code` 24000 字符（可调至 60000）+ 200 命中 + 每文件 20 条，`execute_command` 8000 字符，`web_fetch` 8000 字符，`list_dir` 300 条，`glob_files` 50 条（上限 200）。
+
+`read_file` 有两道硬上限，**不存在「读全文」这条路径**：行数 `MAX_READ_FILE_LINES`(2000)、字符 `MAX_READ_FILE_CHARS`(40000)，超出截断并给出 `offset=N` 续读提示。两道缺一不可——行数管普通源码，字符预算管单行极长的文件（压缩 JS / base64 / 单行 JSON），那种几十行就能撑爆上下文。**头部的 `lines a-b of N` 必须写实际渲染到的行**，按行数上限算会声称读全了而正文早被字符预算截断，模型就不会续读了。此前省略 offset/limit 会走 `Files.readString()` 返回整个文件，行数上限只在带参分支生效，而模型绝大多数读取都不带参数。
+
 MCP 动态工具：`mcp__{server}__{tool}`（+ resources 虚拟工具）
 
 MCP 客户端是 **dual-era**：连接时先发 `server/discover` 探测，谈成就走 modern 协议（`2026-07-28`，**无 initialize 握手**，协议版本与 clientInfo 随每个请求的 `_meta` 走，HTTP 另带 `MCP-Protocol-Version` header）；探测失败回落 legacy（`2025-03-26`，`initialize` + `notifications/initialized`）。判据是**错误的种类而不是有没有错**：`-32022`（`UnsupportedProtocolVersionError`）说明对面是 modern server 只是版本没谈拢，应从 `data.supported` 挑一个继续走 modern，**不能**回落；其他错误（典型 `-32601`）或超时才判定 legacy。不要改成只实现 modern——规范兼容矩阵里「modern 客户端 + legacy server」是明确失败的，而生态里绝大多数 server 仍是 legacy。探测超时默认 5 秒（`paicli.mcp.discover.timeout.seconds` / `PAICLI_MCP_DISCOVER_TIMEOUT_SECONDS`），必须显著短于 initialize 超时——它是每个 legacy server 都要白等一次的固定开销。modern 形态下 `_meta` 由 `McpClient.request()` 统一注入，新增请求方法必须走这个出口，绕过去的方法会被 modern server 单独拒掉且只在运行时暴露。
@@ -145,7 +151,10 @@ src/main/java/com/paicli/
 - 开屏 Banner 使用无右边框的简洁布局，避免 CJK/ANSI 字宽导致右侧竖线错位；Phase 22 后默认是 π 主题彩色 logo + Qoder 风格首屏，只展示模型、MCP、Skill、ReAct 状态和三条 getting-started tips，不再把 MCP server 明细刷成启动日志。
 - inline 模式使用 JLine 4 的 LineReader 编辑能力，默认提示符是 `* `，右提示显示 `message / @path / @image`。
 - 默认 CLI 启动路径应先 `Renderer.start()` 并初始化底部 dock；inline 首屏不要在 `readLine` 前裸写 stdout，而是通过 `InlineRenderer.installStartupScreen(...)` 挂到 `LineReader.CALLBACK_INIT`，首次进入输入时用 `printAbove` 一次性显示完整 Banner + tips，避免 logo 被 LineReader 首次重绘滚出可视区域。
-- 行内折叠有行数阈值（`FoldPolicy`，默认超过 10 行才折）。**不要改回无条件折叠**：折叠头本身占一行，压三行代码是负收益，还强制用户多按一次 ctrl+o。`-Dpaicli.inline.fold.min.lines=0` 恢复旧的一律折叠，设成很大的数等于关闭折叠。`InlineRendererTest` / `ToolCallRendererTest` 里测折叠机制的用例必须显式把阈值压到 0，否则短夹具走不进折叠路径，测试会假绿。
+- 表格渲染有两道降级：2 列且内容长走 `renderKeyValueTable`，列数多到每列分不到 `LEGIBLE_TABLE_CELL_WIDTH`(8) 走 `renderRowBlocks`（每行一个块，「表头: 值」逐条列）。**不要让 `allocateTableWidths` 一路压到 `MIN_TABLE_CELL_WIDTH`(4)**：宽度"合法"但每个单元格被切成三四个字符，中文一个字占 2 列、4 列宽只放得下 2 个字，整屏不可读。
+- `sanitizeInline()` 里下划线只在词边界剥（`INTRAWORD_SAFE_UNDERSCORE`）。无条件 `replace("_","")` 会把 `read_file` 写成 `readfile`、`mcp__server__tool` 写成 `mcpservertool`——本项目所有工具名都是 snake_case，被改写后就是指向不存在的工具。
+- 思考过程和最终结论之间有一条分界线（`Agent.StreamRenderer.printAnswerDivider()`）。它打在 `onContentDelta` 里三条分支（thinking 面板 / 流式 reasoning / 迟到的 pendingReasoning）汇合之后的那一个点上，所以只画一次；没有思考内容的轮次不画。宽度收在 72 列以内——满宽横线在宽终端上会压过它要分隔的内容。
+- 行内折叠有行数阈值（`FoldPolicy`，默认超过 200 行才折）。**不要改回无条件折叠**：折叠头本身占一行，压三行代码是负收益，还强制用户多按一次 ctrl+o。`-Dpaicli.inline.fold.min.lines=0` 恢复旧的一律折叠，设成很大的数等于关闭折叠。`InlineRendererTest` / `ToolCallRendererTest` 里测折叠机制的用例必须显式把阈值压到 0，否则短夹具走不进折叠路径，测试会假绿。
 - `BottomStatusBar` 现在是 JLine `Status` 托管的底部 dock：由 JLine 维护滚动区域和状态行位置，不再手写 `\n` / `moveUp` / `CLEAR_TO_EOS` 清屏。输入期会把 LineReader 光标定位到 dock 上方一行，让 `*` 输入行和 Status 同处底部区域；dock 保留两类信息：上层模式 + MCP/Skill 摘要，下层 Auto Model / model / phase / ctx 百分比与 token / cost / elapsed / cwd。关键字段可用克制的 JLine `AttributedString` 彩色样式突出，但纯文本格式和宽度裁剪逻辑要保持稳定。`ctx` 表示当前仍会带入下一轮请求的上下文估算；`in/out/cache` 表示最近任务的 LLM 调用统计，二者不要混用。
 - 普通任务和斜杠命令提交后，`Main` 会把本轮原始输入以暗色整行块写回 transcript：输入态左提示仍是 `* `，提交回显左提示改为 `>`；单行输入只占一行，不额外追加空白行。普通任务随后再展开 MCP resource / 本地 `@path` 并进入 Agent；不要只依赖 JLine 提交行残留，否则 activity 重绘或 dock 刷新可能让用户输入从可见历史里消失。`/clear` 清空 conversationHistory、待注入 Skill buffer，并重建不含上一轮检索记忆的 system prompt；长期记忆保留。`/compact` 会手动压缩当前 ReAct conversationHistory，不等待上下文阈值触发，保留最近 1 个 user 轮次和 tool_call/tool_result 边界。
 - ReAct LLM 调用期间，inline renderer 使用固定高度 live thinking 区动态显示 `Thinking...` 和灰色竖线 reasoning 预览；该区域只能清理自己刚打印的几行，不能用独立 JLine `Display.update()` / `CLEAR_TO_EOS` 向上覆盖 transcript。content 或 tool call 开始前先清掉 live 区，再把完整 reasoning 引用块落到正文区，正文回答用低调标记起始，不再刷强标题。
@@ -209,6 +218,8 @@ src/main/java/com/paicli/
 - 每轮 system prompt 会注入当前日期/时区，用于相对日期理解；不做基于“最新/当前/今天”等关键词的自动 freshness 预检。模型只能在顶层用户目标明确时选择联网工具，用户明确要求不要联网时优先遵从。
 - 当前顶层输入只是裸标题、主题或摘录，没有动作、问题或目标时，先澄清，本轮不调用任何工具；不得自行猜测 URL。
 - 用户明确要求查找但没有提供 URL 时，先 `web_search` 再基于结果继续；`web_fetch` 与浏览器导航 URL 只能来自用户实际提交的顶层原文（不含 `@path` / MCP resource 展开正文），或本执行分支成功完成的 `web_search` 结构化 `discoveredUrls`。搜索正文、snippet、query 回显、错误提示、`web_fetch` 正文、浏览器导航/快照/网络列表、普通本地工具输出、模型 reasoning / 回复 / tool arguments 都不能扩充 URL 授权；当前 StepSearch MCP 的非结构化文本不会生成 URL 凭据。
+- `TurnToolPolicy` 的工具曝光是**两档**，不是一刀切：`localToolsAllowed() = actionable || priorToolUse` 管本地工具（读写文件、跑命令，有 PathGuard / HITL 兜底），`actionable` 单独管外部工具（`web_*` / `browser_*` / 描述里带 url 网页的 `mcp__*`）。`priorToolUse` 由 Agent 从 conversationHistory 里「有没有出现过 assistant tool_calls」推出——是**执行事实**不是文本，所以读进来的文件正文伪造不了。**`expose()` 和 `authorize()` 必须用同一条规则**，只改一处会变成「工具看得见但一调就被拒」，模型会反复重试同一个调用。
+- 这一档设计防的是：用户粘一条新闻标题进来（没有上文），模型照着标题里的「打开」「搜索」开始干活，还去 fetch 一个自己编的 URL。**不要改回「不 actionable 就 ToolExposure.none()」**——那样「继续」「这段代码有什么问题」这类不含祈使词的输入会拿到 0 个工具，而模型不会报错，它会静默编一个看起来合理的回答。实测历史日志里 `tools=0` 出现 78 次、`tools=12` 出现 109 次，四成轮次模型是空手的。
 - 运行时 `TurnToolPolicy` 覆盖 ReAct / Plan，在 StepSearch、内置 Web provider 或 MCP / Chrome 路由之前执行；Plan 审阅补充会重建策略。Plan 并行任务各用独立策略副本，不能跨分支共享新发现的 URL；只有 DAG 中声明的后继依赖才会继承前置分支的类型化 `web_search` URL 凭据，不从任务回复文本重新提取。grounded URL 只开放导航，成功导航只建立当前页的读取上下文；读取结果不产生新 URL 授权，点击/填写等交互仍需顶层原文明确授权。shared Chrome 状态必须从真实 `BrowserSession` 跨轮读取，非 PaiCLI 创建的标签页只能在用户明确要求时只读，不能由 Agent 导航、改写或关闭；导航结果不得把完整标签页清单回灌模型。策略拒绝不得通过换工具或换 provider 绕过。
 - “当前项目/当前 README/当前文件/当前代码”等表达属于本地上下文任务，通常应由模型选择 `glob_files` / `grep_code` / `read_file`，而不是联网工具。
 - 当前模型为 `step-3.7-flash*` 且自动/显式 `step_search` MCP 的 `web_search` / `web_fetch` 已就绪时，内置 `web_search` / `web_fetch` 会优先转调 StepSearch MCP；未就绪或调用失败时回退到原 SearchProvider / WebFetcher。
@@ -267,6 +278,19 @@ src/main/java/com/paicli/
 | DAG/Plan | `mvn test -Dtest=ExecutionPlanTest` |
 | TUI/终端 | `mvn test -Pphase16-smoke` |
 | 常规回归 | `mvn test -Pquick` |
+| 评测数据集 / harness | `mvn test -Dtest=EvalDatasetTest -DskipTests=false`（免费，2 秒） |
+| 第一层评测 | `mvn test -Dtest=Layer1EvalTest -DskipTests=false -Dpaicli.eval=true`（真调模型，花钱） |
+
+### 评测
+
+第一层（判据不需要裁判模型的题）已交付，完整说明见 `docs/eval-layer1.md`。三个套件：`repair`（改坏代码让 agent 修，判据是编译器和断言脚本的退出码）、`behavior`（只看轨迹：该调的工具调了没、不该碰的有没有碰）、`locate`（只给自然语言问题，看能不能自己想出关键词落到正确文件）。
+
+改代码时要记住的两条：
+
+- `locate` 的答案键指向仓库真实代码。改到 `src/test/resources/eval/locate-cases.json` 里锚点所在的位置，先跑 `EvalDatasetTest`——它会把失效的答案键报成 `ROTTED`。**`ROTTED` 是数据集过期，不是模型退化**，混进同一个命中率里两个都治不了。
+- `EvalDatasetTest` 不花钱、进日常回归，不要把它挪出 `-Pquick`；`Layer1EvalTest` 花钱，永远只能显式 `-Dpaicli.eval=true` 触发。
+
+`temperature` 在本仓库是**死配置**：`PaiCliConfig` 有这个字段、`TuiConfigPanel` 会显示它，但 `llm/` 下没有任何 client 把它写进请求体。所以评测压不住采样方差，只能重复跑取多数，单次结果不作数。
 
 ## 给新线程的导航
 
@@ -280,6 +304,7 @@ src/main/java/com/paicli/
 | 代码搜索 | ToolRegistry.java (`glob_files` / `grep_code` / `read_file`) |
 | 模型/API | llm/*Client.java + LlmClientFactory.java |
 | Better Harness | BetterHarnessRunner.java + BetterHarnessEvidenceCollector.java |
+| 第一层评测 | eval/Layer1EvalTest.java + eval/harness/ + docs/eval-layer1.md |
 | LLM-as-a-Judge | eval/LlmJudge.java + eval/PositionBalancedPairwiseJudge.java |
 | MCP | McpServerManager.java + McpClient.java |
 | TUI/渲染 | render/Renderer.java + RendererFactory.java |

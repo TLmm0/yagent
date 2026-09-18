@@ -49,17 +49,46 @@ import java.util.function.Function;
 import java.util.Locale;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * 工具注册表 - 管理所有可用工具
  */
 public class ToolRegistry {
+    /**
+     * 只用于记录「结果被截断」这类静默降级——不留痕的能力裁剪查不出来：
+     * 本项目踩过一次，工具权限闸在三分之一的轮次里给了模型零个工具，
+     * 全靠日志里恰好打了 tools=0 才定位到。
+     */
+    private static final Logger log = LoggerFactory.getLogger(ToolRegistry.class);
+
     private static final ObjectMapper mapper = new ObjectMapper();
     private static final int DEFAULT_COMMAND_TIMEOUT_SECONDS = 60;
     private static final int DEFAULT_TOOL_BATCH_TIMEOUT_SECONDS = 90;
     private static final int MAX_PARALLEL_TOOLS = 4;
     private static final int MAX_COMMAND_OUTPUT_CHARS = 8_000;
     private static final int MAX_READ_FILE_LINES = 2_000;
+    /**
+     * read_file 单次结果的字符预算。行数上限管不住单行极长的文件
+     * （压缩后的 JS、base64、单行 JSON），那种文件几十行就能撑爆上下文。
+     */
+    private static final int MAX_READ_FILE_CHARS = 40_000;
+    /**
+     * 所有工具结果的全局字符兜底。
+     *
+     * <p>取值高于每个工具自己的显式上限（grep 的 max_chars 最高 60000），所以正常路径下
+     * 永远轮不到它——它只在某个工具<b>压根没有上限</b>时才起作用。</p>
+     *
+     * <p>为什么需要兜底而不是逐个补：{@code mcp__*} 工具是<b>动态注册</b>的，内容来自外部进程，
+     * 没法逐个加上限，而且第三方 server 的行为会随版本变。逐个补还有个必然问题——
+     * 以后新增工具时会忘。</p>
+     */
+    private static final int MAX_TOOL_RESULT_CHARS = 80_000;
+
+    /** list_dir 单次条数上限。输出体积完全由磁盘决定，node_modules 这类目录能有上万条。 */
+    private static final int MAX_LIST_DIR_ENTRIES = 300;
+
     private static final int MAX_GREP_RESULTS = 200;
     private static final int MAX_GREP_CONTEXT_LINES = 5;
     private static final int DEFAULT_GREP_MAX_CHARS = 24_000;
@@ -361,11 +390,11 @@ public class ToolRegistry {
         // read_file 工具
         tools.put("read_file", new Tool(
                 "read_file",
-                "读取文件内容（仅限项目根目录之内）；可用 offset/limit 按行读取，避免把大文件整段塞进上下文",
+                "读取文件内容（仅限项目根目录之内）；单次最多 2000 行 / 40000 字符，超出会截断并提示用 offset 继续读",
                 createParameters(
                         new Param("path", "string", "文件路径", true),
-                        new Param("offset", "integer", "起始行号，1 表示第一行；省略时读取全文", false),
-                        new Param("limit", "integer", "最多读取多少行；省略时读取全文，最大 2000 行", false)
+                        new Param("offset", "integer", "起始行号，1 表示第一行；省略时从第 1 行开始", false),
+                        new Param("limit", "integer", "最多读取多少行；省略即按上限 2000 行", false)
                 ),
                 args -> {
                     Path safe = pathGuard.resolveSafe(args.get("path"));
@@ -424,8 +453,12 @@ public class ToolRegistry {
         // list_dir 工具
         tools.put("list_dir", new Tool(
                 "list_dir",
-                "列出目录内容（仅限项目根目录之内）",
-                createParameters(new Param("path", "string", "目录路径", true)),
+                "列出目录内容（仅限项目根目录之内）；单次最多返回 " + MAX_LIST_DIR_ENTRIES + " 条，超出会截断",
+                createParameters(
+                        new Param("path", "string", "目录路径", true),
+                        new Param("max_results", "integer",
+                                "最多返回多少条，默认 " + MAX_LIST_DIR_ENTRIES + "，上限同值", false)
+                ),
                 args -> {
                     Path safe = pathGuard.resolveSafe(args.get("path"));
                     try {
@@ -433,11 +466,24 @@ public class ToolRegistry {
                         if (files == null) {
                             return "目录为空或不存在";
                         }
+                        // 条数上限：输出体积完全由磁盘上有什么决定，node_modules / target
+                        // 这类目录能有上万条。目录名先排序，保证截断后的结果稳定可复现。
+                        java.util.Arrays.sort(files, java.util.Comparator
+                                .comparing(File::isDirectory).reversed()
+                                .thenComparing(File::getName));
+                        int limit = clamp(parseInt(args.get("max_results"), MAX_LIST_DIR_ENTRIES),
+                                1, MAX_LIST_DIR_ENTRIES);
+                        int shown = Math.min(limit, files.length);
                         StringBuilder sb = new StringBuilder("目录内容:\n");
-                        for (File f : files) {
+                        for (int i = 0; i < shown; i++) {
+                            File f = files[i];
                             sb.append(f.isDirectory() ? "[D] " : "[F] ")
                               .append(f.getName())
                               .append("\n");
+                        }
+                        if (shown < files.length) {
+                            sb.append("...(共 ").append(files.length).append(" 条，已截断到前 ")
+                              .append(shown).append(" 条。请用 glob_files 按模式过滤，或进入子目录)");
                         }
                         return sb.toString();
                     } catch (Exception e) {
@@ -475,17 +521,26 @@ public class ToolRegistry {
         ));
     }
 
+    /**
+     * 读取文件的指定行段，不带 offset/limit 时从第 1 行读到上限。
+     *
+     * <p><b>不存在「读全文」这条路径。</b>此前省略 offset/limit 会走
+     * {@code Files.readString(file)} 直接返回整个文件——{@link #MAX_READ_FILE_LINES}
+     * 只在带参分支生效，工具 description 里承诺的「最大 2000 行」在无参时是空话。
+     * 而模型绝大多数读取都不带参数，于是「不要整段读大文件」实际上只是提示词里的一句
+     * 自觉约定，没有任何代码拦得住：一个几万行的文件会整个进上下文，且全局没有兜底截断
+     * （{@code grep_code} 的 max_chars 只管它自己，web fetch 同理）。</p>
+     *
+     * <p>两道上限缺一不可：行数管住普通源码，字符预算管住单行极长的文件
+     * （压缩后的 JS、base64、单行 JSON）——那种文件 100 行就能撑爆上下文。</p>
+     */
     private String readFileForTool(Path file, Map<String, String> args) throws IOException {
         if (!Files.isRegularFile(file)) {
             return "读取文件失败: 不是普通文件";
         }
-        boolean ranged = args.containsKey("offset") || args.containsKey("limit");
-        if (!ranged) {
-            return "文件内容:\n" + Files.readString(file);
-        }
 
         int offset = Math.max(1, parseInt(args.get("offset"), 1));
-        int limit = Math.max(1, Math.min(parseInt(args.get("limit"), 200), MAX_READ_FILE_LINES));
+        int limit = Math.max(1, Math.min(parseInt(args.get("limit"), MAX_READ_FILE_LINES), MAX_READ_FILE_LINES));
         List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
         int total = lines.size();
         if (offset > total) {
@@ -494,15 +549,37 @@ public class ToolRegistry {
 
         int from = offset - 1;
         int to = Math.min(from + limit, total);
+
+        // 先渲染正文再写头部：字符预算可能让实际结束行早于 to，
+        // 头部若按 to 写就会声称「lines 1-1709 of 1709」而正文只到 793 行，
+        // 模型会以为已经读全，不再续读。
+        StringBuilder body = new StringBuilder();
+        int budget = MAX_READ_FILE_CHARS;
+        int lastRendered = from;
+        boolean truncatedByChars = false;
+        for (int i = from; i < to; i++) {
+            String line = String.format("%5d | %s%n", i + 1, lines.get(i));
+            if (budget - line.length() < 0 && lastRendered > from) {
+                // 至少渲染一行再谈预算，否则超长单行文件会返回一个没有任何内容的空壳
+                truncatedByChars = true;
+                break;
+            }
+            body.append(line);
+            budget -= line.length();
+            lastRendered = i + 1;
+        }
+
         StringBuilder sb = new StringBuilder();
         sb.append("文件内容: ").append(file.getFileName())
-                .append(" (lines ").append(offset).append("-").append(to)
-                .append(" of ").append(total).append(")\n");
-        for (int i = from; i < to; i++) {
-            sb.append(String.format("%5d | %s%n", i + 1, lines.get(i)));
-        }
-        if (to < total) {
-            sb.append("...(已截断，可用 offset=").append(to + 1).append(" 继续读取)");
+                .append(" (lines ").append(offset).append("-").append(lastRendered)
+                .append(" of ").append(total).append(")\n")
+                .append(body);
+
+        if (truncatedByChars) {
+            sb.append("...(已达字符预算 ").append(MAX_READ_FILE_CHARS)
+                    .append("，可用 offset=").append(lastRendered + 1).append(" 继续读取)");
+        } else if (lastRendered < total) {
+            sb.append("...(已截断，可用 offset=").append(lastRendered + 1).append(" 继续读取)");
         }
         return sb.toString().trim();
     }
@@ -1288,7 +1365,39 @@ public class ToolRegistry {
      * - 普通异常 → error
      * - 其他情况 → allow（仅表示工具调用真的发生过，工具内部的业务错误仍以返回字符串呈现给 LLM）
      */
+    /**
+     * 工具执行的统一出口，所有内置工具和 MCP 工具都必经这里。
+     *
+     * <p>在这一层做字符兜底，而不是在各个工具实现里：动态注册的 {@code mcp__*} 没法逐个补，
+     * 新增工具也总会忘。各工具自己的精细上限仍然先生效，兜底只在它们没管住时兜。</p>
+     */
     public ToolOutput executeToolOutput(String name, String argumentsJson) {
+        return capToolResult(name, executeToolOutputUncapped(name, argumentsJson));
+    }
+
+    /**
+     * 超出全局预算时截断，并把「被截断了、怎么拿剩下的」<b>写给模型看</b>。
+     *
+     * <p>不写提示的话模型会把截断后的内容当成完整结果——这类静默降级比报错难发现得多。</p>
+     */
+    private ToolOutput capToolResult(String name, ToolOutput output) {
+        if (output == null) {
+            return ToolOutput.text("");
+        }
+        String text = output.text();
+        if (text == null || text.length() <= MAX_TOOL_RESULT_CHARS) {
+            return output;
+        }
+        String capped = text.substring(0, MAX_TOOL_RESULT_CHARS)
+                + "\n\n...(工具 " + name + " 的结果超过全局预算 " + MAX_TOOL_RESULT_CHARS
+                + " 字符，已截断，原长度 " + text.length()
+                + "。请缩小查询范围或分批获取，不要把这份结果当作完整内容)";
+        log.warn("Tool result exceeded global budget: tool={}, length={}, capped={}",
+                name, text.length(), MAX_TOOL_RESULT_CHARS);
+        return new ToolOutput(capped, output.imageParts(), output.successful(), output.discoveredUrls());
+    }
+
+    private ToolOutput executeToolOutputUncapped(String name, String argumentsJson) {
         if (CancellationContext.isCancelled()) {
             return ToolOutput.failure("用户取消了此次工具调用");
         }

@@ -67,6 +67,22 @@ public final class TurnToolPolicy {
                     + "search(?:\\s+the\\s+web)?\\s+for\\b|find\\s+(?:the\\s+)?(?:original|source|article)\\b|"
                     + "look\\s+up\\b|open\\s+(?:this|the|https?://)|visit\\b|fetch\\s+https?://|browse\\s+https?://|"
                     + "(?:what|why|how|when|who|where|which)\\s+(?:is|are|do|does|did|has|have|can|should|would)\\b)" );
+    /**
+     * 指向「当前工作上下文」的引用。
+     *
+     * <p>这是把「这个项目里大模型是怎么调用的」和「打开 Agent 世界的大门：从 Tool Calling 到 MCP」
+     * 分开的高精度信号：用户在问眼前这个仓库，而粘进来的标题永远不会指代它。</p>
+     *
+     * <p>加这一条是因为 {@code CHINESE_QUESTION} 的词表是穷举的——它有「怎么做」「怎么样」
+     * 「怎么办」，却没有光杆的「怎么」；有「是什么」「什么意思」，却没有「有什么问题」。
+     * 继续往词表里加词是打地鼠，而「有没有指代当前项目」是个结构性的判据。</p>
+     */
+    private static final Pattern LOCAL_CONTEXT_REFERENCE = Pattern.compile(
+            "(?:这个|这段|这份|这条|这里|该|本|当前|咱们这|我们这)\\s*"
+                    + "(?:项目|仓库|工程|代码|文件|模块|方法|类|函数|接口|实现|配置|目录|包|测试|逻辑|流程|链路)"
+                    + "|(?:项目|仓库|代码库)(?:里|中|内|的)"
+                    + "|(?i)\\b[A-Z][A-Za-z0-9]*\\.java\\b");
+
     private static final Pattern HEADLINE_SUFFIX = Pattern.compile(
             "(?i)[（(【\\[].{0,12}(?:附|含).{0,24}(?:面试题|源码|答案|资料|清单|PDF|福利).*[）)】\\]]$");
     private static final Pattern NETWORK_COMMAND = Pattern.compile(
@@ -621,6 +637,12 @@ public final class TurnToolPolicy {
         if (looksLikeHeadline(input)) {
             return false;
         }
+        // 指代当前项目/代码的输入一律算有任务。排在 looksLikeHeadline 之后，
+        // 所以标题仍然优先被判为不可执行。
+        if (LOCAL_CONTEXT_REFERENCE.matcher(input).find()) {
+            return true;
+        }
+
         String commandBody = stripCommandLead(input);
         if (STRONG_LOCAL_ACTION.matcher(commandBody).find()
                 || CHINESE_WEB_ACTION.matcher(commandBody).find()

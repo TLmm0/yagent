@@ -218,4 +218,55 @@ class AgentStreamRendererTest {
             return thinking.toString();
         }
     }
+
+    /**
+     * 有思考过程时，思考和最终结论之间要有一条分界线。
+     *
+     * <p>分界线打在 onContentDelta 里三条分支汇合之后那一个点上（thinking 面板 /
+     * 流式 reasoning / 迟到的 pendingReasoning 都会落到那里），所以只画一次。</p>
+     */
+    @Test
+    void drawsDividerBetweenReasoningAndAnswer() throws Exception {
+        LlmClient.StreamListener renderer = newStreamRenderer();
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        PrintStream originalOut = System.out;
+        try {
+            System.setOut(new PrintStream(output, true, StandardCharsets.UTF_8));
+            renderer.onReasoningDelta("先看一下工具注册表\n");
+            // TerminalMarkdownRenderer 按换行 flush，不带换行的内容不会落到流上
+            renderer.onContentDelta("结论是这样的");
+            renderer.onContentDelta("，继续补充\n");
+        } finally {
+            System.setOut(originalOut);
+        }
+
+        String rendered = output.toString(StandardCharsets.UTF_8);
+        assertTrue(rendered.contains("\u2500\u2500\u2500"), "思考和结论之间应有分界线: " + rendered);
+        int divider = rendered.indexOf("\u2500\u2500\u2500");
+        int answer = rendered.indexOf("结论是这样的");
+        assertTrue(divider < answer, "分界线要在结论之前: " + rendered);
+        assertTrue(rendered.indexOf("先看一下工具注册表") < divider, "分界线要在思考之后: " + rendered);
+
+        long count = rendered.lines().filter(l -> l.contains("\u2500\u2500\u2500")).count();
+        assertTrue(count == 1, "分界线只能画一次，实际 " + count + " 次: " + rendered);
+    }
+
+    /**
+     * 没有思考过程时不画线——上面什么都没有，再来一条横线只是噪音。
+     */
+    @Test
+    void noDividerWhenThereWasNoReasoning() throws Exception {
+        LlmClient.StreamListener renderer = newStreamRenderer();
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        PrintStream originalOut = System.out;
+        try {
+            System.setOut(new PrintStream(output, true, StandardCharsets.UTF_8));
+            renderer.onContentDelta("直接给结论\n");
+        } finally {
+            System.setOut(originalOut);
+        }
+
+        String rendered = output.toString(StandardCharsets.UTF_8);
+        assertFalse(rendered.contains("\u2500\u2500\u2500"), "没有思考就不该有分界线: " + rendered);
+    }
 }

@@ -1124,6 +1124,7 @@ public class Agent {
                     pendingReasoning.setLength(0);
                     reasoningStarted = true;
                 }
+                printAnswerDivider();
                 out().print(AnsiStyle.answerMarker() + " ");
                 contentRenderer = newMarkdownRenderer();
                 contentStarted = true;
@@ -1274,6 +1275,27 @@ public class Agent {
             out().println();
             thinkingQuotePrinted = true;
             streamedOutput = true;
+        }
+
+        /**
+         * 思考过程与最终结论之间的分界线。
+         *
+         * <p>放在 {@code onContentDelta} 里三条分支汇合之后的那一个点上：
+         * 无论本轮的思考是走了 thinking 面板、走了流式 reasoning、还是只有一段迟到的
+         * pendingReasoning，最终都会落到这里，所以只在这一处打，不会重复也不会漏。</p>
+         *
+         * <p>只有真的渲染过思考内容才画——没有思考的轮次直接给结论，
+         * 上面什么都没有的时候再来一条横线只是噪音。</p>
+         */
+        private void printAnswerDivider() {
+            if (!reasoningStarted && !thinkingQuotePrinted && pendingReasoning.length() == 0) {
+                return;
+            }
+            int columns = renderer == null ? 60 : renderer.terminalColumns();
+            // 收在 72 列以内：满宽横线在宽终端上会喧宾夺主，压过它要分隔的内容本身。
+            int width = Math.max(24, Math.min(columns - 2, 72));
+            out().println();
+            out().println(AnsiStyle.subtle("─".repeat(width)));
         }
 
         private void printReasoningHeadingIfNeeded() {

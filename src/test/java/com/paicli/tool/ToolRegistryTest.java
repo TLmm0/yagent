@@ -657,4 +657,118 @@ class ToolRegistryTest {
                 .toList();
     }
 
+
+    /**
+     * 不带 offset/limit 也必须受上限约束。
+     *
+     * <p>改之前这条分支走 {@code Files.readString(file)} 直接返回整个文件——
+     * MAX_READ_FILE_LINES 只在带参分支生效，而模型绝大多数读取都不带参数。
+     * 「不要整段读大文件」当时只是提示词里的自觉约定，没有代码拦得住。</p>
+     */
+    @org.junit.jupiter.api.Test
+    void unrangedReadIsStillLineLimited(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir)
+            throws Exception {
+        StringBuilder big = new StringBuilder();
+        for (int i = 1; i <= 3_000; i++) {
+            big.append("line ").append(i).append('\n');
+        }
+        java.nio.file.Files.writeString(tempDir.resolve("Big.java"), big.toString());
+        ToolRegistry registry = new ToolRegistry();
+        registry.setProjectPath(tempDir.toString());
+
+        String result = registry.executeTool("read_file", "{\"path\":\"Big.java\"}");
+
+        assertTrue(result.contains("lines 1-2000 of 3000"), result.substring(0, Math.min(200, result.length())));
+        assertTrue(result.contains("可用 offset=2001 继续读取"), "要给出续读提示");
+        assertFalse(result.contains("line 2001"), "不能越过行数上限");
+    }
+
+    /**
+     * 行数上限管不住单行极长的文件，字符预算是第二道。
+     * 压缩后的 JS、base64、单行 JSON 都是这个形状——几十行就能撑爆上下文。
+     */
+    @org.junit.jupiter.api.Test
+    void veryLongLinesAreCappedByCharBudget(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir)
+            throws Exception {
+        StringBuilder wide = new StringBuilder();
+        for (int i = 0; i < 50; i++) {
+            wide.append("x".repeat(5_000)).append('\n');   // 50 行 × 5000 字符 = 25 万字符
+        }
+        java.nio.file.Files.writeString(tempDir.resolve("Min.js"), wide.toString());
+        ToolRegistry registry = new ToolRegistry();
+        registry.setProjectPath(tempDir.toString());
+
+        String result = registry.executeTool("read_file", "{\"path\":\"Min.js\"}");
+
+        assertTrue(result.length() < 60_000,
+                "50 行但 25 万字符，必须被字符预算拦住，实际 " + result.length());
+        assertTrue(result.contains("已达字符预算"), result.substring(0, Math.min(200, result.length())));
+        // 头部声明的结束行必须是真实渲染到的那一行，不能是行数上限算出来的 to。
+        // 写成 "lines 1-50 of 50" 而正文只有 8 行，模型会以为读全了不再续读。
+        assertFalse(result.contains("lines 1-50 of 50"),
+                "头部不能声称读到了第 50 行: " + result.substring(0, Math.min(120, result.length())));
+    }
+
+    /** 单行就超预算时也要至少渲染一行，不能返回空壳。 */
+    @org.junit.jupiter.api.Test
+    void singleOversizedLineStillRendersOneLine(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir)
+            throws Exception {
+        java.nio.file.Files.writeString(tempDir.resolve("Huge.json"), "y".repeat(100_000) + "\n");
+        ToolRegistry registry = new ToolRegistry();
+        registry.setProjectPath(tempDir.toString());
+
+        String result = registry.executeTool("read_file", "{\"path\":\"Huge.json\"}");
+
+        assertTrue(result.contains("yyy"), "至少要渲染出那一行的内容");
+    }
+
+    /**
+     * 全局兜底：任何工具（含动态注册的 mcp__*）的结果都不能无限进上下文。
+     *
+     * <p>逐个工具补上限总会漏——mcp 工具是运行时注册的，内容来自外部进程，
+     * 没法逐个补，新增工具也会忘。所以在 executeToolOutput 的统一出口兜一道。</p>
+     */
+    @org.junit.jupiter.api.Test
+    void anyToolResultIsCappedByGlobalBudget(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) {
+        ToolRegistry registry = new ToolRegistry();
+        registry.setProjectPath(tempDir.toString());
+        // 用 MCP 注册一个故意返回超大结果的工具，模拟失控的外部 server
+        com.fasterxml.jackson.databind.node.ObjectNode schema =
+                new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();
+        schema.put("type", "object");
+        schema.putObject("properties");
+        registry.registerMcpTool(
+                new com.paicli.mcp.protocol.McpToolDescriptor(
+                        "runaway", "dump", "mcp__runaway__dump", "returns way too much", schema),
+                a -> "z".repeat(500_000));
+
+        String result = registry.executeTool("mcp__runaway__dump", "{}");
+
+        assertTrue(result.length() < 100_000,
+                "50 万字符的外部结果必须被兜底截断，实际 " + result.length());
+        assertTrue(result.contains("已截断"), "要告诉模型被截断了");
+        assertTrue(result.contains("不要把这份结果当作完整内容"),
+                "截断提示必须写给模型看，否则它会把截断结果当成全部");
+    }
+
+    /** list_dir 的条数上限：目录大小完全由磁盘决定，不能没有上限。 */
+    @org.junit.jupiter.api.Test
+    void listDirIsCappedByEntryCount(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir)
+            throws Exception {
+        java.nio.file.Path many = tempDir.resolve("many");
+        java.nio.file.Files.createDirectories(many);
+        for (int i = 0; i < 500; i++) {
+            java.nio.file.Files.writeString(many.resolve(String.format("f%04d.txt", i)), "x");
+        }
+        ToolRegistry registry = new ToolRegistry();
+        registry.setProjectPath(tempDir.toString());
+
+        String result = registry.executeTool("list_dir", "{\"path\":\"many\"}");
+
+        assertTrue(result.contains("共 500 条，已截断到前 300 条"), "要给出总数和截断提示");
+        assertFalse(result.contains("f0400.txt"), "不能越过条数上限");
+        // 排序保证截断结果稳定：每次都返回前 300 个，而不是文件系统的随机顺序
+        assertTrue(result.contains("f0000.txt") && result.contains("f0299.txt"),
+                "截断应取排序后的前 N 条，结果要可复现");
+    }
 }
