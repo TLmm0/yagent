@@ -219,6 +219,7 @@
                                      它不调模型、跑完只要 2 秒，守的是「答案键有没有随代码改坏」和
                                      「harness 自己有没有坏」，必须留在日常回归里。 -->
                                 <exclude>**/eval/Layer1EvalTest.java</exclude>
+                                <exclude>**/eval/Layer3JudgeTest.java</exclude>
                             </excludes>
                         </configuration>
                     </plugin>

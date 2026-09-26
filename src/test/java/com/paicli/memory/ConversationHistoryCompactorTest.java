@@ -205,8 +205,144 @@ class ConversationHistoryCompactorTest {
     }
 
     /** 测试用 stub：summarize 返回固定字符串，避免真实 LLM 依赖。 */
+    // ---------- system prompt 的保留（本类唯一承重的安全属性） ----------
+
+    /**
+     * 开头有多条 system 时全部原样保留。
+     * 只看 index 0 的老写法会把第二条当成普通历史压进摘要。
+     */
+    @Test
+    void keepsEveryLeadingSystemMessage() {
+        StubCompactor c = new StubCompactor("SUMMARY", 1);
+        List<LlmClient.Message> history = new ArrayList<>();
+        history.add(LlmClient.Message.system("SYSTEM_A"));
+        history.add(LlmClient.Message.system("SYSTEM_B"));
+        for (int i = 0; i < 3; i++) {
+            history.add(LlmClient.Message.user("Q" + i));
+            history.add(LlmClient.Message.assistant("A" + i));
+        }
+
+        assertTrue(c.compactNow(history));
+
+        assertEquals("system", history.get(0).role());
+        assertEquals("SYSTEM_A", history.get(0).content());
+        assertEquals("system", history.get(1).role());
+        assertEquals("SYSTEM_B", history.get(1).content());
+        assertEquals(1, history.stream().filter(m -> m.content().contains("SUMMARY")).count());
+    }
+
+    /**
+     * 历史开头不是 system 时，不能把 system 之外的消息当成「受保护前缀」，
+     * 但也不能把真正的 system 压进摘要——这里开头压根没有 system，压缩照常进行。
+     */
+    @Test
+    void handlesHistoryWithoutLeadingSystemMessage() {
+        StubCompactor c = new StubCompactor("SUMMARY", 1);
+        List<LlmClient.Message> history = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            history.add(LlmClient.Message.user("Q" + i));
+            history.add(LlmClient.Message.assistant("A" + i));
+        }
+
+        assertTrue(c.compactNow(history));
+
+        assertTrue(history.get(0).content().contains("SUMMARY"));
+        assertTrue(history.stream().noneMatch(m -> "system".equals(m.role())));
+    }
+
+    /**
+     * 承重用例：有人往历史中间插了一条 system，它落在摘要区里。
+     * 必须被原样捞出来保留，而不是变成摘要里的一句转述——
+     * 工具白名单 / 路径约束 / 审批规则都写在 system 里，降级成转述就不再是约束了。
+     */
+    @Test
+    void hoistsSystemMessageStrandedInsideTheSummarizedRegion() {
+        StubCompactor c = new StubCompactor("SUMMARY", 1);
+        List<LlmClient.Message> history = new ArrayList<>();
+        history.add(LlmClient.Message.system("SYSTEM_PROMPT"));
+        history.add(LlmClient.Message.user("Q0"));
+        history.add(LlmClient.Message.assistant("A0"));
+        history.add(LlmClient.Message.system("MID_SYSTEM_CONSTRAINT"));
+        history.add(LlmClient.Message.user("Q1"));
+        history.add(LlmClient.Message.assistant("A1"));
+        history.add(LlmClient.Message.user("Q2"));
+        history.add(LlmClient.Message.assistant("A2"));
+
+        assertTrue(c.compactNow(history));
+
+        List<String> systems = history.stream()
+                .filter(m -> "system".equals(m.role()))
+                .map(LlmClient.Message::content)
+                .toList();
+        assertEquals(List.of("SYSTEM_PROMPT", "MID_SYSTEM_CONSTRAINT"), systems,
+                "摘要区里的 system 必须原样保留，且排在摘要之前");
+        assertTrue(history.get(2).content().contains("SUMMARY"));
+        assertFalse(c.lastSummarized.stream().anyMatch(m -> "system".equals(m.role())),
+                "system 消息一条都不该被喂给摘要模型");
+    }
+
+    // ---------- 原地替换的原子性 ----------
+
+    /**
+     * 替换途中抛 Error：历史必须原样还在。
+     *
+     * <p>conversationHistory 是 Agent 的长生命周期字段，替换失败后留在空列表上的话，
+     * 进程还活着、下一轮 run 从「只有一条 system prompt」重开，整段对话静默蒸发。
+     * 这里模拟 {@code addAll} 分配数组时 OOM —— 注意它是 Error，
+     * 调用点那个 {@code catch (Exception)} 接不住，所以回滚必须做在这一层。</p>
+     */
+    @Test
+    void restoresHistoryWhenInPlaceReplacementFails() {
+        StubCompactor c = new StubCompactor("SUMMARY", 1);
+        FailOnceOnAddAll history = new FailOnceOnAddAll();
+        history.add(LlmClient.Message.system("SYSTEM_PROMPT"));
+        for (int i = 0; i < 3; i++) {
+            history.add(LlmClient.Message.user("Q" + i));
+            history.add(LlmClient.Message.assistant("A" + i));
+        }
+        List<LlmClient.Message> before = List.copyOf(history);
+
+        assertThrows(OutOfMemoryError.class, () -> c.compactNow(history));
+
+        assertEquals(before, history, "替换失败后历史必须逐条原样还原");
+        assertTrue(history.failedOnce, "前置条件：模拟的失败确实发生过");
+    }
+
+    /** 替换成功的正常路径不受回滚逻辑影响。 */
+    @Test
+    void successfulReplacementLeavesNoLeftoverState() {
+        StubCompactor c = new StubCompactor("SUMMARY", 1);
+        List<LlmClient.Message> history = new ArrayList<>();
+        history.add(LlmClient.Message.system("SYSTEM_PROMPT"));
+        for (int i = 0; i < 3; i++) {
+            history.add(LlmClient.Message.user("Q" + i));
+            history.add(LlmClient.Message.assistant("A" + i));
+        }
+
+        assertTrue(c.compactNow(history));
+
+        assertEquals("system", history.get(0).role());
+        assertTrue(history.get(1).content().contains("SUMMARY"));
+        assertEquals(5, history.size());
+    }
+
+    /** 第一次 addAll 抛 OOM，之后（回滚那次）正常工作。 */
+    private static final class FailOnceOnAddAll extends ArrayList<LlmClient.Message> {
+        private boolean failedOnce;
+
+        @Override
+        public boolean addAll(java.util.Collection<? extends LlmClient.Message> c) {
+            if (!failedOnce) {
+                failedOnce = true;
+                throw new OutOfMemoryError("simulated allocation failure during addAll");
+            }
+            return super.addAll(c);
+        }
+    }
+
     private static class StubCompactor extends ConversationHistoryCompactor {
         final AtomicInteger summarizeCalls = new AtomicInteger();
+        final List<LlmClient.Message> lastSummarized = new ArrayList<>();
         private final String mockSummary;
 
         StubCompactor(String mockSummary, int retainRecent) {
@@ -217,6 +353,8 @@ class ConversationHistoryCompactorTest {
         @Override
         protected String summarize(List<LlmClient.Message> messages) throws IOException {
             summarizeCalls.incrementAndGet();
+            lastSummarized.clear();
+            lastSummarized.addAll(messages);
             return mockSummary;
         }
     }

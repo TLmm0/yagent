@@ -190,6 +190,8 @@ public class Agent {
         long startNanos = System.nanoTime();
         // 退出循环保险：停滞检查，token预算，轮数上线
         AgentBudget budget = AgentBudget.fromLlmClient(llmClient);
+        // 收尾闸门：模型不再调工具时先过一道客观检查再放行。每次 run 一个实例，规则各自只触发一次。
+        CompletionGate completionGate = CompletionGate.fromSystemProperties();
         pushStatus(budget, startNanos, "running");
 
         // 主退出条件 = LLM 自己决定（不再调用工具就返回）；
@@ -291,6 +293,32 @@ public class Agent {
                         LlmClient.Message.assistant(
                                 response.reasoningContent(),
                                 response.content()));
+
+                // 「不再调用工具」同时承载了两个语义：模型认为自己不需要工具了，和任务确实完成了。
+                // 两者只在模型既诚实又有能力时重合，所以放行之前先过一道只看既成事实的客观检查。
+                CompletionGate.Decision gateDecision = completionGate.evaluate(
+                        CompletionGate.Facts.of(
+                                response.content(),
+                                budget.invokedToolNames(),
+                                // 用全量注册表而不是本轮曝光：TurnToolPolicy 判定输入不 actionable 时
+                                // 曝光是 0 个工具，而模型看不见工具却仍然把调用写成正文，恰恰是最该拦的情形。
+                                toolRegistry.getToolDefinitions()));
+                if (!gateDecision.accepted()) {
+                    log.info("Completion gate rejected finish in iteration {}: rule={}, interventions={}/{}",
+                            iteration, gateDecision.rule(),
+                            completionGate.totalInterventions(), completionGate.maxInterventions());
+                    // 必须记哨兵：这一轮没有工具调用但循环还要继续，不记的话签名窗口会停在
+                    // 闸门介入之前的状态，「我完成了」↔「还没」这种纯文本对打永远攒不满周期。
+                    budget.recordToolCalls(null);
+                    appendConversationMessage(
+                            LlmClient.Message.user(gateDecision.instruction()),
+                            gateDecision.actorTag());
+                    streamRenderer.resetBetweenIterations();
+                    renderer().stream().println(AnsiStyle.section(
+                            "⚠️ 收尾检查未通过（" + gateDecision.rule() + "），已要求补完后重新作答"));
+                    pushStatus(budget, startNanos, "running");
+                    continue;
+                }
 
                 // 记录 token 使用
                 memoryManager.recordTokenUsage(budget.totalInputTokens(), budget.totalOutputTokens(), budget.totalCachedInputTokens());
@@ -426,6 +454,61 @@ public class Agent {
     public record CompactionResult(boolean compacted, long beforeTokens, long afterTokens, String error) {
     }
 
+    public record RestoreResult(int restoredMessages, long afterTokens) {
+    }
+
+    /**
+     * 用一份回放出来的历史替换当前 conversationHistory。
+     *
+     * <p><b>system prompt 用当前会话的，不用回放出来的那条。</b>ledger 里那条 system 嵌着当时的
+     * 长期记忆索引、MCP resource 索引和 skill 索引，全都过期了；而且它反映的是旧会话的配置，
+     * 不是现在这个进程的。恢复对话内容是目的，恢复一份陈旧的指令不是。</p>
+     *
+     * <p>替换本身和 {@code ConversationHistoryCompactor.replaceInPlace} 同样处理：
+     * 先备份再换，失败原样回滚。理由一样——conversationHistory 是长生命周期字段，
+     * 中途抛异常留在空列表上，下一轮 run 就从零开始了。</p>
+     */
+    public RestoreResult restoreConversationHistory(List<LlmClient.Message> restored) {
+        List<LlmClient.Message> rebuilt = new ArrayList<>();
+        rebuilt.add(conversationHistory.isEmpty() || !"system".equals(conversationHistory.get(0).role())
+                ? LlmClient.Message.system(buildSystemPrompt(""))
+                : conversationHistory.get(0));
+        if (restored != null) {
+            for (LlmClient.Message message : restored) {
+                if (message == null || "system".equals(message.role())) {
+                    continue;
+                }
+                rebuilt.add(message);
+            }
+        }
+
+        List<LlmClient.Message> previous = new ArrayList<>(conversationHistory);
+        try {
+            conversationHistory.clear();
+            conversationHistory.addAll(rebuilt);
+        } catch (Throwable failure) {
+            try {
+                conversationHistory.clear();
+                conversationHistory.addAll(previous);
+            } catch (Throwable rollbackFailure) {
+                failure.addSuppressed(rollbackFailure);
+            }
+            throw failure;
+        }
+
+        conversationLedger.appendEvent(
+                "history_restore",
+                "react",
+                "agent",
+                "slash_resume",
+                java.util.Map.of(
+                        "restoredMessages", rebuilt.size() - 1,
+                        "afterTokens", estimateCurrentContextTokens()));
+        log.info("Restored conversation history from ledger: messages={}, tokens={}",
+                rebuilt.size() - 1, estimateCurrentContextTokens());
+        return new RestoreResult(rebuilt.size() - 1, estimateCurrentContextTokens());
+    }
+
     /** 当前状态栏快照：ctx 表示下一轮请求仍会携带的上下文估算，不含累计 in/out 用量。 */
     public StatusInfo currentStatus(String phase) {
         String normalizedPhase = phase == null || phase.isBlank() ? "idle" : phase;
@@ -444,9 +527,33 @@ public class Agent {
      */
     private void updateSystemPromptWithMemory(String memoryContext) {
         LlmClient.Message systemMessage = LlmClient.Message.system(buildSystemPrompt(memoryContext));
-        conversationHistory.set(0, systemMessage);
+        installSystemPrompt(systemMessage);
         conversationLedger.appendMessage(
                 "react", "agent", "memory_context_refresh", systemMessage);
+    }
+
+    /**
+     * 把 system prompt 装回 index 0。
+     *
+     * 不直接 {@code set(0, …)}：那等于断言「index 0 一定是 system」，而这条不变量没有任何地方强制。
+     * 真被破坏时 set 会把别人的消息静默覆盖掉——最坏情况是刚压缩出来的那条摘要，
+     * 表面上 system prompt「自己恢复了」，实际赔进去一整段上下文，
+     * 事后只看得到「上下文莫名少了一块」，根本追不到这一行。
+     * 所以改成：位置对就替换，不对就插入，另外留一条 warn 指向真正该修的写入方。
+     */
+    private void installSystemPrompt(LlmClient.Message systemMessage) {
+        if (conversationHistory.isEmpty()) {
+            conversationHistory.add(systemMessage);
+            return;
+        }
+        String head = conversationHistory.get(0).role();
+        if ("system".equals(head)) {
+            conversationHistory.set(0, systemMessage);
+            return;
+        }
+        log.warn("conversationHistory[0] role is '{}', not 'system'; inserting the system prompt instead "
+                + "of overwriting it. 「system 固定在 index 0」这条不变量已被破坏，应当修正写入方。", head);
+        conversationHistory.add(0, systemMessage);
     }
 
     private String buildSystemPrompt(String memoryContext) {
@@ -827,6 +934,7 @@ public class Agent {
         if (invocations.size() > 1) {
             log.info("Executing {} tool calls in parallel (iteration={})", invocations.size(), iteration);
         }
+        // 实际就这一行执行
         List<ToolExecutionResult> results = turnToolPolicy.execute(toolRegistry, invocations, toolExposure);
         for (ToolExecutionResult result : results) {
             log.debug("Tool result preview [{}]: {}", result.name(), preview(result.result(), 300));

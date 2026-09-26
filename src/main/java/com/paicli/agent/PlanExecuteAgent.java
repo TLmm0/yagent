@@ -553,6 +553,9 @@ public class PlanExecuteAgent {
         StringBuilder allResults = new StringBuilder();
         TaskStreamRenderer streamRenderer = new TaskStreamRenderer(task.getId(), streamState, out);
         AgentBudget budget = AgentBudget.fromLlmClient(llmClient);
+        // 与 Agent.java 对称的收尾闸门。作用域是单个 task：budget 也是每个 task 一个实例，
+        // 两者生命周期一致，规则的「只触发一次」说的是「每个任务一次」而不是「整份计划一次」。
+        CompletionGate completionGate = CompletionGate.fromSystemProperties();
 
         while (true) {
             if (CancellationContext.isCancelled()) {
@@ -636,6 +639,32 @@ public class PlanExecuteAgent {
                 }
                 if (response.content() != null && !response.content().isBlank()) {
                 }
+
+                // 与 Agent.java 对称：放行收尾之前过一道客观检查。
+                // 位置在 toolOnlyResult 那条早退之后——那条路的正文本来就是空的，
+                // 交付物是工具输出而不是模型的话，不该被 EMPTY_RESPONSE 拦下。
+                CompletionGate.Decision gateDecision = completionGate.evaluate(
+                        CompletionGate.Facts.of(
+                                response.content(),
+                                budget.invokedToolNames(),
+                                // 用全量注册表而不是本轮曝光：TurnToolPolicy 判定输入不 actionable 时
+                                // 曝光是 0 个工具，而模型看不见工具却仍然把调用写成正文，恰恰是最该拦的情形。
+                                toolRegistry.getToolDefinitions()));
+                if (!gateDecision.accepted()) {
+                    log.info("Task [{}] completion gate rejected finish: rule={}, interventions={}/{}",
+                            task.getId(), gateDecision.rule(),
+                            completionGate.totalInterventions(), completionGate.maxInterventions());
+                    // 记哨兵，理由同 Agent.java。
+                    budget.recordToolCalls(null);
+                    appendTaskMessage(messages, actor, gateDecision.actorTag(),
+                            LlmClient.Message.user(gateDecision.instruction()));
+                    streamRenderer.resetBetweenIterations();
+                    out.println(AnsiStyle.section(
+                            "⚠️ 任务 [" + task.getId() + "] 收尾检查未通过（"
+                                    + gateDecision.rule() + "），要求补完"));
+                    continue;
+                }
+
                 streamRenderer.finish();
                 return TaskRunResult.of(response.content(), streamRenderer.hasStreamedOutput(), taskToolPolicy);
             }

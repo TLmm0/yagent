@@ -44,8 +44,44 @@ public class SnapshotService implements AutoCloseable {
         try {
             manager.preTurnSnapshot(turnId, summary);
         } catch (Exception e) {
-            System.err.println("⚠️ pre-turn 快照失败: " + e.getMessage());
+            System.err.println("⚠️ pre-turn 快照失败: " + describeFailure(e));
         }
+    }
+
+    /**
+     * 把异常链拼成一句能拿去查的话。
+     *
+     * <p>只打最外层的 {@code getMessage()} 在这里等于什么都没说：JGit 抛的
+     * {@code JGitInternalException} message 是固定文案「Exception caught during execution of add command」，
+     * 真正的原因——比如 {@code LockFailedException: Cannot lock .../index.lock}，它连解决办法都写在
+     * message 里了——全在 cause 里。实际代价是一个删个文件就能解决的问题挂了 9 天没人查得出来。</p>
+     *
+     * <p>所以沿 cause 链往下走，把每一层有实质内容的 message 都串上。单层截断到 200 字符，
+     * 避免个别库把整个堆栈塞进 message 时刷屏。</p>
+     */
+    static String describeFailure(Throwable failure) {
+        if (failure == null) {
+            return "(无异常信息)";
+        }
+        StringBuilder description = new StringBuilder();
+        Throwable current = failure;
+        int depth = 0;
+        while (current != null && depth < 5) {
+            String message = current.getMessage();
+            if (message != null && !message.isBlank()) {
+                if (!description.isEmpty()) {
+                    description.append(" ← ");
+                }
+                String trimmed = message.trim().replaceAll("\\s+", " ");
+                if (trimmed.length() > 200) {
+                    trimmed = trimmed.substring(0, 200) + "…";
+                }
+                description.append(current.getClass().getSimpleName()).append(": ").append(trimmed);
+            }
+            current = current.getCause();
+            depth++;
+        }
+        return description.isEmpty() ? failure.toString() : description.toString();
     }
 
     public void snapshotAfterTurnAsync(String turnId, String summary) {
@@ -56,7 +92,7 @@ public class SnapshotService implements AutoCloseable {
             try {
                 manager.postTurnSnapshot(turnId, summary);
             } catch (Exception e) {
-                System.err.println("⚠️ post-turn 快照失败: " + e.getMessage());
+                System.err.println("⚠️ post-turn 快照失败: " + describeFailure(e));
             }
         });
     }

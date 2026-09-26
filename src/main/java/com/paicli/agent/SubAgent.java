@@ -180,10 +180,34 @@ public class SubAgent {
     private void refreshSystemPrompt() {
         if (!conversationHistory.isEmpty()) {
             LlmClient.Message systemMessage = LlmClient.Message.system(getSystemPrompt());
-            conversationHistory.set(0, systemMessage);
+            installSystemPrompt(systemMessage);
             conversationLedger.appendMessage(
                     "subagent", name, "system_prompt_refresh", systemMessage);
         }
+    }
+
+    /**
+     * 把 system prompt 装回 index 0。
+     *
+     * 不直接 {@code set(0, …)}：那等于断言「index 0 一定是 system」，而这条不变量没有任何地方强制。
+     * 真被破坏时 set 会把别人的消息静默覆盖掉——最坏情况是刚压缩出来的那条摘要，
+     * 表面上 system prompt「自己恢复了」，实际赔进去一整段上下文，
+     * 事后只看得到「上下文莫名少了一块」，根本追不到这一行。
+     * 所以改成：位置对就替换，不对就插入，另外留一条 warn 指向真正该修的写入方。
+     */
+    private void installSystemPrompt(LlmClient.Message systemMessage) {
+        if (conversationHistory.isEmpty()) {
+            conversationHistory.add(systemMessage);
+            return;
+        }
+        String head = conversationHistory.get(0).role();
+        if ("system".equals(head)) {
+            conversationHistory.set(0, systemMessage);
+            return;
+        }
+        log.warn("conversationHistory[0] role is '{}', not 'system'; inserting the system prompt instead "
+                + "of overwriting it. 「system 固定在 index 0」这条不变量已被破坏，应当修正写入方。", head);
+        conversationHistory.add(0, systemMessage);
     }
 
     private String buildExternalContext() {
@@ -254,6 +278,9 @@ public class SubAgent {
                 : budgetSupplier.get();
 
         // 与 Agent.java 对称：主退出条件 = LLM 自决，默认不限制轮数；budget 只承担安全阀职责。
+        // 收尾闸门用只读变体：子 Agent 的工具白名单里没有写入 / 执行工具，UNVERIFIED_CLAIM 无从谈起，
+        // 自检轮对一段摘要来说也不划算。
+        CompletionGate completionGate = CompletionGate.readOnlyFromSystemProperties();
         while (true) {
             // 与 Agent.java 对称：子 Agent 原先完全不查取消状态，用户 Ctrl+C 后
             // 它会一直跑到硬轮数上限才停。
@@ -340,6 +367,29 @@ public class SubAgent {
                         LlmClient.Message.assistant(
                                 response.reasoningContent(),
                                 response.content()));
+
+                // 与 Agent.java 对称：放行收尾之前先过一道只看既成事实的客观检查。
+                CompletionGate.Decision gateDecision = completionGate.evaluate(
+                        CompletionGate.Facts.of(
+                                response.content(),
+                                budget.invokedToolNames(),
+                                // 用全量注册表而不是本轮曝光：TurnToolPolicy 判定输入不 actionable 时
+                                // 曝光是 0 个工具，而模型看不见工具却仍然把调用写成正文，恰恰是最该拦的情形。
+                                toolRegistry.getToolDefinitions()));
+                if (!gateDecision.accepted()) {
+                    log.info("[{}] completion gate rejected finish: rule={}, interventions={}/{}",
+                            name, gateDecision.rule(),
+                            completionGate.totalInterventions(), completionGate.maxInterventions());
+                    // 记哨兵，理由同 Agent.java：无工具轮也继续循环时不记，纯文本对打永远攒不满周期。
+                    budget.recordToolCalls(null);
+                    appendConversationMessage(
+                            LlmClient.Message.user(gateDecision.instruction()),
+                            gateDecision.actorTag());
+                    streamRenderer.resetBetweenIterations();
+                    out.println(AnsiStyle.section(
+                            "⚠️ [" + name + "] 收尾检查未通过（" + gateDecision.rule() + "），要求补完"));
+                    continue;
+                }
 
                 streamRenderer.finish();
 

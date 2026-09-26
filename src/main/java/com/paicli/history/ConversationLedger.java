@@ -144,7 +144,19 @@ public final class ConversationLedger {
     }
 
     public List<Entry> readAll() throws IOException {
-        if (!enabled || file == null || !Files.exists(file)) {
+        if (!enabled || file == null) {
+            return List.of();
+        }
+        return readEntries(file);
+    }
+
+    /**
+     * 读取任意一个 session 文件，不需要先把它 open 成一个可写的 ledger。
+     * 回放（{@link ConversationReplay}）要读的是<b>别的</b>会话，而 open() 会创建文件并接管 sequence，
+     * 拿它来读会把只读操作变成写操作。
+     */
+    public static List<Entry> readEntries(Path file) throws IOException {
+        if (file == null || !Files.exists(file)) {
             return List.of();
         }
         try (var lines = Files.lines(file, StandardCharsets.UTF_8)) {

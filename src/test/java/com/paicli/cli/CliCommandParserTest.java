@@ -230,6 +230,28 @@ class CliCommandParserTest {
     }
 
     /**
+     * /resume → RESUME，不带参数表示「列出可回放的会话」。
+     */
+    @Test
+    void parsesResumeSlashCommandWithoutPayload() {
+        CliCommandParser.ParsedCommand command = CliCommandParser.parse("/resume");
+
+        assertEquals(CliCommandParser.CommandType.RESUME, command.type());
+        assertNull(command.payload());
+    }
+
+    /**
+     * /resume &lt;ID 前缀&gt; → RESUME + payload。前缀原样传下去，解析层不做匹配。
+     */
+    @Test
+    void parsesResumeSlashCommandWithSessionPrefix() {
+        CliCommandParser.ParsedCommand command = CliCommandParser.parse("/resume  session-178929 ");
+
+        assertEquals(CliCommandParser.CommandType.RESUME, command.type());
+        assertEquals("session-178929", command.payload());
+    }
+
+    /**
      * /compact → COMPACT。手动触发对话历史压缩。
      */
     @Test

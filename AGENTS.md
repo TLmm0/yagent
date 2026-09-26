@@ -156,7 +156,7 @@ src/main/java/com/paicli/
 - 思考过程和最终结论之间有一条分界线（`Agent.StreamRenderer.printAnswerDivider()`）。它打在 `onContentDelta` 里三条分支（thinking 面板 / 流式 reasoning / 迟到的 pendingReasoning）汇合之后的那一个点上，所以只画一次；没有思考内容的轮次不画。宽度收在 72 列以内——满宽横线在宽终端上会压过它要分隔的内容。
 - 行内折叠有行数阈值（`FoldPolicy`，默认超过 200 行才折）。**不要改回无条件折叠**：折叠头本身占一行，压三行代码是负收益，还强制用户多按一次 ctrl+o。`-Dpaicli.inline.fold.min.lines=0` 恢复旧的一律折叠，设成很大的数等于关闭折叠。`InlineRendererTest` / `ToolCallRendererTest` 里测折叠机制的用例必须显式把阈值压到 0，否则短夹具走不进折叠路径，测试会假绿。
 - `BottomStatusBar` 现在是 JLine `Status` 托管的底部 dock：由 JLine 维护滚动区域和状态行位置，不再手写 `\n` / `moveUp` / `CLEAR_TO_EOS` 清屏。输入期会把 LineReader 光标定位到 dock 上方一行，让 `*` 输入行和 Status 同处底部区域；dock 保留两类信息：上层模式 + MCP/Skill 摘要，下层 Auto Model / model / phase / ctx 百分比与 token / cost / elapsed / cwd。关键字段可用克制的 JLine `AttributedString` 彩色样式突出，但纯文本格式和宽度裁剪逻辑要保持稳定。`ctx` 表示当前仍会带入下一轮请求的上下文估算；`in/out/cache` 表示最近任务的 LLM 调用统计，二者不要混用。
-- 普通任务和斜杠命令提交后，`Main` 会把本轮原始输入以暗色整行块写回 transcript：输入态左提示仍是 `* `，提交回显左提示改为 `>`；单行输入只占一行，不额外追加空白行。普通任务随后再展开 MCP resource / 本地 `@path` 并进入 Agent；不要只依赖 JLine 提交行残留，否则 activity 重绘或 dock 刷新可能让用户输入从可见历史里消失。`/clear` 清空 conversationHistory、待注入 Skill buffer，并重建不含上一轮检索记忆的 system prompt；长期记忆保留。`/compact` 会手动压缩当前 ReAct conversationHistory，不等待上下文阈值触发，保留最近 1 个 user 轮次和 tool_call/tool_result 边界。
+- 普通任务和斜杠命令提交后，`Main` 会把本轮原始输入以暗色整行块写回 transcript：输入态左提示仍是 `* `，提交回显左提示改为 `>`；单行输入只占一行，不额外追加空白行。普通任务随后再展开 MCP resource / 本地 `@path` 并进入 Agent；不要只依赖 JLine 提交行残留，否则 activity 重绘或 dock 刷新可能让用户输入从可见历史里消失。`/clear` 清空 conversationHistory、待注入 Skill buffer，并重建不含上一轮检索记忆的 system prompt；长期记忆保留。`/compact` 会手动压缩当前 ReAct conversationHistory，不等待上下文阈值触发，保留最近 1 个 user 轮次和 tool_call/tool_result 边界。`/resume` 把某个历史会话的 ledger 回放进当前 conversationHistory（`ConversationReplay`）。三条必须遵守的回放规则：**只取 `mode == "react"`**（`plan` / `subagent` 属于各自独立的历史，混进来会把「子 Agent 过程不回流主上下文」这个设计目的破坏掉）；**`compaction` 事件只能忽略**（它只记了前后条数和 token 数，没有消息体，重建不出压缩后的样子——忽略的后果是回放出压缩前的完整历史，比当时那份更全，下一轮开头的自动压缩会重新收）；**最终 assistant 回复要剥掉 `reasoningContent`**（带工具调用那条要留着给 DeepSeek / Kimi 回灌，收尾那条在活着的历史里本来就不带）。恢复时 system prompt 用当前会话那条，不用账本里的——后者嵌着过期的记忆 / MCP / skill 索引。已知缺口：ledger schema v1 不记项目路径，所以 `/resume` 列表是跨项目的。
 - ReAct LLM 调用期间，inline renderer 使用固定高度 live thinking 区动态显示 `Thinking...` 和灰色竖线 reasoning 预览；该区域只能清理自己刚打印的几行，不能用独立 JLine `Display.update()` / `CLEAR_TO_EOS` 向上覆盖 transcript。content 或 tool call 开始前先清掉 live 区，再把完整 reasoning 引用块落到正文区，正文回答用低调标记起始，不再刷强标题。
 - 交互期输出应优先走 `Renderer.stream()`；`Main`、`PlanExecuteAgent`、`Planner` 都支持把输出流接到 inline renderer，避免直接争抢 stdout。
 - Phase 22 开始，`InlineRenderer` 可绑定当前 `LineReader`；当 `LineReader.isReading()` 为 true 时，`Renderer.stream()` 的完整行输出优先通过 `LineReader#printAbove` 显示在输入行上方，未绑定 / 非读取态 / 测试路径回退到原 `PrintStream`。
@@ -187,11 +187,21 @@ src/main/java/com/paicli/
 - 长期记忆去重以 `type + scope + project` 为边界，只做确定性的 Unicode/格式规范化与保守语法助词近似匹配；不要把它描述成事实冲突消解
 - 长期记忆必须可审计和可删除：`/memory list` / `/memory search <关键词>` / `/memory delete <id>` / `/memory clear`
 - 只有一道压缩：`ConversationHistoryCompactor` 压 `conversationHistory`（真正发给 LLM 的消息）。短期记忆「记事本」及其 `ContextCompressor` 已于 2026-09-07 删除：它与 conversationHistory 并行维护、模型看不见，压它不减少任何 input token，却要花真实 LLM 调用
+- 侧仓快照（`SideGitManager`）撞上 `LockFailedException` 时自动清理残留锁并**只重试一次**。硬杀留锁是必然会再发生的：任务执行中 Ctrl+C 走 SIGINT，`paicli-terminal-restore` shutdown hook 只恢复终端属性，管不到 JGit 的锁；不自动恢复的话一次意外中断会让之后每一轮快照都失败（实际发生过，挂了 9 天）。删锁有三道闸，缺一不可：**必须在 `config.snapshotsRoot()` 之内**（用户项目里的 `.git/index.lock` 可能正被他的 IDE 持有，删掉直接破坏用户工作）、**年龄超过 5 分钟**（同机开两个 PaiCLI 是正常用法，不能抢活锁）、**必须是普通文件**。两个反直觉点：`LockFailedException.getFile()` 返回的是**被锁的文件**（`index`）不是锁本身（`index.lock`），直接拿去删会删掉 git 索引；路径比较必须 `toRealPath()` 不能只 `normalize()`，macOS 上 `/var`、`/tmp` 是指向 `/private/…` 的符号链接，否则该清的锁会被当成「根目录之外」放过。
+- 快照失败信息走 `SnapshotService.describeFailure()` 沿 cause 链拼，不要只打 `e.getMessage()`。JGit 的 `JGitInternalException` message 是固定文案「Exception caught during execution of add command」，真正的原因（连解决办法都写在 message 里）全在 cause 里——只打最外层的代价就是那 9 天没人查得出来。
+- 压缩的最后一步是原地替换 `conversationHistory`，必须走 `replaceInPlace()`：先备份再 `clear()` + `addAll()`，失败时逐条回滚并原样抛出。裸写 `clear()` 后跟 `addAll()` 有一个短但真实的窗口，中间抛任何 Throwable（现实来源是 `addAll` 分配数组时 OOM）就把这个**长生命周期**字段留在空列表上——进程还活着，下一轮 run 从「只有一条 system prompt」重开，整段对话静默蒸发。捕获 `Throwable` 而不是 `Exception`，因为 OOM 是 Error，调用点的 `catch (Exception)` 接不住。回滚后不要吞：上层 `Main.runWithCancelSupport` 的 `future.get()` 会把 Error 裹进 `ExecutionException` 转成一条「执行失败」，会话继续而历史完整，比带着没压过的历史继续调 LLM 干净。
+- **压缩绝不能碰 system 消息。** `ConversationHistoryCompactor` 的受保护前缀是开头**连续的全部** system 消息（不是只看 index 0），摘要区里若还夹着 system，原样提到摘要之前并打 warn。工具白名单、路径约束、审批规则都写在 system prompt 里，一旦被摘要就从「指令」降级成「对以前发生过什么的转述」，而且全程静默：`compact()` 照样返回 true，provider 收到没有 system 的请求也不报错。
+- 刷新 system prompt 一律走 `installSystemPrompt()`，不要写回裸 `set(0, …)`。裸 set 等于无条件断言 index 0 是 system；真被破坏时它会把 index 0 上的消息静默覆盖掉——最坏情况是刚压出来的那条摘要，表面上 system prompt「自己恢复了」，实际赔进去一整段上下文。现在的行为是位置对就替换、不对就插入并 warn，`AgentSystemPromptInvariantTest` 守这条。
 - 长期记忆的类型是 `user` / `feedback` / `project` / `reference`（对齐 Claude Code）。这四类是**写入质量的抓手**——回答「什么值得存」，不是检索用的分类。与 `scope`（project / global）部分重叠但不等价：USER 通常 global、PROJECT 通常 project，而 FEEDBACK / REFERENCE 两种 scope 都合理。老数据里的 `FACT` / `CONVERSATION` 等由 `MemoryType.parseOrDefault` 归到 `PROJECT`，**不能改回 `valueOf`**——解析失败会让老记忆在加载时被静默丢弃
-- 自动压缩阈值按 Claude Code 风格预留摘要输出和安全缓冲：大窗口使用 `window - 20k - 13k`，例如 200k 窗口约 167k 触发、1M 窗口约 967k 触发；小窗口按比例缩小预留。
+- 自动压缩只预留最多 20k token 摘要输出空间：阈值为 `window - min(20k, window/4)`，例如 200k 窗口在 180k 触发、1M 窗口在 980k 触发；小窗口按比例缩小预留。
 - ReAct、Plan 单任务和 SubAgent 默认不设固定迭代上限；`paicli.react.hard.max.iterations` 仅在显式配置正整数时启用。显式轮数/Token 预算或停滞检测命中后必须禁用工具并做一次最佳努力收尾，返回“部分完成”结果，不能直接丢弃已有工作。
 - 停滞检测识别周期 1~3 的循环节（`AgentBudget.MAX_STAGNATION_PERIOD`）：周期 1 是连续 N 轮完全相同，周期 2 抓 A→B→A→B 交替打转，周期 3 抓三步循环。参与比对的参数先做 JSON 规范化（递归按键排序），模型不调工具的那一轮记哨兵签名而不是清空窗口——否则「调用 → 解释两句 → 再调用」这种边说边重试的循环永远攒不满。
 - 停滞**首次**命中时三条路径都要先调 `AgentBudget.consumeStagnationNudge()` 往历史追加一条提醒（actor 标签 `stagnation_nudge`）再继续循环，而不是立刻收尾；提醒每次 run 只发一次，之后再次攒满循环节才真正走收尾。误杀比漏杀贵——合法的重试、轮询会被当成死循环干掉，而用户只看到「任务莫名中断」。`check()` 的契约不变，nudge 由调用点显式消费。
+- **收尾闸门（`CompletionGate`）**：「本轮没有 tool_calls」不再直接等于退出。三条路径在真正 return 之前都要过一道只看既成事实的客观检查，没过就往历史注入说明并继续循环。判据不额外调模型，只看本次 run 调用过哪些工具、正文长什么样。四条规则按优先级：`EMPTY_RESPONSE`（正文空且无工具调用，通常是流式中断或 tool_call 分片缺 id 被丢弃）→ `TEXTUAL_TOOL_CALL`（整段正文就是一个命中已注册工具名的 JSON，说明模型没走工具通道）→ `UNVERIFIED_CLAIM`（声称「已修改 / 测试通过」但整个 run 没调过写入或执行工具）→ `SELF_CHECK`（**默认关**，开了会给每次收尾多加一次 LLM 调用）。
+- 闸门拦下的那一轮**必须**调 `budget.recordToolCalls(null)` 把 `<no-tools>` 哨兵压进签名窗口。这是哨兵唯一的来源，也是它存在的理由：闸门自己会退化成「我完成了」→「还没」→「好的，我完成了」的纯文本对打，全程零工具调用，不记哨兵的话签名窗口永远停在闸门介入之前，怎么打转都攒不满周期。两道刹车职责分开——闸门管「该不该放行」，停滞检测管「是不是在原地打转」。
+- 闸门的上限是双层的：每条规则每次 run 只触发一次，总干预次数另有上限 `paicli.react.completion.gate.max`（默认 3）。开关是 `paicli.react.completion.gate=off`（整体退回老行为）和 `paicli.react.completion.gate.selfcheck=on`。只读路径（SubAgent / ReadOnlyExplorer）用 `readOnlyFromSystemProperties()`，不装 `UNVERIFIED_CLAIM`（子 Agent 白名单里压根没有写入工具）也不装自检。
+- 闸门校验工具名用的是**全量注册表**而不是本轮曝光：`TurnToolPolicy` 判定输入不 actionable 时曝光是 0 个工具，而模型看不见工具却仍然把调用写成正文，恰恰是最该拦的情形。
+- `AgentBudget.invokedToolNames()` 记的是**发起**而非**执行成功**的工具：HITL 拒绝或策略拦截的调用也算数。调用过任何 `mcp__*` 工具时 `UNVERIFIED_CLAIM` 直接放行——MCP 工具动态注册，本地无从判断它会不会改文件，误杀一次正常收尾比漏掉一次幻觉更贵。
 - 三个安全阀参数由 `/budget` 在会话内开关（`tokens` / `iterations` / `stagnation`），落到系统属性并持久化进 `~/.paicli/config.json` 的 `agentBudget` 段。系统属性是 `AgentBudget` 唯一的读取来源，且每条任务开始时重新构造，所以改完下一条任务即生效。优先级：启动 `-D` > `config.json` > 内置默认；启动回填不覆盖已显式给出的 `-D`。停滞检测不可关闭，窗口最小 2（低于 2 会让 `AgentBudget` 构造器抛异常）。
 
 ### HITL + 策略层
@@ -280,15 +290,30 @@ src/main/java/com/paicli/
 | 常规回归 | `mvn test -Pquick` |
 | 评测数据集 / harness | `mvn test -Dtest=EvalDatasetTest -DskipTests=false`（免费，2 秒） |
 | 第一层评测 | `mvn test -Dtest=Layer1EvalTest -DskipTests=false -Dpaicli.eval=true`（真调模型，花钱） |
+| 第三层评测 | `mvn test -Dtest=Layer3JudgeTest -DskipTests=false -Dpaicli.eval=true -Dpaicli.eval.judge.provider=deepseek -Dpaicli.eval.judge.model=deepseek-v4-pro`（已验证组合；`ANTHROPIC_API_KEY` 是占位符，用不了） |
 
 ### 评测
 
-第一层（判据不需要裁判模型的题）已交付，完整说明见 `docs/eval-layer1.md`。三个套件：`repair`（改坏代码让 agent 修，判据是编译器和断言脚本的退出码）、`behavior`（只看轨迹：该调的工具调了没、不该碰的有没有碰）、`locate`（只给自然语言问题，看能不能自己想出关键词落到正确文件）。
+第一层（判据不需要裁判模型的题）见 `docs/eval-layer1.md`，第二层（成本 / 效率 / 健康度）见 `docs/eval-layer2.md`——跑第一层就自动产出第二层，不需要额外命令。三个套件：`repair`（改坏代码让 agent 修，判据是编译器和断言脚本的退出码）、`behavior`（只看轨迹：该调的工具调了没、不该碰的有没有碰）、`locate`（只给自然语言问题，看能不能自己想出关键词落到正确文件）。
 
 改代码时要记住的两条：
 
 - `locate` 的答案键指向仓库真实代码。改到 `src/test/resources/eval/locate-cases.json` 里锚点所在的位置，先跑 `EvalDatasetTest`——它会把失效的答案键报成 `ROTTED`。**`ROTTED` 是数据集过期，不是模型退化**，混进同一个命中率里两个都治不了。
 - `EvalDatasetTest` 不花钱、进日常回归，不要把它挪出 `-Pquick`；`Layer1EvalTest` 花钱，永远只能显式 `-Dpaicli.eval=true` 触发。
+
+第三层（LLM-as-a-Judge，开放题）见 `docs/eval-layer3.md`。两条铁律：
+
+- **裁判不能和被测同一个模型。** 模型对自己的输出有系统性偏好，自判会产出一串看起来很专业的假分数。撞上时 `JudgeHarness.create` 直接返回 null 让测试跳过，**不提供降级开关**——一旦有开关，赶时间时它就会变成默认路径。
+- **校准不过就不跑正题。** 裁判自己也会判错，没校准的裁判比没有裁判更糟：没有裁判时你知道自己不知道。校准集用的是客观可判的样本（编造机制的必须判不过、简短但正确的不能因为短而挂），不需要人工标注。
+
+给裁判的轨迹必须过 `TrajectoryDigest`：工具返回内容一个字都不出本机，只出结构。裁判是另一家的云端模型，喂进去的东西就离开本机了。
+
+第二层的两条：
+
+- **它只报告，永远不让构建失败。** 轮数翻倍值得看一眼，但不一定是 bug（可能是提示词改了、可能换了模型）。让它红会训练出「忽略红色」的习惯，连累第一层的对错判定一起失去可信度。
+- **它没有改一行 production 代码。** `AgentBudget` 本来就在累计 token，`Agent.pushStatus()` 本来就把它推给 `Renderer.updateStatus`，harness 之前只是把这些扔掉了。要加新指标先想想现有的推送里有没有，别急着加埋点。
+
+生产账本（`~/.paicli/history/raw/`）现在**撑不起**指标统计：2026-09-21 实测 40 个会话总共只有 307 个事件，`metadata` 全空，token 和轮次结束原因都没落盘。要走这条路得先补埋点，那是单独一件事。
 
 `temperature` 在本仓库是**死配置**：`PaiCliConfig` 有这个字段、`TuiConfigPanel` 会显示它，但 `llm/` 下没有任何 client 把它写进请求体。所以评测压不住采样方差，只能重复跑取多数，单次结果不作数。
 
@@ -305,6 +330,8 @@ src/main/java/com/paicli/
 | 模型/API | llm/*Client.java + LlmClientFactory.java |
 | Better Harness | BetterHarnessRunner.java + BetterHarnessEvidenceCollector.java |
 | 第一层评测 | eval/Layer1EvalTest.java + eval/harness/ + docs/eval-layer1.md |
+| 第二层指标 | eval/harness/TurnMetrics.java + RecordingRenderer.java + docs/eval-layer2.md |
+| 第三层裁判 | eval/Layer3JudgeTest.java + harness/JudgeHarness.java + harness/TrajectoryDigest.java + docs/eval-layer3.md |
 | LLM-as-a-Judge | eval/LlmJudge.java + eval/PositionBalancedPairwiseJudge.java |
 | MCP | McpServerManager.java + McpClient.java |
 | TUI/渲染 | render/Renderer.java + RendererFactory.java |

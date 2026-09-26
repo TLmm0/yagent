@@ -434,6 +434,7 @@ public final class TurnToolPolicy {
             if (allowed.stream().anyMatch(invocation -> isBrowserTool(invocation.name()))) {
                 acquireBrowserLease();
             }
+            // 实际执行逻辑在这
             List<ToolExecutionResult> executed = registry.executeTools(allowed);
             int resultCount = executed == null ? 0 : executed.size();
             for (int i = 0; i < allowed.size(); i++) {

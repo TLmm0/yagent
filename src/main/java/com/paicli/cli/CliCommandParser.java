@@ -44,7 +44,8 @@ final class CliCommandParser {
         CONFIG,
         BUDGET,
         BALANCE,
-        EXPORT
+        EXPORT,
+        RESUME
     }
 
     record ParsedCommand(CommandType type, String payload) {
@@ -83,6 +84,14 @@ final class CliCommandParser {
 
         if (trimmed.equalsIgnoreCase("/compact")) {
             return new ParsedCommand(CommandType.COMPACT, null);
+        }
+
+        if (trimmed.equalsIgnoreCase("/resume")) {
+            return new ParsedCommand(CommandType.RESUME, null);
+        }
+
+        if (trimmed.regionMatches(true, 0, "/resume ", 0, "/resume ".length())) {
+            return new ParsedCommand(CommandType.RESUME, trimmed.substring("/resume ".length()).trim());
         }
 
         if (trimmed.equalsIgnoreCase("/history clear")) {

@@ -100,7 +100,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 - GLM-5.1: 200k / DeepSeek V4: 1M / Agnes: 1M / StepFun: 256k / Kimi K2.6: 256k / FreeLLMAPI: 128k
 - long 模式(>=100k)：跳过 Memory 自动摘要，search_code 语义辅助 topK=20，MCP resources 自动索引；精确代码定位仍优先实时 glob/grep/read
 - prompt caching：能力声明 + cached usage 解析
-- 自动压缩阈值按 Claude Code 风格预留空间：`maxContextWindow - min(20k, window/4) - min(13k, window/8)`；200k 窗口约 167k 触发，1M 窗口约 967k 触发，小窗口会按比例缩小预留。
+- 自动压缩只预留最多 20k token 摘要输出空间：`window - min(20k, window/4)`；200k 窗口在 180k 触发，1M 窗口在 980k 触发，小窗口会按比例缩小预留。
 
 ### Memory System
 

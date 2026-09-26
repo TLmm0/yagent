@@ -7,9 +7,12 @@ import com.paicli.context.ContextProfile;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * Agent 循环的退出预算。
@@ -112,23 +115,103 @@ public class AgentBudget {
     /** 停滞检测识别的最大循环节长度。超过 3 步的重复多半是正常工作流，再放大会误杀。 */
     public static final int MAX_STAGNATION_PERIOD = 3;
 
-    /** 模型本轮没有调用工具时记入窗口的占位签名，保证边说边重试的循环也能被识别。 */
+    /**
+     * 模型本轮没有调用工具时记入窗口的占位签名。
+     *
+     * 只有在「无工具轮也继续循环」的场景下才会被压进窗口——当前唯一的来源是
+     * {@link CompletionGate} 拦下了一次收尾。闸门自己会退化成
+     * 「我完成了」→「还没」→「好的，我完成了」的纯文本对打，全程零工具调用，
+     * 这个哨兵就是让那种循环也能攒出周期的唯一手段：不记哨兵而是跳过的话，
+     * 签名窗口永远停在闸门介入之前的状态，怎么打转都攒不满。
+     */
     private static final String NO_TOOL_SIGNATURE = "<no-tools>";
 
     /** 参数规范化专用：递归按键排序，消除键顺序与空白差异带来的假阴性。 */
     private static final ObjectMapper CANONICAL_MAPPER = new ObjectMapper()
             .configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
 
+    /**
+     * 累计 {@code totalInputTokens + totalOutputTokens} 的上限，命中即 TOKEN_BUDGET_EXCEEDED。
+     * 默认 {@code Integer.MAX_VALUE}，也就是**实质不限**——判定仍每轮照跑，只是永远不会成立。
+     * 注意判据里不含 {@link #totalCachedInputTokens}，缓存命中不单独计费也不单独计数。
+     */
     private final int tokenBudget;
+
+    /**
+     * 循环节需要**重复几次**才判定停滞，不是窗口里存几条签名。默认 3。
+     *
+     * 名字容易误导：真正的签名窗口容量是 {@code stagnationWindow * MAX_STAGNATION_PERIOD}
+     * （见 {@link #signatureWindowCapacity()}），默认 9 条——检测周期 3 的循环需要 3×3 条历史才够。
+     * 调大这个值同时放宽了「重复几次才算」和「窗口存多少」两件事。
+     */
     private final int stagnationWindow;
+
+    /**
+     * 迭代轮数硬上限，默认 {@link #UNLIMITED_ITERATIONS}。
+     *
+     * 坑：{@link #hasHardIterationLimit()} 是拿它和 {@code UNLIMITED_ITERATIONS} 比**相等**来判断开没开，
+     * 所以显式配 {@code -Dpaicli.react.hard.max.iterations=2147483647} 等于没配。
+     * 另外别和 {@code ReadOnlyExplorer.MAX_ITERATIONS = 12} 混——那是子 Agent 的，跟主循环无关。
+     */
     private final int hardMaxIterations;
 
+    /**
+     * 最近若干轮的工具调用签名，滑动窗口，容量 {@link #signatureWindowCapacity()}（默认 9）。
+     *
+     * 存的是 JSON 规范化之后的签名（递归按键排序），否则键顺序或空白差异会让同一个调用
+     * 产生两个签名，纯假阴性。模型某轮没调工具时压入 {@link #NO_TOOL_SIGNATURE} 哨兵而不是跳过，
+     * 否则「调用 → 解释两句 → 再调用」这种边说边重试的循环永远攒不满窗口。
+     * {@link #consumeStagnationNudge()} 会整个清空它，给模型一个干净的重来起点。
+     */
     private final Deque<String> recentToolSignatures = new ArrayDeque<>();
+
+    /**
+     * 本次 run 发起过的全部工具名，去重保序，<b>只增不删</b>——和会被淘汰的
+     * {@link #recentToolSignatures} 不同，它要回答的是「整个 run 有没有做过某类操作」，
+     * 供 {@link CompletionGate} 判定「声称改了文件但从没调用过写工具」。
+     *
+     * 记的是<b>发起</b>而非<b>执行成功</b>：HITL 拒绝或策略拦截的调用也算数。
+     * 这是有意的——那些情况下模型看得到拒绝结果，它仍然声称成功属于另一类问题，
+     * 不该由这个集合来兜。
+     */
+    private final Set<String> invokedToolNames = new LinkedHashSet<>();
+
+    /**
+     * 已进入的迭代轮次。{@link #beginIteration()} 前置自增，所以第一轮是 1 不是 0。
+     * 只在 hardMaxIterations 显式开启时参与判定，默认情况下纯粹是给日志和状态栏看的计数器。
+     */
     private int iteration;
+
+    /**
+     * 本次 run 累计的 input / output token，由 {@link #recordTokens} 累加，是 tokenBudget 的唯一判据。
+     * 累加时用 {@code Math.max(0, ·)} 夹过——部分 provider 在流式结束前会给出缺失或负数的 usage 字段，
+     * 让它们把累计值拉低比读到 0 更难查。
+     */
     private int totalInputTokens;
     private int totalOutputTokens;
+
+    /**
+     * 命中 prompt cache 的 input token，**只统计不判定**：{@link #check()} 完全不看它。
+     *
+     * 不参与算术是因为口径随 provider 而异——OpenAI 兼容那套读的是
+     * {@code prompt_tokens_details.cached_tokens}，属于 prompt_tokens 的子集；
+     * Anthropic 读的是 {@code cache_read_input_tokens}，和 input_tokens 是并列字段。
+     * 拿它去加减 totalInputTokens 会在某一类 provider 上重复计数。它只喂状态栏的 in/out/cache 展示。
+     */
     private int totalCachedInputTokens;
+
+    /**
+     * 停滞状态，**粘性的**：{@link #detectStagnation()} 命中一次就置 true 并保持，
+     * 之后每轮 {@link #check()} 都返回 STAGNATION_DETECTED，直到
+     * {@link #consumeStagnationNudge()} 把它清掉。它不是「这一轮是否在打转」的瞬时判定。
+     */
     private boolean stagnant;
+
+    /**
+     * 提醒机会是否已用掉，一次性闸门。AgentBudget 在 {@code Agent.run()} 里是局部变量，
+     * 一次 run 一个实例，所以「每次 run 只提醒一次」就是靠这个字段落实的。
+     * 置位之后再攒满循环节，{@link #consumeStagnationNudge()} 返回 false，调用方才真正走收尾。
+     */
     private boolean stagnationNudged;
 
     public AgentBudget(int tokenBudget, int stagnationWindow, int hardMaxIterations) {
@@ -192,11 +275,20 @@ public class AgentBudget {
         String signature = toolCalls == null || toolCalls.isEmpty()
                 ? NO_TOOL_SIGNATURE
                 : signatureOf(toolCalls);
+        if (toolCalls != null) {
+            for (LlmClient.ToolCall call : toolCalls) {
+                if (call != null && call.name() != null && !call.name().isBlank()) {
+                    invokedToolNames.add(call.name());
+                }
+            }
+        }
         recentToolSignatures.addLast(signature);
         while (recentToolSignatures.size() > signatureWindowCapacity()) {
             recentToolSignatures.removeFirst();
         }
+        // 命中状态
         if (detectStagnation()) {
+            // 停滞状态
             stagnant = true;
         }
     }
@@ -231,8 +323,8 @@ public class AgentBudget {
     private boolean detectStagnation() {
         List<String> window = new ArrayList<>(recentToolSignatures);
         int size = window.size();
-        for (int period = 1; period <= MAX_STAGNATION_PERIOD; period++) {
-            int needed = period * stagnationWindow;
+        for (int period = 1; period <= MAX_STAGNATION_PERIOD; period++) { //循环节长度，最大3x
+            int needed = period * stagnationWindow;  // 循环节需要重复的次数
             if (size < needed) {
                 // 更大的周期需要更多历史，后面的也不可能满足
                 break;
@@ -299,6 +391,11 @@ public class AgentBudget {
 
     public int stagnationWindow() {
         return stagnationWindow;
+    }
+
+    /** 本次 run 发起过的工具名（只增不删，含被拒绝的调用）。 */
+    public Set<String> invokedToolNames() {
+        return Collections.unmodifiableSet(invokedToolNames);
     }
 
     public String describeExit(ExitReason reason) {

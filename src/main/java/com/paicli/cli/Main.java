@@ -16,6 +16,7 @@ import com.paicli.hitl.SwitchableHitlHandler;
 import com.paicli.hitl.RendererHitlHandler;
 import com.paicli.hitl.TerminalHitlHandler;
 import com.paicli.history.ConversationLedger;
+import com.paicli.history.ConversationReplay;
 import com.paicli.harness.BetterHarnessOptions;
 import com.paicli.harness.BetterHarnessRunner;
 import com.paicli.llm.AccountBalance;
@@ -82,6 +83,7 @@ import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.ZoneId;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -837,6 +839,12 @@ public class Main {
                     }
                     case EXPORT -> {
                         handleExportCommand(ui, reactAgent);
+                        continue;
+                    }
+                    case RESUME -> {
+                        handleResumeCommand(ui, reactAgent, home, command.payload());
+                        renderer.updateStatus(
+                                statusInfo(reactAgent, mcpServerManager, skillRegistry, "idle"));
                         continue;
                     }
                     case NONE -> {
@@ -1654,6 +1662,7 @@ public class Main {
                 new SlashCommandHint("/restore ", "/restore <N>", "恢复到最近第 N 个 pre-turn 快照"),
                 new SlashCommandHint("/clear", "/clear", "清空当前对话历史"),
                 new SlashCommandHint("/compact", "/compact", "手动压缩当前对话历史"),
+                new SlashCommandHint("/resume", "/resume", "列出并回放历史会话（/resume <ID 前缀>）"),
                 new SlashCommandHint("/init", "/init", "生成项目级记忆 PAI.md"),
                 new SlashCommandHint("/init --force", "/init --force", "重写项目级记忆 PAI.md"),
                 new SlashCommandHint("/history clear", "/history clear", "清空本机输入历史"),
@@ -2459,6 +2468,75 @@ public class Main {
             return;
         }
         lineReader.getBuffer().clear();
+    }
+
+    /**
+     * {@code /resume}：把某个历史会话的 ledger 回放进当前 Agent 的 conversationHistory。
+     *
+     * <p>不带参数时列出最近的会话。ledger 的 schema v1 不记项目路径，所以列表是跨项目的，
+     * 只能靠 preview（第一条用户输入）认。这个缺口得改 schema 才能补，不在这一轮里。</p>
+     */
+    private static void handleResumeCommand(PrintStream out, Agent reactAgent, Path home, String payload) {
+        Path historyDirectory = home.resolve(".paicli").resolve("history");
+        try {
+            if (payload == null || payload.isBlank()) {
+                List<ConversationReplay.SessionSummary> sessions =
+                        ConversationReplay.listSessions(historyDirectory, 10);
+                if (sessions.isEmpty()) {
+                    out.println("📭 没有可回放的会话记录\n");
+                    return;
+                }
+                out.println("🗂️  最近的会话（账本不记项目路径，这里列的是全部项目）：\n");
+                DateTimeFormatter formatter = DateTimeFormatter
+                        .ofPattern("MM-dd HH:mm")
+                        .withZone(ZoneId.systemDefault());
+                for (ConversationReplay.SessionSummary session : sessions) {
+                    out.printf("  %s%n", session.sessionId());
+                    out.printf("      %s · %d 轮对话 · %d 条消息%n",
+                            formatter.format(session.lastModified()),
+                            session.userTurns(),
+                            session.restorableMessages());
+                    out.printf("      %s%n%n", session.preview());
+                }
+                out.println("用 /resume <会话 ID 前缀> 恢复其中一个。\n");
+                return;
+            }
+
+            Path sessionFile = ConversationReplay.resolveSession(historyDirectory, payload);
+            if (sessionFile == null) {
+                int matches = ConversationReplay.countMatches(historyDirectory, payload);
+                if (matches > 1) {
+                    out.printf("❌ 「%s」匹配到 %d 个会话，请给出更长的前缀%n%n", payload, matches);
+                } else {
+                    out.printf("❌ 没找到会话：%s%n%n", payload);
+                }
+                return;
+            }
+
+            ConversationReplay.Result result = ConversationReplay.replayFile(sessionFile);
+            if (result.messages().isEmpty()) {
+                out.println("📭 这个会话里没有可恢复的主对话消息\n");
+                return;
+            }
+            Agent.RestoreResult restored = reactAgent.restoreConversationHistory(result.messages());
+            out.printf("♻️ 已恢复 %d 条消息，当前上下文约 %,d tokens%n",
+                    restored.restoredMessages(), restored.afterTokens());
+            if (result.ignoredCompactions() > 0) {
+                out.printf("   这段会话当时压缩过 %d 次；账本没存摘要，所以回放的是压缩前的完整历史，"
+                        + "下一轮会自动重新压缩%n", result.ignoredCompactions());
+            }
+            if (result.skippedOtherModes() > 0) {
+                out.printf("   跳过 %d 条 plan / 子 Agent 消息，它们不属于主对话%n",
+                        result.skippedOtherModes());
+            }
+            if (result.clearedTimes() > 0) {
+                out.printf("   期间执行过 %d 次 /clear，只恢复了最后一次清空之后的内容%n",
+                        result.clearedTimes());
+            }
+            out.println("   system prompt 用的是当前会话的，不是账本里那条（旧的记忆索引已经过期）\n");
+        } catch (IOException e) {
+            out.println("❌ 读取会话账本失败: " + e.getMessage() + "\n");
+        }
     }
 
     private static void handleExportCommand(PrintStream out, Agent reactAgent) {
