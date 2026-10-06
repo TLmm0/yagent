@@ -190,6 +190,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 - frontmatter：name(必填) / description(必填,<=500) / version / author / tags
 - system prompt 索引段注入到三处提示词末尾，上限 20 个 / 4KB
 - load_skill 工具把 SKILL.md 正文(5KB 截断)写入 SkillContextBuffer
+- Agent / PlanExecuteAgent / SubAgent 每轮调模型前（LSP 诊断之后）取出 buffer，作为一条 user 消息追加进对话，所以同一次 run 里就能读到正文；run 开头的前置注入只兜底「加载完还没来得及取就结束」的情况
 - buffer 一次性消费，最多 3 个 skill body
 
 ### Better Harness

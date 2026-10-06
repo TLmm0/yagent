@@ -205,6 +205,7 @@ public class Agent {
             // 调 LLM 前评估 conversationHistory 是否接近 window 上限；超阈值就把早期消息压缩成摘要。
             // 这是唯一的一道压缩，压的就是真正决定下一轮 input token 的那份消息列表。
             injectPendingLspDiagnostics();
+            injectLoadedSkills();
             maybeCompactHistory();
             AgentBudget.ExitReason exitReason = budget.check();
             if (exitReason == AgentBudget.ExitReason.STAGNATION_DETECTED
@@ -611,6 +612,16 @@ public class Agent {
                 "lsp_diagnostics");
         renderer().stream().println(report.displayText());
         log.info("Injected LSP diagnostics into ReAct conversation");
+    }
+
+    /** 上一轮调过 load_skill 的话，正文在这次调模型之前进对话，而不是等到用户下一条输入。 */
+    private void injectLoadedSkills() {
+        String loadedSkills = SkillContextBuffer.drainForInjection(skillContextBuffer);
+        if (loadedSkills.isEmpty()) {
+            return;
+        }
+        appendConversationMessage(LlmClient.Message.user(loadedSkills), "skill_injection");
+        log.info("Injected loaded skill instructions into ReAct conversation");
     }
 
     private String buildSkillIndex() {

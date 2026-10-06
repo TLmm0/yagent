@@ -240,7 +240,8 @@ src/main/java/com/paicli/
 ### Skill
 
 - system prompt 索引段注入三处提示词，上限 20 个 / 4KB
-- `load_skill` → SkillContextBuffer → 下一轮 user message 前置注入
+- `load_skill` → SkillContextBuffer → 同一次 run 的下一次调模型之前，作为一条 user 消息注入（三条路径都在循环顶部、LSP 诊断之后取）；run 结束前没来得及取的，拼到下一条输入前面
+- 不要退回「只在下一条用户输入前置」：那样模型照 skill 描述先调 `load_skill`，本次任务里拿到的只有一句「已加载」，全程看不到正文
 
 ## 修改时的硬规则
 

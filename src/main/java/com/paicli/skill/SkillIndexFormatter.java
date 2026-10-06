@@ -45,8 +45,8 @@ public final class SkillIndexFormatter {
         }
 
         sb.append('\n');
-        sb.append("判断准则：当任务描述匹配某个 skill 的触发场景时，调用 load_skill(name) 加载完整指引；")
-                .append("已加载的 skill 会在下一轮以 \"## 已加载 Skill\" 段落出现在你的 user message 中。")
+        sb.append("判断准则：当任务描述匹配某个 skill 的触发场景时，先调用 load_skill(name) 加载完整指引，再决定后续步骤；")
+                .append("完整指引会紧接着以 \"## 已加载 Skill\" 段落出现在对话中。")
                 .append("不要重复加载同一 skill；同一会话内一次足够。\n");
 
         if (sb.length() > MAX_INDEX_BYTES) {

@@ -590,6 +590,7 @@ public class PlanExecuteAgent {
 
             // 调 LLM 前评估 messages 是否接近 window 上限；超阈值压缩早期消息为摘要。
             injectPendingLspDiagnostics(messages, out, actor);
+            injectLoadedSkills(messages, actor);
             maybeCompactHistory(messages, out, actor);
 
             List<LlmClient.Tool> toolDefinitions = llmClient.supportsTools()
@@ -785,6 +786,16 @@ public class PlanExecuteAgent {
                 LlmClient.Message.user(report.promptText()));
         out.println(report.displayText());
         log.info("Injected LSP diagnostics into plan task conversation");
+    }
+
+    /** 与 Agent.java 对称：任务中途调过 load_skill 的话，正文在这次调模型之前进对话，不等下一个任务。 */
+    private void injectLoadedSkills(List<LlmClient.Message> messages, String actor) {
+        String loadedSkills = SkillContextBuffer.drainForInjection(skillContextBuffer);
+        if (loadedSkills.isEmpty()) {
+            return;
+        }
+        appendTaskMessage(messages, actor, "skill_injection", LlmClient.Message.user(loadedSkills));
+        log.info("Injected loaded skill instructions into plan task conversation");
     }
 
     private String preview(String content, int maxLength) {

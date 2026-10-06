@@ -833,7 +833,7 @@ public class ToolRegistry {
     private void registerSkillTools() {
         tools.put("load_skill", new Tool(
                 "load_skill",
-                "Load full SKILL.md instructions for a skill the system has indexed (see the \"可用 Skills\" section in this system prompt). Call this when a skill's description matches the current task. Pass the exact kebab-case skill name. The full body will appear at the start of your next user message under \"## 已加载 Skill：<name>\". Don't reload the same skill twice in one session.",
+                "Load full SKILL.md instructions for a skill the system has indexed (see the \"可用 Skills\" section in this system prompt). Call this when a skill's description matches the current task. Pass the exact kebab-case skill name. The full body is added to the conversation right after this call, under \"## 已加载 Skill：<name>\" — read it before deciding your next step. Don't reload the same skill twice in one session.",
                 createParameters(new Param("name", "string", "the exact kebab-case skill name (e.g. web-access)", true)),
                 args -> {
                     String name = args.get("name");
@@ -863,7 +863,7 @@ public class ToolRegistry {
                         skillContextBuffer.push(name, injected);
                     }
                     return "已加载 skill '" + name + "' 的完整指引（" + originalLen
-                            + " bytes），将在下一轮上下文中以 \"## 已加载 Skill：" + name + "\" 段出现。";
+                            + " bytes），紧接着会以 \"## 已加载 Skill：" + name + "\" 段出现在对话里，读完再决定下一步。";
                 }
         ));
     }

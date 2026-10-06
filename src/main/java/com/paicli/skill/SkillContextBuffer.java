@@ -6,9 +6,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 单 Agent 实例的 skill 注入缓冲区。
+ * skill 注入缓冲区。
  *
- * 生命周期：LLM 调 load_skill → push 到 buffer → 下一轮构造 user message 时 drain → 拼到原内容前。
+ * 生命周期：LLM 调 load_skill → push 到 buffer → 同一次 run 的下一次调模型之前，
+ * 由循环顶部 {@link #drainForInjection} 取出，作为一条 user 消息追加进对话。
+ * run 结束前没来得及取的（比如刚加载完就被取消），由 {@link #prependTo} 拼到下一条输入前面。
  *
  * 关键约束：
  * - drain 是一次性消费（防止跨轮重复注入）
@@ -16,8 +18,8 @@ import java.util.Map;
  * - 同一 skill 重复 push 会替换旧 body 并刷新到末尾，避免重复
  * - /clear 命令调 clear() 复位
  *
- * 三个 SubAgent 角色（Planner / Worker / Reviewer）+ 主 Agent 各持一个独立实例，
- * 不共享 buffer，避免角色间提示词污染。
+ * 交互式路径只有一个实例：Main 创建后同时交给 ToolRegistry（load_skill 往里写）、
+ * ReAct Agent 和 Plan Agent（从里面取）。只读探索子 Agent 不接 buffer，它的工具白名单里也没有 load_skill。
  */
 public final class SkillContextBuffer {
 
@@ -80,6 +82,27 @@ public final class SkillContextBuffer {
     /** 不加标签的前置，等价于 {@code prependTo(buffer, content, null)}。 */
     public static String prependTo(SkillContextBuffer buffer, String content) {
         return prependTo(buffer, content, null);
+    }
+
+    /**
+     * 取出缓冲区里的 skill body，包成一条可以直接追加进对话的消息正文；没有待注入的内容时返回空串。
+     *
+     * <p>给循环顶部用：模型在一次 run 中途调了 load_skill，正文必须在它下一次调模型之前进对话。
+     * 只靠 {@link #prependTo} 的话，正文要等到用户下一条输入才出现——模型照 skill 描述
+     * 「先加载再决定用哪条工具链」去做，拿到的却只有一句「已加载」，只能不看说明书接着干。</p>
+     *
+     * <p>开头那句来源说明不能省：这条消息以 user 身份进历史，不交代的话模型会把它当成用户的新要求。</p>
+     */
+    public static String drainForInjection(SkillContextBuffer buffer) {
+        if (buffer == null || buffer.isEmpty()) {
+            return "";
+        }
+        String drained = buffer.drain();
+        if (drained.isEmpty()) {
+            return "";
+        }
+        return "以下是你刚才通过 load_skill 加载的 skill 完整指引，不是用户的新请求；按指引继续当前任务。\n\n"
+                + drained;
     }
 
     public synchronized boolean isEmpty() {

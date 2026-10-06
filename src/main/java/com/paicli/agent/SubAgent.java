@@ -308,6 +308,7 @@ public class SubAgent {
 
             // 调 LLM 前评估 conversationHistory 是否接近 window 上限；超阈值压缩早期消息为摘要。
             injectPendingLspDiagnostics(out);
+            injectLoadedSkills();
             maybeCompactHistory(out);
 
             try {
@@ -612,6 +613,19 @@ public class SubAgent {
                 "lsp_diagnostics");
         out.println(report.displayText());
         log.info("[{}] injected LSP diagnostics into sub-agent conversation", name);
+    }
+
+    /**
+     * 与 Agent.java 对称。只读探索子 Agent 不接 buffer、白名单里也没有 load_skill，这里对它是空操作；
+     * 留着是为了白名单放开 load_skill 的角色不会退回「正文要等下一个任务才出现」。
+     */
+    private void injectLoadedSkills() {
+        String loadedSkills = SkillContextBuffer.drainForInjection(skillContextBuffer);
+        if (loadedSkills.isEmpty()) {
+            return;
+        }
+        appendConversationMessage(LlmClient.Message.user(loadedSkills), "skill_injection");
+        log.info("[{}] injected loaded skill instructions into sub-agent conversation", name);
     }
 
     private List<ToolExecutionResult> executeToolCalls(List<LlmClient.ToolCall> toolCalls,
