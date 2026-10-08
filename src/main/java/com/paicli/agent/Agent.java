@@ -48,9 +48,33 @@ import java.util.function.Supplier;
  */
 public class Agent {
     private static final Logger log = LoggerFactory.getLogger(Agent.class);
+
+    /**
+     * 用户取消后以 user 身份追加的标记。不加的话，模型下一轮只看到一个没被回答的请求，
+     * 分不清那是被用户叫停的，可能回头把它做完。
+     */
+    static final String INTERRUPT_MARKER =
+            "[用户中断了本次请求：这一轮没有完成，不要自动重做被中断的操作，按用户接下来的指示处理]";
+    static final String INTERRUPT_MARKER_DURING_TOOLS =
+            "[用户在工具执行期间中断了本次请求：没执行完的工具调用已标记为取消，不要自动重做，按用户接下来的指示处理]";
+    /** 作废一轮时给没有结果的工具调用补的结果。线程还没退出，工具可能已经部分执行，不能说成「没执行」。 */
+    static final String ABANDONED_TOOL_RESULT =
+            "[工具调用被用户中断，结果没有记录下来：它可能已经部分执行，依赖它之前先确认实际状态]";
+
     private LlmClient llmClient;
     private final ToolRegistry toolRegistry;
     private final List<LlmClient.Message> conversationHistory;
+    /**
+     * 保护 conversationHistory 的写入。取消后旧的工作线程可能还卡在网络读取上没退出，
+     * 它醒来后的写入不能落进下一轮的历史——那会让工具结果排到新问题后面，之后每次请求都 400。
+     */
+    private final Object historyLock = new Object();
+    /** 每开始一轮、作废一轮或清空 / 替换历史时加一；线程记下的编号和它对不上，说明那一轮已作废。 */
+    private long historyGeneration;
+    /** 是否有一轮还没收尾：没正常返回，也没被作废。 */
+    private boolean runInFlight;
+    /** 当前线程所跑那一轮的编号；不在 run 里的线程（主线程的 /clear、/resume 等）为 null，写入不受限。 */
+    private final ThreadLocal<Long> runGeneration = new ThreadLocal<>();
     private final MemoryManager memoryManager;
     private final ConversationHistoryCompactor historyCompactor;
     private ConversationLedger conversationLedger = ConversationLedger.disabled();
@@ -162,6 +186,17 @@ public class Agent {
      * the text the user actually submitted.
      */
     public String run(ExpandedInput deliveredInput, SubmittedInput submittedUserInput) {
+        long generation = beginRun();
+        runGeneration.set(generation);
+        try {
+            return runTurn(deliveredInput, submittedUserInput);
+        } finally {
+            runGeneration.remove();
+            endRun(generation);
+        }
+    }
+
+    private String runTurn(ExpandedInput deliveredInput, SubmittedInput submittedUserInput) {
         String userInput = deliveredInput.text();
         log.info("ReAct run started: inputLength={}", userInput.length());
         TurnToolPolicy turnToolPolicy = TurnToolPolicy.fromUserInput(
@@ -199,6 +234,7 @@ public class Agent {
         while (true) {
             if (CancellationContext.isCancelled()) {
                 log.info("ReAct run cancelled before iteration");
+                sealInterruptedTurn();
                 pushStatus(budget, startNanos, "idle");
                 return "⏹️ 已取消当前任务。";
             }
@@ -241,7 +277,9 @@ public class Agent {
                 );
                 LlmTraceLogger.logReasoning(log, "react iteration=" + iteration, llmClient, response.reasoningContent());
                 if (CancellationContext.isCancelled()) {
+                    // 这次回复是在用户叫停之后才收完的，不进历史；用中断标记告诉模型上一轮没有完成。
                     log.info("ReAct run cancelled after LLM response");
+                    sealInterruptedTurn();
                     streamRenderer.finish();
                     pushStatus(budget, startNanos, "idle");
                     return "⏹️ 已取消当前任务。";
@@ -286,14 +324,12 @@ public class Agent {
                 appendReasoning(reasoningTranscript, response.reasoningContent());
                 // Keep the delivery view compatible with providers that do not require
                 // final-turn reasoning replay, while the raw ledger preserves the complete response.
-                conversationHistory.add(LlmClient.Message.assistant(response.content()));
-                conversationLedger.appendMessage(
-                        "react",
-                        "agent",
-                        "llm_response",
+                appendDeliveryAndLedger(
+                        LlmClient.Message.assistant(response.content()),
                         LlmClient.Message.assistant(
                                 response.reasoningContent(),
-                                response.content()));
+                                response.content()),
+                        "llm_response");
 
                 // 「不再调用工具」同时承载了两个语义：模型认为自己不需要工具了，和任务确实完成了。
                 // 两者只在模型既诚实又有能力时重合，所以放行之前先过一道只看既成事实的客观检查。
@@ -345,6 +381,14 @@ public class Agent {
                 return formatUserFacingResponse(reasoningTranscript.toString(), response.content());
 
             } catch (IOException e) {
+                if (CancellationContext.isCancelled()) {
+                    // 取消会中断工作线程，正在读的流抛 InterruptedIOException 走到这里——这是取消，不是调用失败。
+                    log.info("ReAct run cancelled during LLM call");
+                    sealInterruptedTurn();
+                    streamRenderer.finish();
+                    pushStatus(budget, startNanos, "idle");
+                    return "⏹️ 已取消当前任务。";
+                }
                 log.error("LLM call failed in ReAct loop", e);
                 streamRenderer.finish();
                 return "❌ 调用 LLM 失败: " + e.getMessage();
@@ -383,12 +427,10 @@ public class Agent {
 
             String responseContent = response.content() == null ? "" : response.content().trim();
             String partialResult = formatPartialResult(description, responseContent);
-            conversationHistory.add(LlmClient.Message.assistant(partialResult));
-            conversationLedger.appendMessage(
-                    "react",
-                    "agent",
-                    "budget_finalization_response",
-                    LlmClient.Message.assistant(response.reasoningContent(), partialResult));
+            appendDeliveryAndLedger(
+                    LlmClient.Message.assistant(partialResult),
+                    LlmClient.Message.assistant(response.reasoningContent(), partialResult),
+                    "budget_finalization_response");
             memoryManager.recordTokenUsage(
                     budget.totalInputTokens(),
                     budget.totalOutputTokens(),
@@ -402,6 +444,13 @@ public class Agent {
             streamRenderer.clearThinkingPanel();
             return formatUserFacingResponse(reasoningTranscript.toString(), partialResult);
         } catch (IOException e) {
+            if (CancellationContext.isCancelled()) {
+                log.info("ReAct budget finalization cancelled");
+                sealInterruptedTurn();
+                streamRenderer.finish();
+                pushStatus(budget, startNanos, "idle");
+                return "⏹️ 已取消当前任务。";
+            }
             log.error("LLM finalization call failed after ReAct budget exhaustion", e);
             streamRenderer.finish();
             pushStatus(budget, startNanos, "idle");
@@ -418,16 +467,19 @@ public class Agent {
      * 清空对话历史并重建基础系统提示，不影响长期记忆条目
      */
     public void clearHistory() {
-        conversationLedger.appendEvent(
-                "history_clear",
-                "react",
-                "agent",
-                "slash_clear",
-                java.util.Map.of("discardedViewMessages", conversationHistory.size()));
-        conversationHistory.clear();
-        appendConversationMessage(
-                LlmClient.Message.system(buildSystemPrompt("")),
-                "history_reset");
+        LlmClient.Message systemMessage = LlmClient.Message.system(buildSystemPrompt(""));
+        synchronized (historyLock) {
+            // 取消后还没退出的旧线程醒来时，不能把结果写进清空后的历史。
+            invalidateInFlightRunLocked();
+            conversationLedger.appendEvent(
+                    "history_clear",
+                    "react",
+                    "agent",
+                    "slash_clear",
+                    java.util.Map.of("discardedViewMessages", conversationHistory.size()));
+            conversationHistory.clear();
+            appendConversationMessage(systemMessage, "history_reset");
+        }
 
         if (skillContextBuffer != null) {
             skillContextBuffer.clear();
@@ -438,10 +490,14 @@ public class Agent {
      * 手动压缩当前 ReAct 对话历史，不等待上下文窗口阈值触发。
      */
     public CompactionResult compactHistoryNow() {
+        // /compact 只在两轮之间触发，此时还挂着的那一轮必然是取消后没退出的旧线程：先收拾干净再压，
+        // 否则它的调用可能被压进摘要，醒来补的结果就成了没有对应调用的孤立结果。
+        abandonInterruptedRun();
         long beforeTokens = estimateCurrentContextTokens();
         int beforeMessages = conversationHistory.size();
         try {
-            boolean compacted = historyCompactor.compactNow(conversationHistory);
+            List<LlmClient.Message> working = new ArrayList<>(conversationHistory);
+            boolean compacted = historyCompactor.compactNow(working) && replaceHistoryIfCurrent(working);
             if (compacted) {
                 recordCompaction("manual", beforeMessages, beforeTokens);
             }
@@ -483,18 +539,21 @@ public class Agent {
             }
         }
 
-        List<LlmClient.Message> previous = new ArrayList<>(conversationHistory);
-        try {
-            conversationHistory.clear();
-            conversationHistory.addAll(rebuilt);
-        } catch (Throwable failure) {
+        synchronized (historyLock) {
+            invalidateInFlightRunLocked();
+            List<LlmClient.Message> previous = new ArrayList<>(conversationHistory);
             try {
                 conversationHistory.clear();
-                conversationHistory.addAll(previous);
-            } catch (Throwable rollbackFailure) {
-                failure.addSuppressed(rollbackFailure);
+                conversationHistory.addAll(rebuilt);
+            } catch (Throwable failure) {
+                try {
+                    conversationHistory.clear();
+                    conversationHistory.addAll(previous);
+                } catch (Throwable rollbackFailure) {
+                    failure.addSuppressed(rollbackFailure);
+                }
+                throw failure;
             }
-            throw failure;
         }
 
         conversationLedger.appendEvent(
@@ -573,10 +632,13 @@ public class Agent {
         int beforeMessages = conversationHistory.size();
         long beforeTokens = estimateCurrentContextTokens();
         try {
-            boolean compacted = historyCompactor.compactIfNeeded(conversationHistory, trigger);
-            if (compacted) {
+            // 在副本上压：生成摘要要调一次模型，取消后线程可能卡在这次调用里，
+            // 醒来再整份写回就会覆盖掉下一轮的历史。写回前按编号核对，这一轮已作废就丢弃。
+            List<LlmClient.Message> working = new ArrayList<>(conversationHistory);
+            ConversationHistoryCompactor.Outcome outcome = historyCompactor.compactWhenNeeded(working, trigger);
+            if (outcome.changed() && replaceHistoryIfCurrent(working)) {
                 recordCompaction("automatic", beforeMessages, beforeTokens);
-                renderer().stream().println("📦 上下文接近窗口上限，已把早期对话压缩为摘要后继续。");
+                renderer().stream().println("📦 上下文接近窗口上限，" + outcome.describe() + "。");
             }
         } catch (Exception e) {
             log.warn("conversationHistory compaction failed", e);
@@ -1067,8 +1129,139 @@ public class Agent {
     }
 
     private void appendConversationMessage(LlmClient.Message message, String source) {
-        conversationHistory.add(message);
-        conversationLedger.appendMessage("react", "agent", source, message);
+        appendDeliveryAndLedger(message, message, source);
+    }
+
+    /**
+     * 历史与账本的唯一写入口。delivery 进 conversationHistory（下一轮真正发给模型的），
+     * ledger 进账本（可以比 delivery 多带 reasoning）。已作废那一轮的写入整条丢弃，两边都不落。
+     */
+    private void appendDeliveryAndLedger(LlmClient.Message delivery, LlmClient.Message ledger, String source) {
+        synchronized (historyLock) {
+            if (isStaleRunLocked()) {
+                log.info("Dropping history write from an abandoned ReAct run: source={}", source);
+                return;
+            }
+            conversationHistory.add(delivery);
+            conversationLedger.appendMessage("react", "agent", source, ledger);
+        }
+    }
+
+    /** 用压缩后的副本整份替换历史；这一轮已作废时什么都不做并返回 false。 */
+    private boolean replaceHistoryIfCurrent(List<LlmClient.Message> replacement) {
+        synchronized (historyLock) {
+            if (isStaleRunLocked()) {
+                log.info("Dropping history compaction from an abandoned ReAct run");
+                return false;
+            }
+            conversationHistory.clear();
+            conversationHistory.addAll(replacement);
+            return true;
+        }
+    }
+
+    private boolean isStaleRunLocked() {
+        Long generation = runGeneration.get();
+        return generation != null && generation != historyGeneration;
+    }
+
+    private long beginRun() {
+        synchronized (historyLock) {
+            if (runInFlight) {
+                // 上一轮取消后线程还没退出，调用方也没有作废它（TUI、微信取消时都不等）。
+                // 在这里收拾：不然这一轮的请求带着「调用发出、结果没写」的半截历史，直接 400。
+                log.warn("Previous ReAct run still in flight when a new run started; sealing it as interrupted");
+                sealInterruptedTurnLocked();
+            }
+            runInFlight = true;
+            return ++historyGeneration;
+        }
+    }
+
+    private void endRun(long generation) {
+        synchronized (historyLock) {
+            if (historyGeneration == generation) {
+                runInFlight = false;
+            }
+        }
+    }
+
+    private void invalidateInFlightRunLocked() {
+        historyGeneration++;
+        runInFlight = false;
+    }
+
+    /**
+     * 取消后等不到工作线程退出时由调用方调用：作废这一轮，并把历史收拾成能继续用的样子。
+     * 作废之后，旧线程醒来写的任何东西都会被丢弃；没有这一轮在跑时什么都不做。
+     */
+    public void abandonInterruptedRun() {
+        synchronized (historyLock) {
+            if (!runInFlight) {
+                return;
+            }
+            log.info("Abandoning interrupted ReAct run; later writes from its worker thread will be dropped");
+            invalidateInFlightRunLocked();
+            sealInterruptedTurnLocked();
+        }
+    }
+
+    /** 工作线程自己在取消检查点收尾用；这一轮已被作废时，收尾已经由作废方做过了。 */
+    private void sealInterruptedTurn() {
+        synchronized (historyLock) {
+            if (isStaleRunLocked()) {
+                return;
+            }
+            sealInterruptedTurnLocked();
+        }
+    }
+
+    /**
+     * 把被中断的这一轮收成合法的历史。
+     *
+     * <p>先给没有结果的工具调用各补一条结果：接口要求每个调用后面紧跟它的结果，少一条，
+     * 下一次请求在到达模型之前就被拒（400）。再追加一条中断标记，让模型知道上一轮是被用户叫停的，
+     * 而不是没回答或已经做完。重复调用不会叠出第二条标记。</p>
+     */
+    private void sealInterruptedTurnLocked() {
+        List<String> missing = toolCallIdsWithoutResults();
+        for (String toolCallId : missing) {
+            appendConversationMessage(LlmClient.Message.tool(toolCallId, ABANDONED_TOOL_RESULT), "interrupt_tool_result");
+        }
+        LlmClient.Message last = conversationHistory.isEmpty() ? null : conversationHistory.get(conversationHistory.size() - 1);
+        if (last != null && "user".equals(last.role())
+                && (INTERRUPT_MARKER.equals(last.content()) || INTERRUPT_MARKER_DURING_TOOLS.equals(last.content()))) {
+            return;
+        }
+        boolean duringTools = !missing.isEmpty() || (last != null && "tool".equals(last.role()));
+        appendConversationMessage(
+                LlmClient.Message.user(duringTools ? INTERRUPT_MARKER_DURING_TOOLS : INTERRUPT_MARKER),
+                "user_interrupt");
+    }
+
+    /** 最后一条带工具调用的 assistant 消息里，后面还没有对应结果的调用 id（保持原顺序）。 */
+    private List<String> toolCallIdsWithoutResults() {
+        for (int i = conversationHistory.size() - 1; i >= 0; i--) {
+            LlmClient.Message message = conversationHistory.get(i);
+            if (!"assistant".equals(message.role()) || message.toolCalls() == null || message.toolCalls().isEmpty()) {
+                continue;
+            }
+            java.util.Set<String> answered = new java.util.HashSet<>();
+            for (int j = i + 1; j < conversationHistory.size(); j++) {
+                LlmClient.Message later = conversationHistory.get(j);
+                if ("tool".equals(later.role()) && later.toolCallId() != null) {
+                    answered.add(later.toolCallId());
+                }
+            }
+            List<String> missing = new ArrayList<>();
+            for (LlmClient.ToolCall call : message.toolCalls()) {
+                if (call.id() != null && !answered.contains(call.id())) {
+                    missing.add(call.id());
+                }
+            }
+            return missing;
+        }
+        return List.of();
     }
 
     private void recordCompaction(String source, int beforeMessages, long beforeTokens) {

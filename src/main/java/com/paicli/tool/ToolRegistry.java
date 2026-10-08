@@ -68,6 +68,12 @@ public class ToolRegistry {
     private static final int DEFAULT_TOOL_BATCH_TIMEOUT_SECONDS = 90;
     private static final int MAX_PARALLEL_TOOLS = 4;
     private static final int MAX_COMMAND_OUTPUT_CHARS = 8_000;
+    /**
+     * 命令输出超长时保留开头和结尾，丢中间。报错、测试汇总、堆栈多在最后——只留开头的话，
+     * 像 mvn test 失败这种输出，模型恰好看不到失败的是哪条。结尾分得多也是这个原因。
+     */
+    static final int COMMAND_OUTPUT_HEAD_CHARS = 2_000;
+    static final int COMMAND_OUTPUT_TAIL_CHARS = MAX_COMMAND_OUTPUT_CHARS - COMMAND_OUTPUT_HEAD_CHARS;
     private static final int MAX_READ_FILE_LINES = 2_000;
     /**
      * read_file 单次结果的字符预算。行数上限管不住单行极长的文件
@@ -1683,25 +1689,60 @@ public class ToolRegistry {
     }
 
     private String readProcessOutput(Process process) throws Exception {
-        StringBuilder output = new StringBuilder();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (output.length() < MAX_COMMAND_OUTPUT_CHARS) {
-                    int remaining = MAX_COMMAND_OUTPUT_CHARS - output.length();
-                    if (line.length() > remaining) {
-                        output.append(line, 0, remaining);
-                    } else {
-                        output.append(line);
-                    }
-                    output.append("\n");
+            return keepHeadAndTail(reader, COMMAND_OUTPUT_HEAD_CHARS, COMMAND_OUTPUT_TAIL_CHARS);
+        }
+    }
+
+    /**
+     * 读完全部输出，超出 head + tail 时只保留开头 headChars 和结尾 tailChars，中间换成省略说明。
+     *
+     * <p>超出部分也要读到 EOF：不读的话子进程写满管道就会卡住，一直等到命令超时。
+     * 结尾用滚动缓冲，内存只和 tailChars 有关，和输出总长无关。</p>
+     *
+     * <p>两头都尽量切在换行处，避免半行；单行超长（没有换行）时按字符硬切。</p>
+     */
+    static String keepHeadAndTail(BufferedReader reader, int headChars, int tailChars) throws IOException {
+        StringBuilder head = new StringBuilder();
+        StringBuilder tail = new StringBuilder();
+        long totalChars = 0;
+        String line;
+        while ((line = reader.readLine()) != null) {
+            String chunk = line + "\n";
+            totalChars += chunk.length();
+            int room = headChars - head.length();
+            if (room > 0) {
+                if (chunk.length() <= room) {
+                    head.append(chunk);
+                    continue;
                 }
+                head.append(chunk, 0, room);
+                chunk = chunk.substring(room);
+            }
+            tail.append(chunk);
+            if (tail.length() > tailChars * 2) {
+                tail.delete(0, tail.length() - tailChars);
             }
         }
-        if (output.length() >= MAX_COMMAND_OUTPUT_CHARS) {
-            return output.substring(0, MAX_COMMAND_OUTPUT_CHARS) + "\n...(输出已截断)";
+        if (totalChars <= (long) headChars + tailChars) {
+            return head.append(tail).toString();
         }
-        return output.toString();
+
+        String headText = head.toString();
+        int lastHeadNewline = headText.lastIndexOf('\n');
+        if (lastHeadNewline >= 0) {
+            headText = headText.substring(0, lastHeadNewline + 1);
+        }
+        String tailText = tail.length() > tailChars ? tail.substring(tail.length() - tailChars) : tail.toString();
+        int firstTailNewline = tailText.indexOf('\n');
+        if (firstTailNewline >= 0 && firstTailNewline < tailText.length() - 1) {
+            tailText = tailText.substring(firstTailNewline + 1);
+        }
+        long omitted = totalChars - headText.length() - tailText.length();
+        return headText
+                + "\n...(中间省略 " + omitted + " 字符，完整输出共 " + totalChars
+                + " 字符。需要中间部分时，用 grep / sed 等缩小范围后重新执行)...\n\n"
+                + tailText;
     }
 
     private String getCommandOutput(Future<String> outputFuture) throws Exception {

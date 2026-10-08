@@ -159,6 +159,31 @@ class ConversationLedgerTest {
     }
 
     /**
+     * 带着中断标志的线程也能写进账本，写完中断标志原样保留。
+     * 取消路径正是在被中断的工作线程上补工具结果和中断标记的；FileChannel 是可中断通道，
+     * 不处理的话这几条会抛 ClosedByInterruptException 丢掉，账本只剩调用没有结果，/resume 之后第一次请求就 400。
+     */
+    @Test
+    void appendsFromAnInterruptedThreadAndKeepsItsInterruptFlag(@TempDir Path tempDir) throws Exception {
+        ConversationLedger ledger =
+                ConversationLedger.open(tempDir.resolve("history"), "interrupted-session");
+        boolean[] stillInterrupted = new boolean[1];
+        Thread writer = new Thread(() -> {
+            Thread.currentThread().interrupt();
+            ledger.appendMessage("react", "agent", "user_interrupt", LlmClient.Message.user("[用户中断了本次请求]"));
+            stillInterrupted[0] = Thread.currentThread().isInterrupted();
+        });
+
+        writer.start();
+        writer.join();
+
+        List<ConversationLedger.Entry> entries = ledger.readAll();
+        assertEquals(1, entries.size(), "被中断的线程写入的那一条不能丢");
+        assertEquals("user_interrupt", entries.get(0).source());
+        assertTrue(stillInterrupted[0], "写完要把中断标志还回去，调用方靠它判断取消");
+    }
+
+    /**
      * 重开已有会话时序号继续递增，不从头开始。
      */
     @Test

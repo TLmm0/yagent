@@ -213,8 +213,8 @@ public class PlanExecuteAgent {
         int trigger = memoryManager.getContextProfile().compressionTriggerTokens();
         int beforeMessages = messages.size();
         try {
-            boolean compacted = historyCompactor.compactIfNeeded(messages, trigger);
-            if (compacted) {
+            ConversationHistoryCompactor.Outcome outcome = historyCompactor.compactWhenNeeded(messages, trigger);
+            if (outcome.changed()) {
                 conversationLedger.appendEvent(
                         "compaction",
                         "plan",
@@ -224,7 +224,7 @@ public class PlanExecuteAgent {
                                 "beforeMessages", beforeMessages,
                                 "afterMessages", messages.size()));
                 if (out != null) {
-                    out.println("📦 上下文接近窗口上限，已把早期对话压缩为摘要后继续。");
+                    out.println("📦 上下文接近窗口上限，" + outcome.describe() + "。");
                 }
             }
         } catch (Exception e) {

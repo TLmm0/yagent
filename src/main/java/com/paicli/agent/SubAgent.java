@@ -148,8 +148,9 @@ public class SubAgent {
         if (profile == null) return;
         int beforeMessages = conversationHistory.size();
         try {
-            boolean compacted = historyCompactor.compactIfNeeded(conversationHistory, profile.compressionTriggerTokens());
-            if (compacted) {
+            ConversationHistoryCompactor.Outcome outcome =
+                    historyCompactor.compactWhenNeeded(conversationHistory, profile.compressionTriggerTokens());
+            if (outcome.changed()) {
                 conversationLedger.appendEvent(
                         "compaction",
                         "subagent",
@@ -159,7 +160,7 @@ public class SubAgent {
                                 "beforeMessages", beforeMessages,
                                 "afterMessages", conversationHistory.size()));
                 if (out != null) {
-                    out.println("📦 [" + name + "] 上下文接近窗口上限，已把早期对话压缩为摘要后继续。");
+                    out.println("📦 [" + name + "] 上下文接近窗口上限，" + outcome.describe() + "。");
                 }
             }
         } catch (Exception e) {

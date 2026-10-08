@@ -20,10 +20,12 @@ import java.util.Locale;
  * 副本——记事本连同 ContextCompressor 已于 2026-09-07 删除。
  *
  * 算法：
- * 1. 估算 conversationHistory 当前 token，未达 trigger 直接返回 false
- * 2. 找出所有 user message 的索引；保留最近 retainRecentRounds 个 user 起算的尾部
- * 3. 把开头的 system 之后、splitIdx 之前的全部消息喂给 LLM 摘要
- * 4. 重建：[开头的全部 system] + [摘要区里捞出来的 system] +
+ * 1. 估算 conversationHistory 当前 token，未达 trigger 直接返回
+ * 2. 先把最近 3 步之前、超过 4000 字符的工具结果裁成「开头 + 省略说明 + 结尾」（不调模型）；
+ *    裁完降到 trigger 以下就到此为止，不做摘要
+ * 3. 找出所有 user message 的索引；保留最近 retainRecentRounds 个 user 起算的尾部
+ * 4. 把开头的 system 之后、splitIdx 之前的全部消息喂给 LLM 摘要（其中的工具结果每条只截一小段）
+ * 5. 重建：[开头的全部 system] + [摘要区里捞出来的 system] +
  *         [user("[已压缩的历史对话摘要]\n" + summary)] +
  *         [assistant("好的，已了解上下文。请继续。")] + [尾部保留消息]
  *
@@ -40,6 +42,23 @@ public class ConversationHistoryCompactor {
 
     private static final int DEFAULT_RETAIN_RECENT_ROUNDS = 3;
     private static final int MAX_SUMMARY_INPUT_CHARS = 60_000;
+
+    /**
+     * 压缩前先裁较早的大工具结果，最近这几步（一步 = 一次模型调用和它发起的那批工具）的结果原样不动。
+     * 按步数而不是按用户消息数：一个长任务往往只有一条用户消息，按用户消息数会把整个任务都算成「最近」，
+     * 一条都裁不到，而长任务恰恰是最需要裁的时候。
+     */
+    static final int PRUNE_KEEP_RECENT_TOOL_STEPS = 3;
+    /** 超过这个长度的较早工具结果才裁；裁完的长度一定小于它，所以重复裁不会再变。 */
+    static final int PRUNE_THRESHOLD_CHARS = 4_000;
+    static final int PRUNE_HEAD_CHARS = 2_000;
+    static final int PRUNE_TAIL_CHARS = 1_000;
+    /**
+     * 拼摘要原文时每条工具结果只截一小段。摘要只需要「调了什么、核心结果是什么」；原文全拼进去，
+     * 读文件的结果会把 MAX_SUMMARY_INPUT_CHARS 占满，后面用户说的约束被截掉（实测过）。
+     */
+    static final int SUMMARY_TOOL_RESULT_HEAD_CHARS = 800;
+    static final int SUMMARY_TOOL_RESULT_TAIL_CHARS = 400;
 
     private static final String SUMMARY_PROMPT = """
             请把下面的对话历史压缩成简明摘要，保留：
@@ -73,13 +92,40 @@ public class ConversationHistoryCompactor {
     }
 
     /**
+     * 一次压缩实际做了什么。裁剪不调模型、对话原样还在；摘要会丢细节。给用户的提示要分开说。
+     */
+    public record Outcome(int prunedToolResults, boolean summarized) {
+        static final Outcome NONE = new Outcome(0, false);
+
+        public boolean changed() {
+            return prunedToolResults > 0 || summarized;
+        }
+
+        /** 接在「上下文接近窗口上限，」后面的那半句。 */
+        public String describe() {
+            if (summarized && prunedToolResults > 0) {
+                return "已裁剪 " + prunedToolResults + " 条较早的工具结果，并把早期对话压缩为摘要后继续";
+            }
+            if (summarized) {
+                return "已把早期对话压缩为摘要后继续";
+            }
+            return "已裁剪 " + prunedToolResults + " 条较早的工具结果后继续，对话没有压缩成摘要";
+        }
+    }
+
+    /**
      * 评估并按需压缩 history，原地修改。
      *
      * @param history       Agent 主循环的 conversationHistory，调用结束后可能被替换为更短列表
      * @param triggerTokens 触发压缩的 token 阈值（通常是 ContextProfile.compressionTriggerTokens()）
-     * @return 是否真的压缩了
+     * @return 是否改动了 history（裁剪或摘要）
      */
     public boolean compactIfNeeded(List<LlmClient.Message> history, int triggerTokens) {
+        return compactWhenNeeded(history, triggerTokens).changed();
+    }
+
+    /** 同 {@link #compactIfNeeded}，但返回具体做了什么，调用方据此给用户准确的提示。 */
+    public Outcome compactWhenNeeded(List<LlmClient.Message> history, int triggerTokens) {
         return compact(history, triggerTokens, false, retainRecentRounds);
     }
 
@@ -87,16 +133,81 @@ public class ConversationHistoryCompactor {
      * 手动压缩 history，跳过 token 阈值判断，但仍保留最近轮次和 user 边界切割保护。
      *
      * @param history Agent 主循环的 conversationHistory，调用结束后可能被替换为更短列表
-     * @return 是否真的压缩了
+     * @return 是否改动了 history（裁剪或摘要）
      */
     public boolean compactNow(List<LlmClient.Message> history) {
-        return compact(history, 0, true, 1);
+        return compact(history, 0, true, 1).changed();
     }
 
-    private boolean compact(List<LlmClient.Message> history, int triggerTokens, boolean force, int retainRounds) {
-        if (history == null || history.isEmpty()) return false;
+    private Outcome compact(List<LlmClient.Message> history, int triggerTokens, boolean force, int retainRounds) {
+        if (history == null || history.isEmpty()) return Outcome.NONE;
         int currentTokens = TokenBudget.estimateMessagesTokens(history);
-        if (!force && currentTokens < triggerTokens) return false;
+        if (!force && currentTokens < triggerTokens) return Outcome.NONE;
+
+        // 先裁较早的大工具结果：不调模型、几乎没有成本，裁完常常就降到阈值以下，不必再做一次有损的摘要。
+        // 只在超阈值时才裁：改动历史会让提示词缓存从改动处失效，平时不能动。
+        int pruned = pruneOldToolResults(history);
+        if (pruned > 0) {
+            int afterPrune = TokenBudget.estimateMessagesTokens(history);
+            log.info("pruned {} older tool result(s) before compaction: tokens {} -> {}",
+                    pruned, currentTokens, afterPrune);
+            if (!force && afterPrune < triggerTokens) {
+                return new Outcome(pruned, false);
+            }
+        }
+        return new Outcome(pruned, summarizeOldRounds(history, retainRounds));
+    }
+
+    /**
+     * 把最近 {@link #PRUNE_KEEP_RECENT_TOOL_STEPS} 步之前、超过阈值的工具结果裁成「开头 + 省略说明 + 结尾」，原地修改。
+     *
+     * <p>只改结果正文：工具调用、调用 id、消息条数和顺序都不动，调用和结果仍然成对——
+     * 拆开或删掉调用，下一次请求会被接口拒绝。完整原文还在会话账本里。</p>
+     *
+     * @return 裁了几条
+     */
+    static int pruneOldToolResults(List<LlmClient.Message> history) {
+        int pruned = 0;
+        int newerToolSteps = 0;
+        for (int i = history.size() - 1; i >= 0; i--) {
+            LlmClient.Message message = history.get(i);
+            if ("assistant".equals(message.role()) && message.toolCalls() != null && !message.toolCalls().isEmpty()) {
+                newerToolSteps++;
+                continue;
+            }
+            if (!"tool".equals(message.role()) || newerToolSteps < PRUNE_KEEP_RECENT_TOOL_STEPS) {
+                continue;
+            }
+            String content = message.content();
+            if (content == null || content.length() <= PRUNE_THRESHOLD_CHARS
+                    || (message.contentParts() != null && !message.contentParts().isEmpty())) {
+                continue;
+            }
+            String kept = headAndTail(content, PRUNE_HEAD_CHARS, PRUNE_TAIL_CHARS,
+                    "这条较早的工具结果已裁剪", "需要完整内容时重新调用工具获取");
+            history.set(i, new LlmClient.Message(message.role(), kept, message.reasoningContent(),
+                    message.toolCalls(), message.toolCallId(), message.contentParts()));
+            pruned++;
+        }
+        return pruned;
+    }
+
+    /** 保留开头和结尾、中间换成省略说明。按码点切，不把 emoji 这类字符劈成两半。 */
+    static String headAndTail(String text, int headChars, int tailChars, String label, String hint) {
+        int total = text.codePointCount(0, text.length());
+        if (total <= headChars + tailChars) {
+            return text;
+        }
+        int headEnd = text.offsetByCodePoints(0, headChars);
+        int tailStart = text.offsetByCodePoints(0, total - tailChars);
+        return text.substring(0, headEnd)
+                + "\n\n...(" + label + "：省略中间 " + (total - headChars - tailChars) + " 字符，原文共 " + total
+                + " 字符" + (hint == null ? "" : "；" + hint) + ")...\n\n"
+                + text.substring(tailStart);
+    }
+
+    private boolean summarizeOldRounds(List<LlmClient.Message> history, int retainRounds) {
+        int currentTokens = TokenBudget.estimateMessagesTokens(history);
 
         // 数出开头连续的 system 消息，而不是只看 index 0。
         // 只看 index 0 的话：前面被插入任何一条非 system 消息，systemEnd 就变成 0，
@@ -221,7 +332,11 @@ public class ConversationHistoryCompactor {
         for (LlmClient.Message m : messages) {
             sb.append(m.role().toUpperCase(Locale.ROOT)).append(": ");
             if (m.content() != null) {
-                sb.append(m.content());
+                // 工具结果只截一小段：用户和模型说的话原样保留，不能被大段文件内容挤出输入上限。
+                sb.append("tool".equals(m.role())
+                        ? headAndTail(m.content(), SUMMARY_TOOL_RESULT_HEAD_CHARS, SUMMARY_TOOL_RESULT_TAIL_CHARS,
+                                "工具结果已截取", null)
+                        : m.content());
             }
             if (m.toolCalls() != null) {
                 for (LlmClient.ToolCall tc : m.toolCalls()) {

@@ -886,7 +886,8 @@ public class Main {
                 renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, snapshotMode));
                 String response = runWithCancelSupport(terminal,
                         ui,
-                        () -> snapshotService.runTurn(snapshotMode, taskInput, runTask::call));
+                        () -> snapshotService.runTurn(snapshotMode, taskInput, runTask::call),
+                        reactAgent::abandonInterruptedRun);
                 if (!"react".equals(snapshotMode)) {
                     renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, "idle"));
                 }
@@ -1184,7 +1185,20 @@ public class Main {
         return TerminalMarkdownRenderer.render(markdown, terminalColumns);
     }
 
+    /** ESC 之后等工作线程真正停下的上限。等不到就作废这一轮，旧线程之后的写入一律丢弃。 */
+    static final Duration CANCEL_WAIT = Duration.ofSeconds(3);
+    /** 超过这么久还没停才提示「正在等待」；多数取消几毫秒就结束，不必多打一行。 */
+    private static final Duration CANCEL_WAIT_NOTICE_AFTER = Duration.ofMillis(500);
+
     private static String runWithCancelSupport(Terminal terminal, PrintStream out, Callable<String> task) {
+        return runWithCancelSupport(terminal, out, task, () -> { });
+    }
+
+    /**
+     * @param onAbandon ESC 之后等不到工作线程停下时调用：作废这一轮，并把对话历史收拾成能继续用的样子
+     */
+    static String runWithCancelSupport(Terminal terminal, PrintStream out, Callable<String> task,
+                                       Runnable onAbandon) {
         CancellationToken token = CancellationContext.startRun();
         ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
             Thread thread = new Thread(r, "paicli-agent-runner");
@@ -1207,7 +1221,17 @@ public class Main {
                     token.cancel();
                     future.cancel(true);
                     executor.shutdownNow();
-                    return "⏹️ 已请求取消当前任务。";
+                    // 先等工作线程真正停下再回提示符：它可能还要往对话历史里写最后几笔，
+                    // 提示符一出来用户就能发下一句，两边同时写同一份历史会把顺序写乱。
+                    boolean stopped = awaitStopped(executor, CANCEL_WAIT, CANCEL_WAIT_NOTICE_AFTER, out);
+                    // 等待期间没人读终端，用户以为 ESC 没生效又连按的那几下会留在输入缓冲里，
+                    // 下一个任务一开始就会读到它，刚开始就被取消。
+                    discardPendingInput(terminal);
+                    if (stopped) {
+                        return "⏹️ 已取消当前任务。";
+                    }
+                    onAbandon.run();
+                    return "⏹️ 已取消当前任务。还没停下的操作会在后台结束，它的结果不再写进对话。";
                 }
                 try {
                     return future.get(150, TimeUnit.MILLISECONDS);
@@ -1222,6 +1246,8 @@ public class Main {
             Thread.currentThread().interrupt();
             token.cancel();
             future.cancel(true);
+            // 主线程自己被中断，没法再等工作线程，直接作废这一轮。
+            onAbandon.run();
             return "⏹️ 已取消当前任务。";
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
@@ -1236,6 +1262,46 @@ public class Main {
             }
             CancellationContext.clear(token);
             executor.shutdownNow();
+        }
+    }
+
+    /** 丢掉终端里已经敲下、还没被读走的按键。和任务运行期间丢弃非 ESC 输入是同一个约定。 */
+    static void discardPendingInput(Terminal terminal) {
+        if (terminal == null) {
+            return;
+        }
+        try {
+            NonBlockingReader reader = terminal.reader();
+            while (true) {
+                int next = reader.read(1);
+                if (next == NonBlockingReader.READ_EXPIRED || next < 0) {
+                    return;
+                }
+            }
+        } catch (Exception ignored) {
+            // best-effort：丢不掉也不能影响取消本身。
+        }
+    }
+
+    /**
+     * 等 executor 里的任务真正结束。超过 noticeAfter 还没结束就打一行提示，免得用户以为 ESC 没生效又连按。
+     *
+     * @return maxWait 内结束返回 true
+     */
+    static boolean awaitStopped(ExecutorService executor, Duration maxWait, Duration noticeAfter, PrintStream out) {
+        long maxMillis = Math.max(0, maxWait.toMillis());
+        long noticeMillis = Math.min(Math.max(0, noticeAfter.toMillis()), maxMillis);
+        try {
+            if (executor.awaitTermination(noticeMillis, TimeUnit.MILLISECONDS)) {
+                return true;
+            }
+            if (out != null) {
+                out.println("⏳ 正在等待当前操作停止（最多 " + maxWait.toSeconds() + " 秒）…");
+            }
+            return executor.awaitTermination(maxMillis - noticeMillis, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 

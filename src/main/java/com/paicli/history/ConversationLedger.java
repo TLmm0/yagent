@@ -189,6 +189,10 @@ public final class ConversationLedger {
                 message,
                 metadata
         );
+        // 取消路径会在已经被中断的线程上写账本（补的工具结果、中断标记）。FileChannel 是可中断通道，
+        // 线程带着中断标志写入会直接抛 ClosedByInterruptException，这一条就丢了——账本里只剩调用没有结果，
+        // /resume 恢复出来的历史第一次请求就 400。写之前摘掉中断标志，写完原样还回去。
+        boolean interrupted = Thread.interrupted();
         try {
             byte[] json = MAPPER.writeValueAsBytes(entry);
             ByteBuffer buffer = ByteBuffer.allocate(json.length + 1);
@@ -205,6 +209,10 @@ public final class ConversationLedger {
         } catch (IOException e) {
             log.error("Failed to append conversation ledger event: session={}, sequence={}, event={}",
                     sessionId, sequence, event, e);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 

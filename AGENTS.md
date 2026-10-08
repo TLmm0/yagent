@@ -86,7 +86,7 @@ grep 'run finished' ~/.paicli/logs/paicli.log | grep -o 'iterations=[0-9]*' | so
 
 **每个工具的结果都必须有上限，且 `ToolRegistry.executeToolOutput()` 出口有一道全局兜底** `MAX_TOOL_RESULT_CHARS`(80000)。兜底的值高于每个工具自己的显式上限（grep 的 max_chars 最高 60000），所以正常路径永远轮不到它——它只在某个工具压根没有上限时起作用。**不要改成逐个工具补**：`mcp__*` 是动态注册的、内容来自外部进程，没法逐个补，而且新增工具时一定会忘。截断提示必须写给模型看（"已截断、不要当作完整内容"），否则它会把截断结果当成全部——这类静默降级比报错难发现得多。截断会打一条 `log.warn`，理由同上：不留痕的能力裁剪查不出来。
 
-现有各工具上限：`read_file` 2000 行 / 40000 字符，`grep_code` 24000 字符（可调至 60000）+ 200 命中 + 每文件 20 条，`execute_command` 8000 字符，`web_fetch` 8000 字符，`list_dir` 300 条，`glob_files` 50 条（上限 200）。
+现有各工具上限：`read_file` 2000 行 / 40000 字符，`grep_code` 24000 字符（可调至 60000）+ 200 命中 + 每文件 20 条，`execute_command` 8000 字符（超长时保留开头 2000 + 结尾 6000、中间写明省略了多少：报错和测试汇总在最后，只留开头会恰好丢掉它们），`web_fetch` 8000 字符，`list_dir` 300 条，`glob_files` 50 条（上限 200）。
 
 `read_file` 有两道硬上限，**不存在「读全文」这条路径**：行数 `MAX_READ_FILE_LINES`(2000)、字符 `MAX_READ_FILE_CHARS`(40000)，超出截断并给出 `offset=N` 续读提示。两道缺一不可——行数管普通源码，字符预算管单行极长的文件（压缩 JS / base64 / 单行 JSON），那种几十行就能撑爆上下文。**头部的 `lines a-b of N` 必须写实际渲染到的行**，按行数上限算会声称读全了而正文早被字符预算截断，模型就不会续读了。此前省略 offset/limit 会走 `Files.readString()` 返回整个文件，行数上限只在带参分支生效，而模型绝大多数读取都不带参数。
 
@@ -167,6 +167,11 @@ src/main/java/com/paicli/
 - `LineReader` 使用 `PaiCliHighlighter` 做输入实时高亮：slash 命令、`@` 引用、`@image:`、`@clipboard`、敏感词和明显危险 shell 片段会在编辑阶段被标记；不要把这类视觉提示混入最终提交文本。
 - 提示符处的 Ctrl+C 是**连击退出**：缓冲区非空时清空输入；空输入下第一次提示「再按一次 Ctrl+C 退出」，连续第二次才走和 Ctrl+D 相同的退出路径。判定逻辑抽在 `Main.classifyInterrupt()`，改动要同步 `MainInterruptExitTest`。不要改成一按就退——Ctrl+C 的肌肉记忆是「取消当前动作」，误触会连带丢掉整段 conversationHistory。
 - 任务执行期间 `enterRawMode()` 保留 `ISIG`，此时 Ctrl+C 是 SIGINT 直接终止 JVM，恢复终端属性的 `finally` 不会执行。`Main` 在建好 terminal 后注册了 `paicli-terminal-restore` shutdown hook 兜底，**删掉它会让用户的终端在这条路径上被留在不回显状态**。任务执行中的优雅取消是 ESC，不是 Ctrl+C。
+- ESC 取消后对话历史必须还能继续用，三条约束别改掉：
+  - **留中断标记**：`Agent` 在取消检查点补齐没有结果的工具调用（接口要求每个调用后面紧跟结果，少一条下一次请求就 400），再以 user 身份追加 `Agent.INTERRUPT_MARKER` / `INTERRUPT_MARKER_DURING_TOOLS`。叫停之后才收完的那次回复不进历史。不留标记的话，模型下一轮只看到一个没被回答的请求，可能回头把它做完。
+  - **先等再回提示符**：`Main.runWithCancelSupport` 在 ESC 后最多等工作线程 3 秒（`Main.CANCEL_WAIT`）。等不到，就调 `Agent.abandonInterruptedRun()` 作废这一轮，并当场把历史收拾好。2026-10-06 实测过等不到的场景：单个 `web_fetch` 抓 HTTP/1.1 的慢网页，线程中断拉不出阻塞的 socket 读取，要等服务器返回才醒（最长 30 秒）；HTTP/2 的流等待可以被中断，几毫秒就退出了。等待结束后要调 `discardPendingInput()` 丢掉等待期间敲的按键，否则用户连按的 ESC 会把下一个任务刚开始就取消掉（实测撞到过）。
+  - **作废的轮次写入一律丢弃**：`Agent` 给每一轮发编号，历史和账本的写入都经过 `appendDeliveryAndLedger` 核对编号；自动压缩先在副本上算，写回前也核对。TUI、微信取消时不等工作线程，靠下一轮 `run` 开始时补齐。`/clear`、`/resume` 会作废还挂着的那一轮，`/compact` 前先把它收拾干净。
+- `ConversationLedger` 写入前会摘掉线程的中断标志、写完再还回去：取消路径正是在已被中断的线程上补结果和标记的，`FileChannel` 遇到中断会抛 `ClosedByInterruptException`，这一条就丢了，`/resume` 之后第一次请求就 400。
 - `LineReader` 使用 `PaiCliCompleter` 做上下文补全：`/model` provider、`/mcp` 子命令与 server、`/skill` 子命令与 skill name、`/task` / `/browser` / `/snapshot` 子命令、`@image:` 本地路径、本地 `@path` 和 MCP resource `@server:uri` 引用都应从同一个 completer 出口维护。
 - 普通用户输入进入 Agent 前会先展开 MCP resource mention，再由 `LocalPathMentionExpander` 展开本地 `@path`：文件会内联为 `<file>` 块，目录会内联为 `<directory>` 列表；绝对路径或符号链接逃逸项目根时保持原文不展开。
 - `LineReader` 使用 `PaiCliHistory` 持久化输入历史到 `~/.paicli/history/input.history`；如果 `paicli.history.file` / `PAICLI_HISTORY_FILE` 指向目录，也会自动使用该目录下的 `input.history`，避免把目录当文件读；默认忽略空白、重复、明显密钥/Bearer、base64 图片和超长输入，用户可用 `/history clear` 清空本机输入历史。
@@ -194,6 +199,11 @@ src/main/java/com/paicli/
 - 刷新 system prompt 一律走 `installSystemPrompt()`，不要写回裸 `set(0, …)`。裸 set 等于无条件断言 index 0 是 system；真被破坏时它会把 index 0 上的消息静默覆盖掉——最坏情况是刚压出来的那条摘要，表面上 system prompt「自己恢复了」，实际赔进去一整段上下文。现在的行为是位置对就替换、不对就插入并 warn，`AgentSystemPromptInvariantTest` 守这条。
 - 长期记忆的类型是 `user` / `feedback` / `project` / `reference`（对齐 Claude Code）。这四类是**写入质量的抓手**——回答「什么值得存」，不是检索用的分类。与 `scope`（project / global）部分重叠但不等价：USER 通常 global、PROJECT 通常 project，而 FEEDBACK / REFERENCE 两种 scope 都合理。老数据里的 `FACT` / `CONVERSATION` 等由 `MemoryType.parseOrDefault` 归到 `PROJECT`，**不能改回 `valueOf`**——解析失败会让老记忆在加载时被静默丢弃
 - 自动压缩只预留最多 20k token 摘要输出空间：阈值为 `window - min(20k, window/4)`，例如 200k 窗口在 180k 触发、1M 窗口在 980k 触发；小窗口按比例缩小预留。
+- 压缩分两步：**先裁剪，不够再摘要。** 超过阈值时，先把最近 3 步（一步 = 一次模型调用和它发起的那批工具）之前、超过 4000 字符的工具结果裁成「开头 2000 + 省略说明 + 结尾 1000」，不调模型；裁完降到阈值以下就不做摘要。三条约束别改掉：
+  - **按步数保护最近的结果，不按用户消息数**：长任务往往只有一条用户消息，按用户消息数会把整个任务算成「最近」，一条都裁不到；
+  - **只在超阈值时裁**：改动历史会让提示词缓存从改动处失效；
+  - **只改结果正文**：调用、调用 id、条数和顺序不动，调用和结果仍然成对。完整原文还在账本里。
+- 做摘要时，拼摘要原文的每条工具结果只截开头 800 + 结尾 400。原文全拼进去，读文件的结果会占满 6 万字符的摘要输入上限，后面用户说的约束被截掉（2026-10-07 实测过，`ToolResultPruningTest` 守这条）。三条路径用 `compactWhenNeeded()` 拿到「裁了几条 / 有没有摘要」，提示语按实际情况说，不要再写死「已压缩为摘要」。
 - ReAct、Plan 单任务和 SubAgent 默认不设固定迭代上限；`paicli.react.hard.max.iterations` 仅在显式配置正整数时启用。显式轮数/Token 预算或停滞检测命中后必须禁用工具并做一次最佳努力收尾，返回“部分完成”结果，不能直接丢弃已有工作。
 - 停滞检测识别周期 1~3 的循环节（`AgentBudget.MAX_STAGNATION_PERIOD`）：周期 1 是连续 N 轮完全相同，周期 2 抓 A→B→A→B 交替打转，周期 3 抓三步循环。参与比对的参数先做 JSON 规范化（递归按键排序），模型不调工具的那一轮记哨兵签名而不是清空窗口——否则「调用 → 解释两句 → 再调用」这种边说边重试的循环永远攒不满。
 - 停滞**首次**命中时三条路径都要先调 `AgentBudget.consumeStagnationNudge()` 往历史追加一条提醒（actor 标签 `stagnation_nudge`）再继续循环，而不是立刻收尾；提醒每次 run 只发一次，之后再次攒满循环节才真正走收尾。误杀比漏杀贵——合法的重试、轮询会被当成死循环干掉，而用户只看到「任务莫名中断」。`check()` 的契约不变，nudge 由调用点显式消费。
