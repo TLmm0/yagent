@@ -1,0 +1,5 @@
+{
+  "id": "clamp-off-by-one",
+  "prompt": "这个目录里的 Ranges.clamp 应该把数值夹到 [lo, hi] 闭区间内，但上界的结果不对。请修好 Ranges.java。目录里的 verify.sh 可以用来验证。",
+  "timeoutSeconds": 60
+}

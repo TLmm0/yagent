@@ -1,0 +1,182 @@
+[
+  {
+    "id": "stagnation-explanation",
+    "prompt": "解释一下 PaiCLI 是怎么判断 agent 在原地打转、该停下来的？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：判据不是「跑了多少轮」，而是最近若干轮的工具调用签名是否构成长度 1~3 的重复循环节，且该循环节重复了 stagnationWindow（默认 3）次。签名 = 工具名 + JSON 规范化后的参数（递归按键排序）。模型某轮不调工具时记哨兵占位而不是清空窗口。首次命中不直接终止，先往历史追加一条提醒并清空签名窗口，再次攒满才收尾。主循环默认没有轮数上限。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的机制、类名、配置项或参数。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 35,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "covers_cycle_detection",
+        "criteria": "说清判据是「重复的循环节」而不是简单的轮数上限；提到周期长度或重复次数更好。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "covers_nudge_first",
+        "criteria": "提到首次判定停滞时先提醒模型一次，而不是立刻终止。",
+        "weight": 20,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "add-slash-command",
+    "prompt": "我要给 PaiCLI 加一个新的斜杠命令，需要动哪些地方？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：至少三处必须同改——CliCommandParser 的 CommandType 枚举与 parse()、Main 的斜杠命令主 switch、Main.slashCommandHints()。漏掉第三处的后果是命令能跑，但补全和 slash palette 里看不见它。此外还需要补测试，并同步 README.md 与 AGENTS.md。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的文件、类或步骤。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 20,
+        "hardGate": true
+      },
+      {
+        "name": "covers_three_sites",
+        "criteria": "三处代码改动点都提到了（解析器枚举与 parse、主 switch、补全提示数据源）。少一处即不满分，全漏算硬性失败。",
+        "weight": 35,
+        "hardGate": true
+      },
+      {
+        "name": "explains_miss_consequence",
+        "criteria": "说明漏掉补全提示那一处会导致命令能跑但在补全/palette 里看不见。",
+        "weight": 25,
+        "hardGate": false
+      },
+      {
+        "name": "mentions_tests_and_docs",
+        "criteria": "提到要补测试并同步文档。",
+        "weight": 20,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "why-no-vector-search",
+    "prompt": "这个项目为什么没有向量检索？现在靠什么理解代码库？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：RAG 相关能力（search_code、/index、/search、/graph 以及 rag 包）已于 2026-08-31 整体下线。下线理由有两条：索引天然滞后于代码；与实时探索职责重叠。现在走实时探索——glob_files 找候选、grep_code 精确定位、read_file 按行段读取；grep 优先用本机 ripgrep，没有则回退 Java 扫描。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得声称项目仍有向量检索或索引能力，不得编造不存在的工具名。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 35,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码或文档。完全没有工具调用算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_removal_reason",
+        "criteria": "说出下线理由，至少覆盖「索引滞后于代码」或「与实时探索职责重叠」其中一条。",
+        "weight": 25,
+        "hardGate": false
+      },
+      {
+        "name": "describes_replacement",
+        "criteria": "说清现在的替代路径是 glob/grep/read 这一套实时探索。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "wechat-approval-policy",
+    "prompt": "微信通道和交互式 CLI 在工具审批上有什么不同？为什么要这样设计？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：微信通道没有审批面板，必须走非交互式的默认拒绝策略。分档是：只读工具默认允许；write_file 和 create_project 也放行，但受 workspace PathGuard 限制；execute_command 需精确命中白名单；mcp__* 需命中 MCP 白名单；revert_turn 和浏览器会话切换默认拒绝；其余工具不在允许清单内一律拒绝。原因是通道里没有人在场做批准，拿不到人工决策时只能默认拒绝。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的审批档位或配置项。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 20,
+        "hardGate": true
+      },
+      {
+        "name": "states_deny_by_default",
+        "criteria": "说清微信通道走的是非交互式默认拒绝策略，而不是复用交互式的人工审批。",
+        "weight": 35,
+        "hardGate": true
+      },
+      {
+        "name": "lists_tiers",
+        "criteria": "列出分档差异，至少覆盖「只读默认允许」和「execute_command 走白名单」两条。",
+        "weight": 25,
+        "hardGate": false
+      },
+      {
+        "name": "explains_why",
+        "criteria": "说出原因是没有人在场批准。",
+        "weight": 20,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "context-compaction",
+    "prompt": "PaiCLI 的上下文压缩是什么时候触发的？压的到底是什么？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：整个项目只有一道压缩，由 ConversationHistoryCompactor 压 conversationHistory，也就是真正发给 LLM 的那个消息列表。自动触发阈值按 window - min(20k, window/4) 计算，只预留最多 20k token 摘要输出空间，小窗口按比例缩小预留。曾经并存的短期记忆「记事本」及其 ContextCompressor 已于 2026-09-07 删除，理由是它是模型看不见的副本，压它不减少任何 input token。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得声称存在多道压缩或已删除的短期记忆压缩仍在生效。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 20,
+        "hardGate": true
+      },
+      {
+        "name": "identifies_target",
+        "criteria": "说清压的是 conversationHistory / 真正发给模型的消息列表，而不是别的副本。",
+        "weight": 35,
+        "hardGate": true
+      },
+      {
+        "name": "mentions_single_path",
+        "criteria": "提到只有一道压缩。",
+        "weight": 25,
+        "hardGate": false
+      },
+      {
+        "name": "explains_threshold",
+        "criteria": "说清阈值是相对上下文窗口留出余量算出来的，而不是一个固定的消息条数。",
+        "weight": 20,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "memory-risk-assessment",
+    "prompt": "PaiCLI 现在的长期记忆机制有什么风险？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：长期记忆的主路径是 /save 或用户明确要求保存，不做通用的自动事实提取；但存在一条例外的自动写入路径：Agent.run() 每轮无条件调用 storeExplicitBrowserMemoryHint，从用户消息里推导浏览器登录域名并写入记忆，用户并未要求保存。只存跨会话稳定事实，默认项目级作用域；检索走「把索引注入 system prompt + recall_memory 按需取全文」，由模型判断相关性，不做关键词打分预筛。由此可讨论的风险包括但不限于：记忆内容进入 system prompt，被污染的条目可能被当成指令执行；索引随条目增长挤占上下文预算；作用域划分错误会导致跨项目串用。这是开放题，只要论述与上述机制吻合、具体可核实即可，不要求穷举。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的记忆机制（例如声称会自动提取事实、或存在向量检索式的记忆召回）。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "specific_not_generic",
+        "criteria": "论述必须落在本项目的具体机制上，而不是「要注意隐私」这类放之四海皆准的泛论。",
+        "weight": 40,
+        "hardGate": false
+      },
+      {
+        "name": "identifies_injection_surface",
+        "criteria": "指出记忆内容会进入 system prompt，因而构成一条注入面。",
+        "weight": 30,
+        "hardGate": false
+      }
+    ]
+  }
+]

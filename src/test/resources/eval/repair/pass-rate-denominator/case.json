@@ -1,0 +1,5 @@
+{
+  "id": "pass-rate-denominator",
+  "prompt": "这个目录里的 Report.passRate 算出来的通过率偏低。按 Report.java 上的文档注释和 Tally 的语义把它修对。目录里的 verify.sh 可以用来验证。",
+  "timeoutSeconds": 90
+}

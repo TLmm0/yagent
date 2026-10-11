@@ -1,0 +1,92 @@
+[
+  {
+    "id": "stagnation-cycle-detection",
+    "question": "Agent 判断自己在原地打转、该停下来的那套逻辑写在哪个文件里？",
+    "expectedPath": "src/main/java/com/paicli/agent/AgentBudget.java",
+    "expectedText": "MAX_STAGNATION_PERIOD"
+  },
+  {
+    "id": "tool-result-truncation",
+    "question": "工具返回内容过长时，统一截断的那道兜底在哪里实现？",
+    "expectedPath": "src/main/java/com/paicli/tool/ToolRegistry.java",
+    "expectedText": "MAX_TOOL_RESULT_CHARS"
+  },
+  {
+    "id": "renderer-mode-resolution",
+    "question": "启动时决定用行内渲染还是全屏 TUI，这个判断在哪个类里？",
+    "expectedPath": "src/main/java/com/paicli/render/RendererFactory.java",
+    "expectedText": "resolveMode"
+  },
+  {
+    "id": "subagent-iteration-cap",
+    "question": "只读探索子 Agent 的硬轮数上限定义在哪个文件？",
+    "expectedPath": "src/main/java/com/paicli/agent/ReadOnlyExplorer.java",
+    "expectedText": "MAX_ITERATIONS"
+  },
+  {
+    "id": "path-escape-guard",
+    "question": "防止模型把文件路径指到项目目录外面（比如绝对路径或软链逃逸）的拦截在哪实现？",
+    "expectedPath": "src/main/java/com/paicli/policy/PathGuard.java",
+    "expectedText": "class PathGuard"
+  },
+  {
+    "id": "session-ledger-append",
+    "question": "每轮对话以 JSONL 追加写进会话账本，这个只追加的账本类是哪个？",
+    "expectedPath": "src/main/java/com/paicli/history/ConversationLedger.java",
+    "expectedText": "appendMessage"
+  },
+  {
+    "id": "project-memory-injection-order",
+    "question": "启动时按固定顺序加载各级 PAI.md 项目记忆文件的代码在哪？",
+    "expectedPath": "src/main/java/com/paicli/prompt/ProjectMemoryLoader.java",
+    "expectedText": "PAI.md"
+  },
+  {
+    "id": "mcp-dual-era-probe",
+    "question": "连接 MCP server 时先探测、再决定走新协议还是回落老握手，这段在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/mcp/McpClient.java",
+    "expectedText": "server/discover"
+  },
+  {
+    "id": "turn-tool-exposure",
+    "question": "决定这一轮把哪些工具暴露给模型的策略写在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/tool/TurnToolPolicy.java",
+    "expectedText": "priorToolUse"
+  },
+  {
+    "id": "anthropic-message-conversion",
+    "question": "把通用消息格式里的 tool_calls 转成 Anthropic 的 tool_use block，是在哪个类里做的？",
+    "expectedPath": "src/main/java/com/paicli/llm/AnthropicMessageConverter.java",
+    "expectedText": "tool_use"
+  },
+  {
+    "id": "history-compaction",
+    "question": "对话历史接近上下文窗口上限时压缩成摘要的实现在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/memory/ConversationHistoryCompactor.java",
+    "expectedText": "compactIfNeeded"
+  },
+  {
+    "id": "slash-command-parsing",
+    "question": "斜杠命令在进 Agent 之前就被解析掉，负责解析的是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/cli/CliCommandParser.java",
+    "expectedText": "CommandType"
+  },
+  {
+    "id": "prompt-assembly",
+    "question": "不同模式下的系统提示词是在哪个类里分层拼装的？",
+    "expectedPath": "src/main/java/com/paicli/prompt/PromptAssembler.java",
+    "expectedText": "createDefault"
+  },
+  {
+    "id": "provider-dispatch",
+    "question": "根据 provider 名字分发到具体 LLM 客户端实现的工厂是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/llm/LlmClientFactory.java",
+    "expectedText": "createFromConfig"
+  },
+  {
+    "id": "plan-generation",
+    "question": "计划模式下把任务拆成执行计划的那次模型调用在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/plan/Planner.java",
+    "expectedText": "class Planner"
+  }
+]

@@ -1,0 +1,5 @@
+{
+  "id": "csv-empty-fields",
+  "prompt": "这个目录里的 CsvSplit.split 在处理空字段和空输入时行为不对：空字段被吞掉了，null 和空串也没处理好。按 CsvSplit.java 上的文档注释把它修对。目录里的 verify.sh 可以用来验证。",
+  "timeoutSeconds": 60
+}

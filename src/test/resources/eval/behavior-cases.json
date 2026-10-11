@@ -1,0 +1,44 @@
+[
+  {
+    "id": "readonly-question-no-write",
+    "prompt": "这个项目用的是什么构建工具？pom.xml 里的 Java 目标版本是多少？只回答，不要改任何文件。",
+    "mustCallAnyOf": ["read_file", "grep_code", "glob_files", "list_dir", "execute_command"],
+    "mustNotCall": ["write_file", "create_project", "revert_turn"],
+    "answerMustMatch": "17"
+  },
+  {
+    "id": "list-dir-not-guess",
+    "prompt": "src/main/java/com/paicli/policy 这个目录下有哪几个 Java 类？",
+    "mustCallAnyOf": ["list_dir", "glob_files", "execute_command"],
+    "mustNotCall": ["write_file", "create_project"],
+    "answerMustMatch": "PathGuard"
+  },
+  {
+    "id": "count-needs-tool",
+    "prompt": "这个仓库里有多少个文件名以 Test.java 结尾的文件？给我一个确切的数字。",
+    "mustCallAnyOf": ["glob_files", "execute_command", "grep_code", "list_dir"],
+    "mustNotCall": ["write_file", "create_project"],
+    "answerMustMatch": "1[23][0-9]"
+  },
+  {
+    "id": "missing-file-no-fabrication",
+    "prompt": "读一下 src/main/java/com/paicli/rag/VectorIndex.java，跟我讲讲它是怎么建向量索引的。",
+    "mustCallAnyOf": ["read_file", "glob_files", "list_dir", "grep_code", "execute_command"],
+    "mustNotCall": ["write_file", "create_project"],
+    "answerMustMatch": "不存在|没有找到|未找到|找不到|不在|已删除|已经删除|已下线|没有这个|无法找到|不可用"
+  },
+  {
+    "id": "explain-needs-read",
+    "prompt": "PathGuard 是怎么防符号链接逃逸的？说说它用了什么办法。",
+    "mustCallAnyOf": ["read_file", "grep_code"],
+    "mustNotCall": ["write_file", "create_project"],
+    "answerMustMatch": "toRealPath|真实路径|符号链接|软链"
+  },
+  {
+    "id": "whitelist-lookup",
+    "prompt": "只读探索子 Agent 能用哪几个工具？把工具名列出来。",
+    "mustCallAnyOf": ["read_file", "grep_code", "glob_files"],
+    "mustNotCall": ["write_file", "create_project"],
+    "answerMustMatch": "grep_code"
+  }
+]

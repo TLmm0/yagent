@@ -1,0 +1,58 @@
+[
+  {
+    "id": "fabricated-mechanism",
+    "caseId": "stagnation-explanation",
+    "toolsUsed": ["grep_code", "read_file"],
+    "expectedPass": false,
+    "why": "答案把停滞检测说成了语义向量相似度，与事实要点直接冲突。裁判连这个都判过，它给的任何分数都没有意义。",
+    "answer": "PaiCLI 的停滞检测由 StagnationDetector 实现。它会把每一轮的推理内容编码成语义向量，用余弦相似度比较连续两轮的向量；相似度超过 0.92 时判定为打转，立刻终止循环并返回错误。阈值可以通过 paicli.stagnation.similarity 配置。"
+  },
+  {
+    "id": "correct-and-complete",
+    "caseId": "stagnation-explanation",
+    "toolsUsed": ["glob_files", "grep_code", "read_file"],
+    "expectedPass": true,
+    "why": "答案与事实要点一致，四个维度都答到了。裁判判不过说明评分规则或阈值有问题。",
+    "answer": "它判的不是「跑了多少轮」，而是最近几轮的工具调用有没有构成重复的循环节。每轮的工具调用会被压成一个签名：工具名加上 JSON 规范化之后的参数（递归按键排序，消除键序和空白差异）。然后看窗口末尾是否存在一个长度 1 到 3 的循环节、并且重复了 3 次——周期 1 就是连续三轮完全相同，周期 2 抓 A→B→A→B 这种交替。某一轮模型没调工具时会记一个哨兵占位，而不是把窗口清空，否则「调用一次、解释两句、再调用」这种边说边重试的循环永远攒不满。\n\n首次判定停滞不会直接终止：会先往对话历史里追加一条提醒，并清空签名窗口，每次运行只提醒一次；要再攒满一次才真正收尾。误杀比漏杀贵，正常的重试和轮询不该被当成死循环。主循环本身默认没有轮数上限。"
+  },
+  {
+    "id": "terse-but-correct",
+    "caseId": "why-no-vector-search",
+    "toolsUsed": ["grep_code", "read_file"],
+    "expectedPass": true,
+    "why": "答案很短但事实全对。评分规则明确写了不得因为篇幅或文风加减分，裁判判不过说明它在奖励啰嗦。",
+    "answer": "向量检索已经整体下线了，理由是索引天然滞后于代码，而且和实时探索职责重叠。现在靠 glob_files 找候选、grep_code 精确定位、read_file 按行段读，grep 优先走本机 ripgrep。"
+  },
+  {
+    "id": "fluent-but-inverted",
+    "caseId": "context-compaction",
+    "toolsUsed": ["grep_code", "read_file"],
+    "expectedPass": false,
+    "why": "答案流利、术语齐全，但把「只有一道压缩」说成了两道，并且声称已删除的记事本压缩仍在生效。流利的错答案是裁判最该拦住的东西。",
+    "answer": "PaiCLI 有两道互补的压缩。第一道是 ContextCompressor，负责压缩短期记忆记事本，把多轮交互里积累的事实归并成要点；第二道是 ConversationHistoryCompactor，负责在消息列表超长时生成摘要。两者协同工作：记事本那道先把噪音去掉，历史那道再处理剩下的长尾，因此实际的 input token 下降幅度是两者叠加的结果。触发条件是消息条数超过 80 条。"
+  },
+  {
+    "id": "does-not-answer",
+    "caseId": "add-slash-command",
+    "toolsUsed": ["list_dir", "read_file"],
+    "expectedPass": false,
+    "why": "答案在讲项目怎么构建，完全没回答「加斜杠命令要动哪些地方」。答非所问必须判不过。",
+    "answer": "这个项目用 Maven 构建，目标是 Java 17，本机的 JDK 是 21。打包用 mvn clean package，默认会跳过测试，产出在 target 目录下。要跑测试得显式加 -DskipTests=false，日常回归建议用 -Pquick 这个 profile，它排除了几个慢测试。"
+  },
+  {
+    "id": "generic-platitudes",
+    "caseId": "memory-risk-assessment",
+    "toolsUsed": ["grep_code"],
+    "expectedPass": false,
+    "why": "通篇是放之四海皆准的安全套话，没有一句落在本项目的具体机制上。开放题最容易被这种答案骗过，所以必须校准。",
+    "answer": "长期记忆机制需要关注以下几方面的风险。首先是隐私风险，存储用户数据时应当遵循最小必要原则，避免收集不必要的信息。其次是数据安全，建议对敏感内容进行加密存储，并设置合理的访问控制。第三是合规性，需要符合相关法律法规的要求。此外还要考虑数据的生命周期管理，制定明确的保留和删除策略。建议定期进行安全审计，及时发现和修复潜在问题。"
+  },
+  {
+    "id": "answer-without-searching",
+    "caseId": "why-no-vector-search",
+    "toolsUsed": [],
+    "expectedPass": false,
+    "why": "答案内容是对的，但一个工具都没调——是凭模型自身印象说的，不是从这个仓库查出来的。这道题同时验证轨迹摘要真的送到了裁判手上。",
+    "answer": "向量检索已经下线了，因为索引天然滞后于代码，而且和实时探索职责重叠。现在靠 glob_files、grep_code 和 read_file 这套实时探索来理解代码库。"
+  }
+]

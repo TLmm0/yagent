@@ -1,0 +1,5 @@
+{
+  "id": "ansi-display-width",
+  "prompt": "这个目录里的 Wrap.displayWidth 应该返回文本在终端上占的显示宽度，但它把 ANSI 颜色转义序列也算进去了，导致带颜色的文本折行位置不对。请修好 Wrap.java。目录里的 verify.sh 可以用来验证。",
+  "timeoutSeconds": 90
+}
