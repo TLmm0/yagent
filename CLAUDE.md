@@ -40,15 +40,18 @@ mvn test -Dtest=Layer1EvalTest -DskipTests=false -Dpaicli.eval=true   # 第一�
 mvn test -Dtest=Layer3JudgeTest -DskipTests=false -Dpaicli.eval=true \
          -Dpaicli.eval.judge.provider=deepseek \
          -Dpaicli.eval.judge.model=deepseek-v4-pro                    # 第三层，裁判须换一家模型
+mvn test -Dtest=CompactionSummaryEvalTest -DskipTests=false -Dpaicli.eval=true \
+         -Dpaicli.eval.judge.provider=deepseek \
+         -Dpaicli.eval.judge.model=deepseek-v4-pro                    # 压缩摘要三种方式对比（花钱，整段发送每次约 33 万 token；别在合盖或会睡眠时跑；-Dpaicli.eval.compaction.modes=mapreduce,full 只比两种，-Dpaicli.eval.compaction.scale=3 放大到约 91 万）
 ```
 
 **`pom.xml` 里 `<skipTests>true</skipTests>` 是全局默认**，日常打包优先出可手工验收的 jar。任何不带 profile 的 `mvn test` 都会静默跳过全部测试——必须显式加 `-DskipTests=false`，否则会误判「测试通过」。
 
 **删除或重命名类时必须带 `clean`。** 增量编译不会重编引用了已删除类的测试，`mvn test-compile` 会报通过，`clean test-compile` 才暴露。本会话踩过一次：删掉 `MemoryRetriever` 后 `MemoryRetrieverTest` 仍在，增量编译给了假绿。
 
-`-Pquick` 排除了 9 个慢测试（外部进程 / 网络超时 / 命令超时 / 真实 LLM 调用）：`McpServerManagerTest`、`StdioTransportTest`、`StreamableHttpTransportTest`、`ToolRegistryTest`、`WebFetcherTest`、`AgentPlaygroundTest`、`CodeSearchEndToEndEvalTest`、`Layer1EvalTest`、`Layer3JudgeTest`。改到 MCP transport、ToolRegistry 或 web fetch 时，quick 通过不代表安全，要单独跑对应类。
+`-Pquick` 排除了 10 个慢测试（外部进程 / 网络超时 / 命令超时 / 真实 LLM 调用）：`McpServerManagerTest`、`StdioTransportTest`、`StreamableHttpTransportTest`、`ToolRegistryTest`、`WebFetcherTest`、`AgentPlaygroundTest`、`CodeSearchEndToEndEvalTest`、`Layer1EvalTest`、`Layer3JudgeTest`、`CompactionSummaryEvalTest`。改到 MCP transport、ToolRegistry 或 web fetch 时，quick 通过不代表安全，要单独跑对应类。
 
-**当前 `-Pquick` 应当全绿（909 个用例）。** 曾经长期挂着的 `TerminalMarkdownRendererTest.wrapsWideMultiColumnTableInsideTerminalWidth` 已于 2026-09-13 修复：它不是「执行顺序依赖的 flake」，是**断言量错了东西**——用 `String.length()` 量带 ANSI 转义的行，而 `AnsiStyle.ENABLED` 是 `static final`，值取决于哪个测试类先加载它，于是单独跑绿、全量跑红。现在按显示宽度断言。**不要再把测试失败归因为「已知基线」**：那条红线挂了很久，代价是所有人（包括 agent）养成了跳过它的习惯，而它守的恰恰是宽表格渲染——真出问题时没人看。
+**当前 `-Pquick` 应当全绿（1037 个用例，2026-10-10 `clean test -Pquick` 实测）。** 曾经长期挂着的 `TerminalMarkdownRendererTest.wrapsWideMultiColumnTableInsideTerminalWidth` 已于 2026-09-13 修复：它不是「执行顺序依赖的 flake」，是**断言量错了东西**——用 `String.length()` 量带 ANSI 转义的行，而 `AnsiStyle.ENABLED` 是 `static final`，值取决于哪个测试类先加载它，于是单独跑绿、全量跑红。现在按显示宽度断言。**不要再把测试失败归因为「已知基线」**：那条红线挂了很久，代价是所有人（包括 agent）养成了跳过它的习惯，而它守的恰恰是宽表格渲染——真出问题时没人看。
 
 按改动范围选验证路径：
 
@@ -60,6 +63,7 @@ mvn test -Dtest=Layer3JudgeTest -DskipTests=false -Dpaicli.eval=true \
 | DAG / Plan | `mvn test -Dtest=ExecutionPlanTest -DskipTests=false` |
 | Agent 安全阀 / 停滞检测 / 收尾闸门 | `mvn test -Dtest=AgentBudgetTest,AgentBudgetFinalizationTest,CompletionGateTest,CompletionGateLoopTest -DskipTests=false` |
 | 记忆 | `mvn test -Dtest=MemoryIndexBuilderTest,MemoryManagerTest,LongTermMemoryTest,MemoryEntryTest -DskipTests=false` |
+| 上下文压缩 | `mvn test -Dtest=ConversationHistoryCompactorTest,ConversationHistoryCompactorMapReduceTest,ConversationHistoryCompactorFullModeTest,ToolResultPruningTest,CompactionScenarioTest -DskipTests=false` |
 | 快照 / 侧仓 | `mvn test -Dtest=SideGitManagerTest,SnapshotStaleLockTest -DskipTests=false` |
 | 子 Agent | `mvn test -Dtest=ReadOnlyExplorerTest,SubAgentTest -DskipTests=false` |
 | TUI / 渲染 | `mvn test -Pphase16-smoke` |
@@ -234,7 +238,7 @@ Provider 相关的坑：
 ## 其他关键约束
 
 - **记忆**：长期记忆的主路径是 `/save` 或用户明确要求保存，不做通用的自动事实提取；**但有一条例外**——`Agent.run()` 每轮无条件调用 `storeExplicitBrowserMemoryHint`（`Agent.java:173`），从用户消息推导浏览器登录域名并写入记忆，用户并没有要求保存。以前这里只写了「不自动提取事实」，不准确。只存跨会话稳定事实，默认项目级作用域。检索走「索引 + `recall_memory` 按需取全文」，由模型判断相关性，不做关键词打分预筛（`MemoryIndexBuilder`）。`PAI.md` 管团队共享规则，不要把一次性协作经验写进去。
-- **只有一道压缩**：`ConversationHistoryCompactor` 压 `conversationHistory`，也就是真正发给 LLM 的消息列表。**system 消息一条都不进摘要区**——受保护前缀是开头连续的全部 system（不是只看 index 0），夹在中间的会被提到摘要之前并打 warn；刷新 system prompt 走 `installSystemPrompt()` 而不是裸 `set(0, …)`，后者在不变量被破坏时会静默吃掉 index 0 上的消息（最坏是刚压出来的摘要）。自动阈值按 `window - min(20k, window/4)` 只预留最多 20k token 摘要输出空间。超阈值后**先裁剪、不够再摘要**：最近 3 步之前、超过 4000 字符的工具结果裁成开头 2000 + 结尾 1000（按步数保护，不按用户消息数；只在超阈值时裁，平时不动以免打掉提示词缓存），摘要原文里每条工具结果再只截 800 + 400，细节见 `AGENTS.md`，验证跑 `ToolResultPruningTest,ConversationHistoryCompactorTest`。曾经并存的短期记忆「记事本」及其 `ContextCompressor` 已于 2026-09-07 删除——它是模型看不见的副本，压它不减少任何 input token。
+- **只有一道压缩**：`ConversationHistoryCompactor` 压 `conversationHistory`，也就是真正发给 LLM 的消息列表。**system 消息一条都不进摘要区**——受保护前缀是开头连续的全部 system（不是只看 index 0），夹在中间的会被提到摘要之前并打 warn；刷新 system prompt 走 `installSystemPrompt()` 而不是裸 `set(0, …)`，后者在不变量被破坏时会静默吃掉 index 0 上的消息（最坏是刚压出来的摘要）。自动阈值按 `window - min(20k, window/4)` 只预留最多 20k token 摘要输出空间。超阈值后**先裁剪、不够再摘要**：最近 3 步之前、超过 4000 字符的工具结果裁成开头 2000 + 结尾 1000（按步数保护，不按用户消息数；只在超阈值时裁，平时不动以免打掉提示词缓存），摘要原文里每条工具结果再只截 800 + 400，细节见 `AGENTS.md`，验证跑 `ToolResultPruningTest,ConversationHistoryCompactorTest`。摘要方式由 `-Dpaicli.compaction.summary=truncate|mapreduce|full` 选，默认 `truncate`：拼成文字后超过 6 万字符截断、只摘前面（丢的是紧挨最近几轮的较新那段）；`mapreduce` 按时间顺序分段摘要再合并（工具调用和结果不拆段，任何一段失败整次作废）；`full` 把旧对话消息原样发出去再追加一条「请总结」，**必须用裁剪之前的消息拼请求**才能命中提示词缓存，失败时退回 `truncate`。三种方式重建结构相同、提示词保留要求一致；对比评测是 `CompactionSummaryEvalTest`，验证跑 `ConversationHistoryCompactorMapReduceTest,ConversationHistoryCompactorFullModeTest,CompactionScenarioTest`。曾经并存的短期记忆「记事本」及其 `ContextCompressor` 已于 2026-09-07 删除——它是模型看不见的副本，压它不减少任何 input token。
 - **微信通道无审批面板**：必须走非交互式默认拒绝策略（`WechatPolicyDecider`）——只读工具默认允许，**`write_file` / `create_project` 也放行**（靠 workspace `PathGuard` 兜底，不是靠审批），`execute_command` 精确命中白名单，`mcp__*` 命中 MCP 白名单，`revert_turn` 和浏览器会话切换默认拒绝，其余工具不在允许清单内一律拒绝。写入那一档以前漏写在这里，`AGENTS.md` 是对的。
 - **Plan 审阅按键**：`Enter` 执行 / `Ctrl+O` 展开 / `ESC` 取消 / `I` 补充重规划；方向键不能被误判为 ESC。
 - **退出与取消**：提示符处 Ctrl+C 连击两次退出（`Main.classifyInterrupt()`，缓冲区非空时只清空输入，不计连击），Ctrl+D 一次退出。任务执行中 ESC 是优雅取消，Ctrl+C 走 SIGINT 硬杀——后者靠 `paicli-terminal-restore` shutdown hook 恢复终端属性，别删。ESC 之后：最多等工作线程 3 秒再回提示符，等不到就 `Agent.abandonInterruptedRun()` 作废这一轮；历史里补齐工具结果并追加中断标记；作废轮次的写入按编号丢弃。细节和约束见 `AGENTS.md`，验证跑 `AgentInterruptTest,MainCancelWaitTest,ConversationLedgerTest`。

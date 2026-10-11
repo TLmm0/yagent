@@ -106,6 +106,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 
 - 只有一道压缩：`ConversationHistoryCompactor` 压 `conversationHistory`（真正发给 LLM 的消息）
 - 压缩先裁剪、不够再摘要：超阈值时先把最近 3 步之前、超过 4000 字符的工具结果裁成开头 2000 + 结尾 1000（不调模型），裁完低于阈值就不摘要；摘要时每条工具结果只截开头 800 + 结尾 400 拼进摘要原文
+- 摘要方式 `-Dpaicli.compaction.summary=truncate|mapreduce|full`（或环境变量 `PAICLI_COMPACTION_SUMMARY`），默认 `truncate`：拼成文字后超过 6 万字符截断、只摘前面；`mapreduce` 超上限时按时间顺序分段（每段 ≥ 6 万字符、最多 16 段）4 并发摘要后合并，调用次数为「段数 + 1」，一步不拆、任何一段失败整次作废；`full` 把旧对话消息原样发出去再追加一条「请总结」，用裁剪之前的消息拼请求以命中提示词缓存，失败时退回 `truncate`
 - 切割在 user message 边界，保留最近 3 个 user 起算的尾部
 - 三条路径(ReAct/Plan/SubAgent)都接入
 - 曾经并存的短期记忆「记事本」及其 `ContextCompressor` 已于 2026-09-07 删除：它与 conversationHistory 并行维护、没有任何一条路通向模型，压缩它不减少 input token 却要花真实 LLM 调用。其配套的 `extractFacts()`（对话 → 自动提取事实入长期记忆）零调用方，且与「不自动提取事实」的约束冲突，一并删除

@@ -1,13 +1,20 @@
 package com.paicli.memory;
 
 import com.paicli.llm.LlmClient;
+import com.paicli.runtime.CancellationContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 压缩 ReAct 主循环里的 {@code conversationHistory}（即 {@code List<LlmClient.Message>}）。
@@ -24,7 +31,9 @@ import java.util.Locale;
  * 2. 先把最近 3 步之前、超过 4000 字符的工具结果裁成「开头 + 省略说明 + 结尾」（不调模型）；
  *    裁完降到 trigger 以下就到此为止，不做摘要
  * 3. 找出所有 user message 的索引；保留最近 retainRecentRounds 个 user 起算的尾部
- * 4. 把开头的 system 之后、splitIdx 之前的全部消息喂给 LLM 摘要（其中的工具结果每条只截一小段）
+ * 4. 把开头的 system 之后、splitIdx 之前的全部消息交给 LLM 摘要，三种方式（见 {@link SummaryMode}）：
+ *    默认拼成文字（工具结果每条只截一小段），超过单次输入上限截断、只摘前面；map-reduce 超上限时分段摘要再合并；
+ *    整段发送则把这段消息原样发出去、末尾追加一条「请总结」
  * 5. 重建：[开头的全部 system] + [摘要区里捞出来的 system] +
  *         [user("[已压缩的历史对话摘要]\n" + summary)] +
  *         [assistant("好的，已了解上下文。请继续。")] + [尾部保留消息]
@@ -41,7 +50,8 @@ public class ConversationHistoryCompactor {
     private static final Logger log = LoggerFactory.getLogger(ConversationHistoryCompactor.class);
 
     private static final int DEFAULT_RETAIN_RECENT_ROUNDS = 3;
-    private static final int MAX_SUMMARY_INPUT_CHARS = 60_000;
+    /** 单次摘要调用的输入上限（字符）。map-reduce 打开时也是每段长度的下限。 */
+    static final int MAX_SUMMARY_INPUT_CHARS = 60_000;
 
     /**
      * 压缩前先裁较早的大工具结果，最近这几步（一步 = 一次模型调用和它发起的那批工具）的结果原样不动。
@@ -60,6 +70,72 @@ public class ConversationHistoryCompactor {
     static final int SUMMARY_TOOL_RESULT_HEAD_CHARS = 800;
     static final int SUMMARY_TOOL_RESULT_TAIL_CHARS = 400;
 
+    /**
+     * 摘要方式：{@code -Dpaicli.compaction.summary=truncate|mapreduce|full}，或环境变量
+     * {@code PAICLI_COMPACTION_SUMMARY}，系统属性优先，默认 {@link SummaryMode#TRUNCATE}。
+     */
+    public static final String PROP_SUMMARY_MODE = "paicli.compaction.summary";
+    static final String ENV_SUMMARY_MODE = "PAICLI_COMPACTION_SUMMARY";
+
+    /**
+     * 摘要怎么做。三种方式压的是同一段旧对话，重建出来的结构也一样（system + 摘要 + 最近几轮），
+     * 差别只在「摘要请求里装什么」。三者的提示词保留要求和输出格式一致，对比得出的差别才算方式本身的。
+     */
+    public enum SummaryMode {
+        /**
+         * 默认。旧对话拼成一段文字（工具结果每条只截一小段），单独发一次摘要请求；
+         * 超过 {@link #MAX_SUMMARY_INPUT_CHARS} 就截断——丢掉的是摘要区里<b>较新</b>的那一段，
+         * 紧挨着保留下来的最近几轮。真走到摘要这一步时原文几乎总是超上限的：先裁剪都降不到阈值以下。
+         */
+        TRUNCATE,
+        /**
+         * 拼法同上；超过上限时按时间顺序切段，每段单独摘要（map），再合成一份（reduce）。
+         * 每段原文都有模型看过，调用次数变成「段数 + 1」。没超上限时和 TRUNCATE 逐字相同。
+         */
+        MAP_REDUCE,
+        /**
+         * 不拼文字：把开头 system 到切分点之前的消息<b>原样</b>发出去，末尾追加一条「请总结」。
+         * 模型看到全部原文（工具结果也不截），前缀和主对话刚发过的逐字相同，能命中提示词缓存。
+         * 输入接近整个窗口，失败时退回 TRUNCATE。
+         */
+        FULL;
+
+        /** 没设或认不出来都按 TRUNCATE：拼错一个字不该悄悄换成更贵的方式。 */
+        static SummaryMode parse(String raw) {
+            if (raw == null || raw.isBlank()) {
+                return TRUNCATE;
+            }
+            return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+                case "mapreduce", "map-reduce", "map_reduce" -> MAP_REDUCE;
+                case "full", "whole" -> FULL;
+                case "truncate", "default" -> TRUNCATE;
+                default -> {
+                    log.warn("unknown {}={}, falling back to truncate", PROP_SUMMARY_MODE, raw);
+                    yield TRUNCATE;
+                }
+            };
+        }
+
+        /** 系统属性优先，其次环境变量。 */
+        static SummaryMode fromSettings(String property, String env) {
+            return parse(property != null && !property.isBlank() ? property : env);
+        }
+    }
+    /**
+     * 最多切几段。原文再长就把每段加长，而不是继续多切：段数决定调用次数和等待时间。
+     * 每段的长度下限是 {@link #MAX_SUMMARY_INPUT_CHARS}，和单次摘要的输入上限一致。
+     * 加长不会超出模型窗口：原文是从装得进窗口的历史里截出来的，分成 16 段后每段远小于窗口。
+     */
+    static final int MAX_MAP_CHUNKS = 16;
+    /** 分段摘要的并发数，和并行工具调用的上限一致。 */
+    static final int MAP_PARALLELISM = 4;
+    /** 各段摘要拼起来仍超过输入上限时，最多再合并几层，之后截断兜底。 */
+    static final int MAX_REDUCE_LEVELS = 3;
+
+    private static final AtomicInteger MAP_THREAD_SEQ = new AtomicInteger();
+
+    private static final String SUMMARY_SYSTEM_PROMPT = "你是一个对话摘要助手，只输出摘要本身，不输出元描述。";
+
     private static final String SUMMARY_PROMPT = """
             请把下面的对话历史压缩成简明摘要，保留：
             1. 用户提出的关键诉求与目标
@@ -75,16 +151,82 @@ public class ConversationHistoryCompactor {
             === 待压缩的对话（结束）===
             """;
 
-    private LlmClient llmClient;
+    /**
+     * 分段摘要（map）。四项保留内容和 {@link #SUMMARY_PROMPT} 一字不差，只多交代「这是第几段」——
+     * 两种方式的差别只该来自「模型看没看到全部原文」，不能混进提示词改动，否则对比不出开关本身的效果。
+     */
+    private static final String MAP_PROMPT = """
+            下面是一段较长的对话历史按时间顺序切开后的第 %1$d 部分（共 %2$d 部分）。请只为这一部分写摘要，保留：
+            1. 用户提出的关键诉求与目标
+            2. Agent 已经完成的关键操作（哪些工具调用了什么、返回了什么核心结果）
+            3. 已经达成的共识或结论
+            4. 仍未解决的问题或待办
+
+            只写这一部分里出现的内容，不要推测其他部分。
+            不要复述每条原文，不要列举所有工具调用，不要保留无关闲聊。
+            输出 1-3 段中文，不要用列表，不要加任何前缀或元描述。
+
+            === 待压缩的对话（第 %1$d/%2$d 部分）===
+            %3$s
+            === 待压缩的对话（第 %1$d/%2$d 部分，结束）===
+            """;
+
+    /**
+     * 合并（reduce）。输出要求和 {@link #SUMMARY_PROMPT} 相同；多出来的「以后面的为准」是合并这一步本身需要的：
+     * 单次摘要时模型按顺序读完全文，自然知道哪个说法是最新的；分段以后每段只知道自己那部分，
+     * 前一段的「待办」可能在后一段里已经做完。
+     */
+    private static final String REDUCE_PROMPT = """
+            下面是同一段对话历史按时间顺序切成 %1$d 部分后，各部分分别写出的摘要。请把它们合并成一份完整的摘要，保留：
+            1. 用户提出的关键诉求与目标
+            2. Agent 已经完成的关键操作（哪些工具调用了什么、返回了什么核心结果）
+            3. 已经达成的共识或结论
+            4. 仍未解决的问题或待办
+
+            各部分按时间先后排列。后面的部分改动了前面的决定、数值或待办状态时，以后面的为准，
+            不要把已经被取代的旧说法当成现状。
+            不要复述每条原文，不要列举所有工具调用，不要保留无关闲聊。
+            输出 1-3 段中文，不要用列表，不要加任何前缀或元描述。
+
+            === 各部分摘要（按时间顺序）===
+            %2$s
+            === 各部分摘要（结束）===
+            """;
+
+    /**
+     * 整段发送时追加在对话末尾的那条指令。四项保留内容和输出格式与 {@link #SUMMARY_PROMPT} 一字不差；
+     * 多出来的「停下手头的任务，不要调用任何工具」是因为这次请求带着 agent 自己的 system prompt，
+     * 不说的话模型可能接着干活而不是写摘要。
+     */
+    private static final String FULL_PROMPT = """
+            请先停下手头的任务，不要调用任何工具。把上面这段对话历史压缩成简明摘要，保留：
+            1. 用户提出的关键诉求与目标
+            2. Agent 已经完成的关键操作（哪些工具调用了什么、返回了什么核心结果）
+            3. 已经达成的共识或结论
+            4. 仍未解决的问题或待办
+
+            不要复述每条原文，不要列举所有工具调用，不要保留无关闲聊。
+            输出 1-3 段中文，不要用列表，不要加任何前缀或元描述。
+            """;
+
+    private volatile LlmClient llmClient;
     private final int retainRecentRounds;
+    private final SummaryMode summaryMode;
 
     public ConversationHistoryCompactor(LlmClient llmClient) {
         this(llmClient, DEFAULT_RETAIN_RECENT_ROUNDS);
     }
 
     public ConversationHistoryCompactor(LlmClient llmClient, int retainRecentRounds) {
+        this(llmClient, retainRecentRounds, SummaryMode.fromSettings(
+                System.getProperty(PROP_SUMMARY_MODE), System.getenv(ENV_SUMMARY_MODE)));
+    }
+
+    /** 显式指定摘要方式，不读设置。评测要在同一个进程里对比几种方式时用。 */
+    public ConversationHistoryCompactor(LlmClient llmClient, int retainRecentRounds, SummaryMode summaryMode) {
         this.llmClient = llmClient;
         this.retainRecentRounds = Math.max(1, retainRecentRounds);
+        this.summaryMode = summaryMode == null ? SummaryMode.TRUNCATE : summaryMode;
     }
 
     public void setLlmClient(LlmClient llmClient) {
@@ -93,9 +235,11 @@ public class ConversationHistoryCompactor {
 
     /**
      * 一次压缩实际做了什么。裁剪不调模型、对话原样还在；摘要会丢细节。给用户的提示要分开说。
+     *
+     * @param summaryParts 摘要分了几段：0 = 没做摘要，1 = 一次摘完，大于 1 = map-reduce 分段摘要后合并
      */
-    public record Outcome(int prunedToolResults, boolean summarized) {
-        static final Outcome NONE = new Outcome(0, false);
+    public record Outcome(int prunedToolResults, boolean summarized, int summaryParts) {
+        static final Outcome NONE = new Outcome(0, false, 0);
 
         public boolean changed() {
             return prunedToolResults > 0 || summarized;
@@ -103,11 +247,14 @@ public class ConversationHistoryCompactor {
 
         /** 接在「上下文接近窗口上限，」后面的那半句。 */
         public String describe() {
+            String summary = summaryParts > 1
+                    ? "把早期对话分 " + summaryParts + " 段摘要后合并为一份"
+                    : "把早期对话压缩为摘要";
             if (summarized && prunedToolResults > 0) {
-                return "已裁剪 " + prunedToolResults + " 条较早的工具结果，并把早期对话压缩为摘要后继续";
+                return "已裁剪 " + prunedToolResults + " 条较早的工具结果，并" + summary + "后继续";
             }
             if (summarized) {
-                return "已把早期对话压缩为摘要后继续";
+                return "已" + summary + "后继续";
             }
             return "已裁剪 " + prunedToolResults + " 条较早的工具结果后继续，对话没有压缩成摘要";
         }
@@ -144,6 +291,10 @@ public class ConversationHistoryCompactor {
         int currentTokens = TokenBudget.estimateMessagesTokens(history);
         if (!force && currentTokens < triggerTokens) return Outcome.NONE;
 
+        // 整段发送要和主对话刚发过的前缀逐字相同才能命中提示词缓存，裁剪会改掉其中的工具结果，
+        // 所以先留一份裁剪之前的样子。裁剪只改正文、不改条数和顺序，下标两边通用。
+        List<LlmClient.Message> beforePrune = summaryMode == SummaryMode.FULL ? new ArrayList<>(history) : null;
+
         // 先裁较早的大工具结果：不调模型、几乎没有成本，裁完常常就降到阈值以下，不必再做一次有损的摘要。
         // 只在超阈值时才裁：改动历史会让提示词缓存从改动处失效，平时不能动。
         int pruned = pruneOldToolResults(history);
@@ -152,10 +303,11 @@ public class ConversationHistoryCompactor {
             log.info("pruned {} older tool result(s) before compaction: tokens {} -> {}",
                     pruned, currentTokens, afterPrune);
             if (!force && afterPrune < triggerTokens) {
-                return new Outcome(pruned, false);
+                return new Outcome(pruned, false, 0);
             }
         }
-        return new Outcome(pruned, summarizeOldRounds(history, retainRounds));
+        int summaryParts = summarizeOldRounds(history, retainRounds, beforePrune == null ? history : beforePrune);
+        return new Outcome(pruned, summaryParts > 0, summaryParts);
     }
 
     /**
@@ -206,7 +358,12 @@ public class ConversationHistoryCompactor {
                 + text.substring(tailStart);
     }
 
-    private boolean summarizeOldRounds(List<LlmClient.Message> history, int retainRounds) {
+    /**
+     * @param unpruned 裁剪之前的 history（没裁剪时就是 history 本身），整段发送用它拼请求
+     * @return 摘要分了几段；0 表示这次没有做摘要（轮次不够、调用失败或返回空），history 原样未动
+     */
+    private int summarizeOldRounds(List<LlmClient.Message> history, int retainRounds,
+                                   List<LlmClient.Message> unpruned) {
         int currentTokens = TokenBudget.estimateMessagesTokens(history);
 
         // 数出开头连续的 system 消息，而不是只看 index 0。
@@ -228,11 +385,11 @@ public class ConversationHistoryCompactor {
         if (userIndices.size() <= effectiveRetainRounds) {
             log.info("compactIfNeeded skip: only {} user turns, < retain {}",
                     userIndices.size(), effectiveRetainRounds);
-            return false;
+            return 0;
         }
 
         int splitIdx = userIndices.get(userIndices.size() - effectiveRetainRounds);
-        if (splitIdx <= systemEnd) return false;
+        if (splitIdx <= systemEnd) return 0;
 
         // 摘要区里如果还夹着 system 消息（开头那段之后又被插进来的），把它们提出来原样保留。
         // 少压几个 token 的代价，远低于丢掉一条承重约束。
@@ -252,19 +409,22 @@ public class ConversationHistoryCompactor {
         }
         // 纯防御：按构造 history[systemEnd] 不可能是 system，所以只要 splitIdx > systemEnd，
         // 摘要区就一定含非 system 消息，这条到不了。留着是为了将来改切割规则时不至于裸奔。
-        if (oldMsgs.isEmpty()) return false;
+        if (oldMsgs.isEmpty()) return 0;
 
         String summary;
         try {
-            summary = summarize(oldMsgs);
+            summary = summaryMode == SummaryMode.FULL
+                    ? summarizeWholeConversation(unpruned.subList(0, splitIdx), oldMsgs)
+                    : summarize(oldMsgs);
         } catch (IOException e) {
             log.warn("conversation summary LLM call failed; skip compaction", e);
-            return false;
+            return 0;
         }
         if (summary == null || summary.isBlank()) {
             log.warn("conversation summary returned empty; skip compaction");
-            return false;
+            return 0;
         }
+        int summaryParts = plannedSummaryParts(oldMsgs);
 
         List<LlmClient.Message> rebuilt = new ArrayList<>();
         for (int i = 0; i < systemEnd; i++) {
@@ -279,10 +439,10 @@ public class ConversationHistoryCompactor {
         int afterTokens = TokenBudget.estimateMessagesTokens(rebuilt);
         replaceInPlace(history, rebuilt);
         log.info(String.format(Locale.ROOT,
-                "compacted conversationHistory: tokens %d -> %d, messages %d -> %d, summary chars %d",
+                "compacted conversationHistory: tokens %d -> %d, messages %d -> %d, summary chars %d, parts %d",
                 currentTokens, afterTokens, userIndices.size() + systemEnd /* 估值 */, rebuilt.size(),
-                summary.length()));
-        return true;
+                summary.length(), summaryParts));
+        return summaryParts;
     }
 
     /**
@@ -322,14 +482,93 @@ public class ConversationHistoryCompactor {
     }
 
     /**
-     * 真正调 LLM 摘要。包可见以便测试通过子类替换。
+     * 整段发送（{@link SummaryMode#FULL}）：把开头 system 到切分点之前的消息原样发出去，末尾追加一条总结指令。
+     *
+     * <p>不带工具定义，模型只能输出文字——和预算收尾（{@code finalizePartialResult}）那次调用是同一个做法，
+     * 各家接口都接受「历史里有工具调用、这次不带工具」。这种方式的输入接近整个窗口，比另外两种更容易
+     * 撞上窗口或超时，所以失败或返回空时退回单次摘要：退回去至少还能压下来，比整次放弃强。
+     * 被取消的不退回，没必要在 ESC 之后再发一次。</p>
+     *
+     * @param prefix  裁剪之前、从开头 system 到切分点之前的消息，和主对话发过的逐字相同
+     * @param oldMsgs 摘要区里的非 system 消息，退回单次摘要时用
      */
-    protected String summarize(List<LlmClient.Message> messages) throws IOException {
-        if (llmClient == null) {
+    protected String summarizeWholeConversation(List<LlmClient.Message> prefix, List<LlmClient.Message> oldMsgs)
+            throws IOException {
+        LlmClient client = llmClient;
+        if (client == null) {
             throw new IOException("LLM client not configured");
         }
-        StringBuilder sb = new StringBuilder();
+        List<LlmClient.Message> request = new ArrayList<>(prefix.size() + 1);
+        request.addAll(prefix);
+        request.add(LlmClient.Message.user(FULL_PROMPT));
+        try {
+            LlmClient.ChatResponse response = client.chat(request, List.of());
+            String content = response == null ? null : response.content();
+            if (content != null && !content.isBlank()) {
+                return content;
+            }
+            log.warn("whole-conversation summary returned empty; falling back to single-pass summary");
+        } catch (InterruptedIOException e) {
+            throw e;
+        } catch (IOException | RuntimeException e) {
+            if (CancellationContext.isCancelled()) {
+                throw new InterruptedIOException("任务已取消，不再退回单次摘要");
+            }
+            log.warn("whole-conversation summary failed ({}); falling back to single-pass summary", e.toString());
+        }
+        return summarize(oldMsgs);
+    }
+
+    /**
+     * 真正调 LLM 摘要。包可见以便测试通过子类替换。
+     *
+     * <p>原文没超过 {@link #MAX_SUMMARY_INPUT_CHARS}，或者不是 map-reduce：一次调用，超长部分截断。
+     * 超过上限且是 map-reduce：分段摘要再合并，任何一段失败都整体失败（抛 IOException），
+     * 由调用方放弃这次压缩、history 原样不动——缺一段的摘要比不压缩更糟，它会静默丢掉那一段。</p>
+     */
+    protected String summarize(List<LlmClient.Message> messages) throws IOException {
+        // 读一次：用户中途切换模型时，同一次压缩的各段仍用同一个模型。
+        LlmClient client = llmClient;
+        if (client == null) {
+            throw new IOException("LLM client not configured");
+        }
+        List<String> entries = renderEntries(messages);
+        int totalChars = totalLength(entries);
+        if (summaryMode != SummaryMode.MAP_REDUCE || totalChars <= MAX_SUMMARY_INPUT_CHARS) {
+            return requestSummary(client, String.format(SUMMARY_PROMPT, singlePassTranscript(entries)));
+        }
+
+        List<String> chunks = splitIntoChunks(groupIntoSteps(messages, entries), totalChars);
+        if (chunks.size() == 1) {
+            // 只有一步、而且这一步本身超长被截取过：按整段对话摘要即可，用不着合并。
+            return requestSummary(client, String.format(SUMMARY_PROMPT, chunks.get(0)));
+        }
+        log.info("map-reduce summary: transcript {} chars -> {} chunks", totalChars, chunks.size());
+        List<String> mapPrompts = new ArrayList<>();
+        for (int i = 0; i < chunks.size(); i++) {
+            mapPrompts.add(String.format(MAP_PROMPT, i + 1, chunks.size(), chunks.get(i)));
+        }
+        return reduce(client, requestAll(client, mapPrompts));
+    }
+
+    /** 这次摘要会分几段。不调模型，只给用户提示用；和 {@link #summarize} 走同一套切分。 */
+    int plannedSummaryParts(List<LlmClient.Message> messages) {
+        if (summaryMode != SummaryMode.MAP_REDUCE) {
+            return 1;
+        }
+        List<String> entries = renderEntries(messages);
+        int totalChars = totalLength(entries);
+        if (totalChars <= MAX_SUMMARY_INPUT_CHARS) {
+            return 1;
+        }
+        return splitIntoChunks(groupIntoSteps(messages, entries), totalChars).size();
+    }
+
+    /** 每条消息拼成摘要原文里的一条记录。 */
+    private static List<String> renderEntries(List<LlmClient.Message> messages) {
+        List<String> entries = new ArrayList<>(messages.size());
         for (LlmClient.Message m : messages) {
+            StringBuilder sb = new StringBuilder();
             sb.append(m.role().toUpperCase(Locale.ROOT)).append(": ");
             if (m.content() != null) {
                 // 工具结果只截一小段：用户和模型说的话原样保留，不能被大段文件内容挤出输入上限。
@@ -345,18 +584,212 @@ public class ConversationHistoryCompactor {
                 }
             }
             sb.append("\n\n");
+            entries.add(sb.toString());
+        }
+        return entries;
+    }
+
+    private static int totalLength(List<String> parts) {
+        int total = 0;
+        for (String part : parts) {
+            total += part.length();
+        }
+        return total;
+    }
+
+    /** 一次摘完：超过上限就截断，保留前面、丢掉后面。这是开关关着时的行为，逐字节保持原样。 */
+    private static String singlePassTranscript(List<String> entries) {
+        StringBuilder sb = new StringBuilder();
+        for (String entry : entries) {
+            sb.append(entry);
             if (sb.length() > MAX_SUMMARY_INPUT_CHARS) {
                 sb.append("...(超长内容已截断)\n");
                 break;
             }
         }
-        String prompt = String.format(SUMMARY_PROMPT, sb.toString());
+        return sb.toString();
+    }
+
+    /**
+     * 按「一步」归组：发起工具调用的 assistant 和紧跟着的工具结果放在同一组，切段时不拆开。
+     * 拆开的话，后一段开头是一串不知道由什么调用产生的结果，那一段的摘要说不清它们是干什么的。
+     */
+    static List<String> groupIntoSteps(List<LlmClient.Message> messages, List<String> entries) {
+        List<String> units = new ArrayList<>();
+        StringBuilder step = null;
+        for (int i = 0; i < messages.size(); i++) {
+            LlmClient.Message m = messages.get(i);
+            String entry = entries.get(i);
+            if ("tool".equals(m.role()) && step != null) {
+                step.append(entry);
+                continue;
+            }
+            if (step != null) {
+                units.add(step.toString());
+                step = null;
+            }
+            if ("assistant".equals(m.role()) && m.toolCalls() != null && !m.toolCalls().isEmpty()) {
+                step = new StringBuilder(entry);
+            } else {
+                units.add(entry);
+            }
+        }
+        if (step != null) {
+            units.add(step.toString());
+        }
+        return units;
+    }
+
+    /**
+     * 按时间顺序切段，各段长度尽量接近，每段不超过段长上限。
+     * 单独一步就超过上限的（比如粘进来的大段日志、写入大文件的参数），截成开头 + 结尾放进一段，不丢整步。
+     */
+    static List<String> splitIntoChunks(List<String> units, int totalChars) {
+        int chunkLimit = Math.max(MAX_SUMMARY_INPUT_CHARS, ceilDiv(totalChars, MAX_MAP_CHUNKS));
+        int target = ceilDiv(totalChars, ceilDiv(totalChars, chunkLimit));
+        List<String> chunks = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        for (String unit : units) {
+            String piece = unit.length() <= chunkLimit
+                    ? unit
+                    : headAndTail(unit, chunkLimit / 2, chunkLimit / 4, "这一步的记录过长，已截取", null);
+            if (current.length() > 0
+                    && (current.length() >= target || current.length() + piece.length() > chunkLimit)) {
+                chunks.add(current.toString());
+                current.setLength(0);
+            }
+            current.append(piece);
+        }
+        if (current.length() > 0) {
+            chunks.add(current.toString());
+        }
+        return chunks;
+    }
+
+    /**
+     * 把各段摘要合成一份。拼起来仍超过输入上限时（模型没守住篇幅要求），先把相邻几段合并成一份，
+     * 一层层往上收，最多 {@link #MAX_REDUCE_LEVELS} 层，再不行就截断兜底。
+     */
+    private String reduce(LlmClient client, List<String> partials) throws IOException {
+        List<String> level = partials;
+        for (int depth = 1; depth < MAX_REDUCE_LEVELS && level.size() > 1
+                && joinedPartialsLength(level) > MAX_SUMMARY_INPUT_CHARS; depth++) {
+            List<List<String>> groups = groupUnderLimit(level, MAX_SUMMARY_INPUT_CHARS);
+            if (groups.size() == level.size()) {
+                break; // 每段单独就超上限，再分组也合不动
+            }
+            List<String> prompts = new ArrayList<>();
+            for (List<String> group : groups) {
+                prompts.add(String.format(REDUCE_PROMPT, group.size(), joinPartials(group)));
+            }
+            log.info("map-reduce summary: partials too long, collapsing {} -> {}", level.size(), groups.size());
+            level = requestAll(client, prompts);
+        }
+        if (level.size() == 1) {
+            return level.get(0);
+        }
+        String joined = joinPartials(level);
+        if (joined.length() > MAX_SUMMARY_INPUT_CHARS) {
+            log.warn("map-reduce summary: {} partials still {} chars after collapsing; truncating reduce input",
+                    level.size(), joined.length());
+            joined = headAndTail(joined, MAX_SUMMARY_INPUT_CHARS / 2, MAX_SUMMARY_INPUT_CHARS / 2 - 200,
+                    "各部分摘要过长，已截取", null);
+        }
+        return requestSummary(client, String.format(REDUCE_PROMPT, level.size(), joined));
+    }
+
+    private static List<List<String>> groupUnderLimit(List<String> partials, int limit) {
+        List<List<String>> groups = new ArrayList<>();
+        List<String> current = new ArrayList<>();
+        for (String partial : partials) {
+            List<String> candidate = new ArrayList<>(current);
+            candidate.add(partial);
+            if (!current.isEmpty() && joinedPartialsLength(candidate) > limit) {
+                groups.add(current);
+                current = new ArrayList<>();
+            }
+            current.add(partial);
+        }
+        if (!current.isEmpty()) {
+            groups.add(current);
+        }
+        return groups;
+    }
+
+    private static String joinPartials(List<String> partials) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < partials.size(); i++) {
+            if (i > 0) {
+                sb.append("\n\n");
+            }
+            sb.append("【第 ").append(i + 1).append(" 部分】\n").append(partials.get(i).trim());
+        }
+        return sb.toString();
+    }
+
+    private static int joinedPartialsLength(List<String> partials) {
+        return joinPartials(partials).length();
+    }
+
+    /**
+     * 并发发出一批摘要请求，结果按提交顺序返回。全有或全无：任何一个失败、返回空或任务被取消，
+     * 整批作废、没开始的不再发。
+     */
+    private static List<String> requestAll(LlmClient client, List<String> prompts) throws IOException {
+        ExecutorService pool = Executors.newFixedThreadPool(Math.min(MAP_PARALLELISM, prompts.size()), runnable -> {
+            Thread thread = new Thread(runnable, "paicli-compaction-map-" + MAP_THREAD_SEQ.incrementAndGet());
+            thread.setDaemon(true);
+            return thread;
+        });
+        try {
+            List<Future<String>> futures = new ArrayList<>(prompts.size());
+            for (String prompt : prompts) {
+                futures.add(pool.submit(() -> {
+                    // 用户按了 ESC：还没轮到的段不再发，省得取消之后还在后台烧调用。
+                    if (CancellationContext.isCancelled()) {
+                        throw new InterruptedIOException("任务已取消，不再发起分段摘要");
+                    }
+                    String summary = requestSummary(client, prompt);
+                    if (summary == null || summary.isBlank()) {
+                        throw new IOException("分段摘要返回了空内容");
+                    }
+                    return summary.trim();
+                }));
+            }
+            List<String> results = new ArrayList<>(prompts.size());
+            for (Future<String> future : futures) {
+                results.add(future.get());
+            }
+            return results;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("分段摘要被中断");
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException io) {
+                throw io;
+            }
+            throw new IOException("分段摘要失败：" + cause, cause);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static String requestSummary(LlmClient client, String prompt) throws IOException {
         List<LlmClient.Message> req = List.of(
-                LlmClient.Message.system("你是一个对话摘要助手，只输出摘要本身，不输出元描述。"),
+                LlmClient.Message.system(SUMMARY_SYSTEM_PROMPT),
                 LlmClient.Message.user(prompt)
         );
-        LlmClient.ChatResponse response = llmClient.chat(req, null);
+        LlmClient.ChatResponse response = client.chat(req, null);
         return response == null ? null : response.content();
+    }
+
+    private static int ceilDiv(int dividend, int divisor) {
+        return (dividend + divisor - 1) / divisor;
+    }
+
+    public SummaryMode summaryMode() {
+        return summaryMode;
     }
 
     public int retainRecentRounds() {
