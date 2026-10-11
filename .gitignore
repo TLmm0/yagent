@@ -22,3 +22,18 @@ target/
 Thumbs.db
 /reports
 temp_articles.json
+
+# 本地生成、和构建无关的产物
+node_modules/
+/package.json
+/package-lock.json
+/xhs_note.html
+output/911-*/
+# 架构图的截图核对产物，以及没入库的三组图（已入库的 paicli-architecture / qa / toolcall 不受影响）
+docs/architecture/*.visual-check.*
+docs/architecture/paicli-agent-chain.*
+docs/architecture/paicli-agent-loop.*
+docs/architecture/paicli-memory.*
+
+# 个人面试准备笔记，不进公开仓库
+docs/interview-preparation-notes-*.md
