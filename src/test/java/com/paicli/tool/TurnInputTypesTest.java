@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class TurnInputTypesTest {
 
     /**
-     * 三个 Agent 入口的双参重载必须收类型，不能收 String。
+     * Agent 入口的双参重载必须收类型，不能收 String。
      *
      * <p>这是整条不变量的地基：只要签名还是 {@code (String, String)}，
      * 两个相邻的同类型参数就永远可能被传反，而编译器不会说话。</p>
@@ -29,7 +29,7 @@ class TurnInputTypesTest {
     void agentEntryPointsTakeTypedInputsNotStrings() throws Exception {
         for (String className : List.of(
                 "com.paicli.agent.Agent",
-                "com.paicli.agent.PlanExecuteAgent")) {
+                "com.paicli.agent.PlanModeRunner")) {
             Class<?> type = Class.forName(className);
             List<Method> twoArgRuns = Arrays.stream(type.getDeclaredMethods())
                     .filter(m -> "run".equals(m.getName()) && m.getParameterCount() == 2)

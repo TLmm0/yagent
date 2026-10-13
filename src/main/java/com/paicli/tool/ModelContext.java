@@ -5,7 +5,7 @@ import java.util.Locale;
 /**
  * 当前正在执行的 provider / model 绑定。
  *
- * <p>{@link ToolRegistry} 是三条执行路径共享的单例，它上面的 {@code currentProvider} /
+ * <p>{@link ToolRegistry} 是主 Agent 和子 Agent 共享的单例，它上面的 {@code currentProvider} /
  * {@code currentModel} 字段由每个 Agent 构造时写入，后写的会盖掉先写的。只要所有 Agent
  * 用同一个模型就没问题，但一旦子 Agent 允许指定自己的模型（{@code spawn_agent}），
  * 那两个字段就不再能代表"此刻正在跑的是谁"。</p>

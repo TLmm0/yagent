@@ -38,12 +38,71 @@ public final class EvalHarness {
     private EvalHarness() {
     }
 
-    /** 一次 run 的全部产物。{@code error} 非空表示这次 run 本身炸了，不计入命中也不计入未命中。 */
+    /**
+     * 一次 run 的全部产物。{@code error} 非空表示这次 run 本身炸了，不计入命中也不计入未命中。
+     *
+     * <p>{@code transcript} 是整段对话的文字版（含工具调用、工具结果和收尾闸门插进来的提醒），
+     * 由报告落盘到 {@code target/eval-reports/<报告名>-<runId>/}。没有它，判不过的题只剩一句评语，
+     * 分不清是模型答错、闸门把答案换掉了，还是数据集的参考答案本身有错。</p>
+     */
     public record AgentRun(String answer, Trajectory trajectory, long millis,
-                           TurnMetrics metrics, String error) {
+                           TurnMetrics metrics, String error, String transcript) {
+        public AgentRun(String answer, Trajectory trajectory, long millis, TurnMetrics metrics, String error) {
+            this(answer, trajectory, millis, metrics, error, null);
+        }
+
         public boolean crashed() {
             return error != null;
         }
+    }
+
+    /** 单条消息正文在文字版对话里最多保留多少字符；工具结果往往很长，只留开头够判断即可。 */
+    private static final int TRANSCRIPT_TOOL_RESULT_CHARS = 1_500;
+    private static final int TRANSCRIPT_TEXT_CHARS = 8_000;
+    private static final int TRANSCRIPT_ARGS_CHARS = 400;
+
+    /** 把对话历史渲染成可读的 markdown，system 提示词太长只记长度。 */
+    public static String renderTranscript(java.util.List<LlmClient.Message> history) {
+        if (history == null || history.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        int index = 0;
+        for (LlmClient.Message m : history) {
+            index++;
+            String role = m.role() == null ? "?" : m.role();
+            sb.append("### ").append(index).append(". ").append(role);
+            if (m.toolCallId() != null) {
+                sb.append("（tool_call_id=").append(m.toolCallId()).append("）");
+            }
+            sb.append('\n');
+            String content = m.content() == null ? "" : m.content();
+            if ("system".equals(role)) {
+                sb.append("（system 提示词，").append(content.length()).append(" 字符，略）\n\n");
+                continue;
+            }
+            int limit = "tool".equals(role) ? TRANSCRIPT_TOOL_RESULT_CHARS : TRANSCRIPT_TEXT_CHARS;
+            if (!content.isBlank()) {
+                sb.append(clip(content, limit)).append('\n');
+            }
+            if (m.toolCalls() != null) {
+                for (LlmClient.ToolCall call : m.toolCalls()) {
+                    sb.append("- 调用 `").append(call.name()).append("` ")
+                            .append(clip(call.arguments() == null ? "" : call.arguments(), TRANSCRIPT_ARGS_CHARS)
+                                    .replace('\n', ' '))
+                            .append('\n');
+                }
+            }
+            sb.append('\n');
+        }
+        return sb.toString();
+    }
+
+    private static String clip(String text, int limit) {
+        if (text.length() <= limit) {
+            return text;
+        }
+        return text.substring(0, limit) + "\n…（共 " + text.length() + " 字符，后面略）";
     }
 
     /** 按默认配置建一个 client；没有任何可用 Key 时返回 null，由调用方决定是跳过还是失败。 */
@@ -75,12 +134,14 @@ public final class EvalHarness {
             String answer = agent.run(prompt);
             Trajectory trajectory = Trajectory.of(agent.getConversationHistory());
             return new AgentRun(answer == null ? "" : answer, trajectory, elapsedMs(startNanos),
-                    metricsOf(renderer, trajectory, elapsedMs(startNanos)), null);
+                    metricsOf(renderer, trajectory, elapsedMs(startNanos)), null,
+                    renderTranscript(agent.getConversationHistory()));
         } catch (RuntimeException | Error e) {
             Trajectory trajectory = Trajectory.of(agent.getConversationHistory());
             return new AgentRun("", trajectory, elapsedMs(startNanos),
                     metricsOf(renderer, trajectory, elapsedMs(startNanos)),
-                    e.getClass().getSimpleName() + ": " + e.getMessage());
+                    e.getClass().getSimpleName() + ": " + e.getMessage(),
+                    renderTranscript(agent.getConversationHistory()));
         }
     }
 

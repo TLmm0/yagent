@@ -5,6 +5,7 @@ import com.paicli.util.AnsiStyle;
 import org.jline.terminal.Size;
 import org.jline.terminal.Terminal;
 import org.jline.utils.AttributedStyle;
+import org.jline.utils.InfoCmp;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
@@ -259,6 +260,15 @@ class BottomStatusBarTest {
             String finished = sink.toString(StandardCharsets.UTF_8);
             assertFalse(finished.contains(AnsiSeq.CLEAR_TO_EOS), finished);
             assertFalse(finished.contains("[22;1H"), "transcript scrolling is not manually forced anymore: " + finished);
+
+            // 上面两条只看得见 sink；光标定位走的是 terminal.puts()，写进终端自己的 writer，
+            // sink 里永远查不到。曾经就从这个缝里漏进来一次「输入前把光标绝对定位到 dock 上方」：
+            // 屏幕没填满时（启动、/clear 后）光标被拽到底部，中间整段留白。
+            assertFalse(Mockito.mockingDetails(terminal).getInvocations().stream()
+                            .anyMatch(invocation -> invocation.getMethod().getName().equals("puts")
+                                    && invocation.getArguments().length > 0
+                                    && invocation.getArguments()[0] == InfoCmp.Capability.cursor_address),
+                    "prompt must stay in transcript flow: no absolute cursor positioning before input");
         } finally {
             bar.close();
         }

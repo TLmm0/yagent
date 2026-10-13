@@ -84,9 +84,219 @@
     "expectedText": "createFromConfig"
   },
   {
-    "id": "plan-generation",
-    "question": "计划模式下把任务拆成执行计划的那次模型调用在哪个类？",
-    "expectedPath": "src/main/java/com/paicli/plan/Planner.java",
-    "expectedText": "class Planner"
+    "id": "plan-mode-readonly-tools",
+    "question": "计划模式的规划阶段只允许模型用只读工具，这份工具白名单定义在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/agent/PlanModeRunner.java",
+    "expectedText": "PLANNING_TOOLS"
+  },
+  {
+    "id": "completion-gate-claim-check",
+    "question": "模型不再调工具、准备收尾时，会先检查它是不是嘴上说「已修改」却从没调过写入工具，这道检查写在哪个文件？",
+    "expectedPath": "src/main/java/com/paicli/agent/CompletionGate.java",
+    "expectedText": "UNVERIFIED_CLAIM"
+  },
+  {
+    "id": "command-blacklist",
+    "question": "执行 shell 命令之前，先用正则把 rm -rf 全盘、sudo、mkfs 这类明显破坏性的命令直接拒掉，这层黑名单在哪？",
+    "expectedPath": "src/main/java/com/paicli/policy/CommandGuard.java",
+    "expectedText": "class CommandGuard"
+  },
+  {
+    "id": "audit-log-jsonl",
+    "question": "危险工具调用按天写成一行一条的 JSONL 审计日志，负责落盘的是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/policy/AuditLog.java",
+    "expectedText": "class AuditLog"
+  },
+  {
+    "id": "approval-rules",
+    "question": "交互模式下哪些工具调用要人工确认（读文件不用，写文件、执行命令、MCP 工具要），这套静态规则写在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/hitl/ApprovalPolicy.java",
+    "expectedText": "class ApprovalPolicy"
+  },
+  {
+    "id": "wechat-tool-policy",
+    "question": "微信通道里没有人能点审批，一次工具调用是放行还是拒绝，由哪个类按白名单做决定？",
+    "expectedPath": "src/main/java/com/paicli/wechat/WechatPolicyDecider.java",
+    "expectedText": "class WechatPolicyDecider"
+  },
+  {
+    "id": "html-to-markdown",
+    "question": "web_fetch 拿到网页 HTML 后，挑出正文并转成 Markdown 的是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/web/HtmlExtractor.java",
+    "expectedText": "class HtmlExtractor"
+  },
+  {
+    "id": "ssrf-and-rate-limit",
+    "question": "抓网页时拒绝访问本机和内网地址、并且限制每分钟请求次数的策略在哪？",
+    "expectedPath": "src/main/java/com/paicli/web/NetworkPolicy.java",
+    "expectedText": "SSRF"
+  },
+  {
+    "id": "search-provider-selection",
+    "question": "web_search 用哪家搜索服务（智谱、SerpApi、SearXNG）是按环境变量自动挑的，挑选逻辑在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/web/SearchProviderFactory.java",
+    "expectedText": "SEARCH_PROVIDER"
+  },
+  {
+    "id": "llm-retry-backoff",
+    "question": "调大模型接口遇到瞬时故障时，判断该不该重试、要等多久再试的策略在哪个文件？",
+    "expectedPath": "src/main/java/com/paicli/llm/LlmRetryPolicy.java",
+    "expectedText": "class LlmRetryPolicy"
+  },
+  {
+    "id": "reasoning-trace-log",
+    "question": "模型的思考过程除了在终端上流式显示，还会写进日志，专门负责写这类日志的工具类是哪个？",
+    "expectedPath": "src/main/java/com/paicli/llm/LlmTraceLogger.java",
+    "expectedText": "logReasoning"
+  },
+  {
+    "id": "memory-dedup",
+    "question": "保存长期记忆时，忽略全角半角、大小写和标点差异来判断新旧两条是不是重复，这段逻辑在哪？",
+    "expectedPath": "src/main/java/com/paicli/memory/MemoryDeduplicator.java",
+    "expectedText": "class MemoryDeduplicator"
+  },
+  {
+    "id": "memory-index-injection",
+    "question": "长期记忆不再按关键词打分检索，而是把全部记忆整理成索引放进系统提示词，这份索引是哪个类生成的？",
+    "expectedPath": "src/main/java/com/paicli/memory/MemoryIndexBuilder.java",
+    "expectedText": "INLINE_CONTENT_MAX_TOKENS"
+  },
+  {
+    "id": "long-term-memory-persist",
+    "question": "长期记忆是在哪个类里读写磁盘上那份 JSON 文件的？",
+    "expectedPath": "src/main/java/com/paicli/memory/LongTermMemory.java",
+    "expectedText": "saveToDisk"
+  },
+  {
+    "id": "side-git-snapshot",
+    "question": "每轮改文件之前给工作区拍快照，用的是一个独立的 git 仓库，直接操作这个侧仓（建快照、恢复、清理、处理残留的锁文件）的是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/snapshot/SideGitManager.java",
+    "expectedText": "preTurnSnapshot"
+  },
+  {
+    "id": "runtime-http-api",
+    "question": "serve --http 启动后提供建会话、发消息、用 SSE 拉事件这些接口，这个 HTTP 服务是哪个类实现的？",
+    "expectedPath": "src/main/java/com/paicli/runtime/api/RuntimeApiServer.java",
+    "expectedText": "X-PaiCLI-API-Key"
+  },
+  {
+    "id": "durable-task-queue",
+    "question": "后台任务排队、领取、标记完成都记在 SQLite 里，管理这个持久化任务队列的是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/runtime/task/DurableTaskManager.java",
+    "expectedText": "claimNext"
+  },
+  {
+    "id": "cancellation-token-context",
+    "question": "取消令牌按线程存取（子线程也能继承），工作线程靠它判断这次运行有没有被用户取消，这是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/runtime/CancellationContext.java",
+    "expectedText": "InheritableThreadLocal"
+  },
+  {
+    "id": "skill-frontmatter-parse",
+    "question": "SKILL.md 开头那段 YAML 元数据没用第三方库，是自己写的极简解析器解析的，这个解析器在哪？",
+    "expectedPath": "src/main/java/com/paicli/skill/SkillFrontmatterParser.java",
+    "expectedText": "SnakeYAML"
+  },
+  {
+    "id": "builtin-skill-extract",
+    "question": "jar 里自带的 skill 是在哪个类里被解压到本地缓存目录、并按版本号决定要不要覆盖的？",
+    "expectedPath": "src/main/java/com/paicli/skill/SkillBuiltinExtractor.java",
+    "expectedText": "skills-cache"
+  },
+  {
+    "id": "skill-body-injection",
+    "question": "模型调 load_skill 之后，skill 正文先暂存，等下一次调模型之前再作为一条消息注入对话，这个暂存区是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/skill/SkillContextBuffer.java",
+    "expectedText": "drainForInjection"
+  },
+  {
+    "id": "mcp-config-merge",
+    "question": "合并用户级和项目级的 mcp.json，并展开配置里 ${VAR} 这种变量的是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/mcp/config/McpConfigLoader.java",
+    "expectedText": "expandString"
+  },
+  {
+    "id": "mcp-startup-nonblocking",
+    "question": "启动时并行拉起所有 MCP server，等不及就先显示首屏、剩下的在后台继续初始化，这段在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/mcp/McpServerManager.java",
+    "expectedText": "printStartupTimeout"
+  },
+  {
+    "id": "local-path-mention",
+    "question": "用户输入里写 @ 加本地文件或目录路径时，把它展开成文件内容块或目录清单的是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/cli/LocalPathMentionExpander.java",
+    "expectedText": "renderDirectory"
+  },
+  {
+    "id": "plan-review-input",
+    "question": "计划审阅时，用户输入 y、run、cancel 或者一段补充说明，被解析成执行、取消还是补充重规划，这个解析在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/cli/PlanReviewInputParser.java",
+    "expectedText": "SUPPLEMENT"
+  },
+  {
+    "id": "init-pai-md",
+    "question": "/init 命令扫描项目结构后生成 PAI.md 初稿，这段逻辑在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/cli/ProjectMemoryInitializer.java",
+    "expectedText": "InitResult"
+  },
+  {
+    "id": "history-secret-filter",
+    "question": "上下键翻出来的输入历史里不保存带 API Key 之类密钥的行，这个过滤在哪？",
+    "expectedPath": "src/main/java/com/paicli/cli/PaiCliHistory.java",
+    "expectedText": "SECRET_ASSIGNMENT"
+  },
+  {
+    "id": "fold-threshold",
+    "question": "行内渲染时，代码块或工具输出要超过多少行才折叠，这个判断在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/render/inline/FoldPolicy.java",
+    "expectedText": "paicli.inline.fold.min.lines"
+  },
+  {
+    "id": "inline-diff",
+    "question": "写文件后终端里显示红删绿增的 diff，这个 diff 是哪个类算出来并渲染的？",
+    "expectedPath": "src/main/java/com/paicli/render/inline/InlineDiffRenderer.java",
+    "expectedText": "LCS"
+  },
+  {
+    "id": "ripgrep-engine",
+    "question": "grep_code 优先调用本机的 rg 命令搜索，调用 rg 的那个搜索实现在哪？",
+    "expectedPath": "src/main/java/com/paicli/tool/RipgrepCodeSearchEngine.java",
+    "expectedText": "class RipgrepCodeSearchEngine"
+  },
+  {
+    "id": "java-scan-fallback",
+    "question": "本机没装 ripgrep 时，grep_code 回退用的纯 Java 文件扫描实现在哪？",
+    "expectedPath": "src/main/java/com/paicli/tool/JavaCodeSearchEngine.java",
+    "expectedText": "class JavaCodeSearchEngine"
+  },
+  {
+    "id": "compaction-threshold-formula",
+    "question": "上下文压缩什么时候触发按窗口大小算，最多只给摘要输出预留 20k token，这个阈值公式定义在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/context/ContextProfile.java",
+    "expectedText": "MAX_SUMMARY_OUTPUT_RESERVE_TOKENS"
+  },
+  {
+    "id": "image-reference-parse",
+    "question": "输入里的 @image:路径 和 @clipboard 是在哪个类里识别出来、转成带图片的用户消息的？",
+    "expectedPath": "src/main/java/com/paicli/image/ImageReferenceParser.java",
+    "expectedText": "@clipboard"
+  },
+  {
+    "id": "deepseek-http11",
+    "question": "DeepSeek 的流式请求为了避免网关把长连接重置，被强制走 HTTP/1.1，这个设置在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/llm/DeepSeekClient.java",
+    "expectedText": "HTTP_1_1"
+  },
+  {
+    "id": "sensitive-page-rules",
+    "question": "浏览器自动化时，网银、支付宝、GitHub 设置页这类敏感页面的网址规则定义在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/browser/SensitivePagePolicy.java",
+    "expectedText": "alipay"
+  },
+  {
+    "id": "conversation-replay",
+    "question": "会话恢复时，把账本里按行追加的消息流水回放成可以直接塞回 Agent 的对话历史，这段在哪？",
+    "expectedPath": "src/main/java/com/paicli/history/ConversationReplay.java",
+    "expectedText": "class ConversationReplay"
   }
 ]

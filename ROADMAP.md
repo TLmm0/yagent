@@ -9,7 +9,7 @@
 **已完成**
 
 - ReAct循环（思考-行动-观察）
-- GLM-5.1 API集成
+- GLM-5.3 API集成
 - 5个基础工具（文件、Shell、项目创建）
 - 交互式CLI
 - 约400行代码
@@ -35,6 +35,8 @@
 - 规划-执行分离架构
 
 **教程标题候选**：《Agent只会一步一步执行？教它先规划后行动，复杂任务也能搞定》
+
+**2026-10-13 改造**：独立的 Plan-and-Execute（规划器出 DAG、再逐个子任务执行，`PlanExecuteAgent` + `plan/` 包）已删除。`/plan` 改为同一个 ReAct Agent 的两次 run：先只用只读工具探索并写出计划，用户批准后再带全部工具执行（`PlanModeRunner`）。原因：规划器调模型时不带工具，没看代码就定计划；它又是第三条要同步维护的主循环，已经出现过漂移。任务分解、依赖管理、计划可视化、失败重规划这几项随之移除，计划审阅（执行 / 取消 / 补充后重新规划）保留。
 
 ---
 
@@ -152,7 +154,7 @@
 **功能迭代**：
 - 同一轮 LLM 返回多个 `tool_calls` 时并行执行
 - ReAct、Plan-and-Execute、Multi-Agent Worker 复用统一批量工具执行入口
-- Plan-and-Execute 按 DAG 依赖批次并行执行独立任务
+- Plan-and-Execute 按 DAG 依赖批次并行执行独立任务（2026-10-13 随 `/plan` 改造移除）
 - Multi-Agent 按依赖批次并行调度多个 Worker
 - 工具批次统一超时，超时工具会被取消并返回可回灌结果
 
@@ -169,13 +171,13 @@
 
 **已完成**
 
-**目标**：支持多模型运行时切换，当前包含 GLM-5.1、DeepSeek V4、StepFun 和 Kimi K2.6
+**目标**：支持多模型运行时切换，当前包含 GLM-5.3、DeepSeek V4、StepFun 和 Kimi K2.6
 
 **功能迭代**：
 - `LlmClient` 接口抽象：将 GLMClient 的内部类型（Message、ToolCall、Tool 等）提升为接口级公共类型
 - `AbstractOpenAiCompatibleClient` 基类：共享 SSE 流式解析、请求构建、工具调用增量合并逻辑
 - `GLMClient` / `DeepSeekClient` / `StepClient` / `KimiClient` 瘦子类：仅提供 API URL、模型名、API Key 与 provider 差异
-- 运行时模型切换：`/model glm-5.1` / `/model glm-5v-turbo` 明确切 GLM 模型；`/model deepseek` / `/model step` / `/model kimi` 切 provider 并读取配置里的具体模型
+- 运行时模型切换：`/model glm-5.3` / `/model glm-5v-turbo` 明确切 GLM 模型；`/model deepseek` / `/model step` / `/model kimi` 切 provider 并读取配置里的具体模型
 - 配置持久化：`~/.paicli/config.json` 存储默认模型，支持 `.env` 回退读取 API Key
 - `LlmClientFactory` 工厂：根据 provider 名称和配置创建对应客户端
 
@@ -283,7 +285,7 @@
 
 ## 第12期：长上下文工程（适配 200k–1M 模型 + prompt caching） ✅
 
-**目标**：适配 GLM-5.1（200k）/ DeepSeek V4（1M）/ StepFun（256k）/ Kimi K2.6（256k）/ Claude Sonnet 4.6（1M）等长上下文模型。第 3 期 Memory 是基于"短上下文兜底"假设设计的，长窗口下要切换策略。
+**目标**：适配 GLM-5.3（200k）/ DeepSeek V4（1M）/ StepFun（256k）/ Kimi K2.6（256k）/ Claude Sonnet 4.6（1M）等长上下文模型。第 3 期 Memory 是基于"短上下文兜底"假设设计的，长窗口下要切换策略。
 
 **功能迭代**（详细开发任务见 `docs/phase-12-long-context.md`）：
 - `LlmClient` 接口扩展能力声明：`maxContextWindow()` / `supportsPromptCaching()` / `promptCacheMode()`
@@ -487,7 +489,7 @@
 
 **前置依赖**：第 1–16 期全链路（所有 system prompt 的累积）
 
-**当前状态**：MVP 已落地。ReAct、Plan task executor、Multi-Agent 三角色、Planner 已接入 `PromptAssembler`，内置资源位于 `src/main/resources/prompts/`，覆盖路径支持 `~/.paicli/prompts/...` 与 `.paicli/prompts/...`。
+**当前状态**：MVP 已落地。ReAct、Plan task executor、Multi-Agent 三角色、Planner 已接入 `PromptAssembler`（Multi-Agent 三角色已于 2026-09-06 下线；Plan task executor、Planner 已于 2026-10-13 随 `/plan` 改造删除，`modes/plan.md` 改为规划阶段说明、`modes/planner.md` 删除），内置资源位于 `src/main/resources/prompts/`，覆盖路径支持 `~/.paicli/prompts/...` 与 `.paicli/prompts/...`。
 
 **目标**：把分散在 `Agent.java` / `PlanExecuteAgent.java` / `SubAgent.java` 三处的硬编码 system prompt 重构为编译时嵌入的 Markdown 分层，支持用户级覆盖，让 prompt 调优从"改 Java 源码 + 重编译"变成"改 Markdown 文件"。
 

@@ -18,10 +18,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 **本机 `mvn` 不在 PATH 上**（`which mvn` → not found）。可用的是 IntelliJ 内置 Maven 3.9.9，下面所有 `mvn` 都要替换成它，或先在当前 shell 里定义别名：
 
 ```bash
-alias mvn="/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin/mvn"
+alias mvn='"/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin/mvn"'
 ```
 
-（路径含空格，直接调用时必须整体加引号。JDK 是 21，`pom.xml` 目标是 17。）
+（路径含空格：直接调用时必须整体加引号；写成别名时引号里还要再包一层引号，否则别名展开后会在空格处断开，报 `no such file or directory: /Applications/IntelliJ`。JDK 是 21，`pom.xml` 目标是 17。）
 
 ```bash
 cp .env.example .env                      # 至少配置一个 API Key
@@ -35,7 +35,7 @@ mvn test -Dtest=XxxTest -DskipTests=false # 单个测试类（-DskipTests=false 
 mvn test -Dtest=XxxTest#methodName -DskipTests=false
 mvn test -DskipTests=false                # 全量回归，发版或大重构前跑
 
-mvn test -Dtest=EvalDatasetTest -DskipTests=false            # 评测数据集 + harness 自检（免费，2 秒）
+mvn test -Dtest=EvalDatasetTest -DskipTests=false            # 评测数据集 + harness 自检（免费，约 10 秒：50 道修复题各编译运行两遍）
 mvn test -Dtest=Layer1EvalTest -DskipTests=false -Dpaicli.eval=true   # 第一层+第二层（真调模型，花钱）
 mvn test -Dtest=Layer3JudgeTest -DskipTests=false -Dpaicli.eval=true \
          -Dpaicli.eval.judge.provider=deepseek \
@@ -51,7 +51,7 @@ mvn test -Dtest=CompactionSummaryEvalTest -DskipTests=false -Dpaicli.eval=true \
 
 `-Pquick` 排除了 10 个慢测试（外部进程 / 网络超时 / 命令超时 / 真实 LLM 调用）：`McpServerManagerTest`、`StdioTransportTest`、`StreamableHttpTransportTest`、`ToolRegistryTest`、`WebFetcherTest`、`AgentPlaygroundTest`、`CodeSearchEndToEndEvalTest`、`Layer1EvalTest`、`Layer3JudgeTest`、`CompactionSummaryEvalTest`。改到 MCP transport、ToolRegistry 或 web fetch 时，quick 通过不代表安全，要单独跑对应类。
 
-**当前 `-Pquick` 应当全绿（1037 个用例，2026-10-10 `clean test -Pquick` 实测）。** 曾经长期挂着的 `TerminalMarkdownRendererTest.wrapsWideMultiColumnTableInsideTerminalWidth` 已于 2026-09-13 修复：它不是「执行顺序依赖的 flake」，是**断言量错了东西**——用 `String.length()` 量带 ANSI 转义的行，而 `AnsiStyle.ENABLED` 是 `static final`，值取决于哪个测试类先加载它，于是单独跑绿、全量跑红。现在按显示宽度断言。**不要再把测试失败归因为「已知基线」**：那条红线挂了很久，代价是所有人（包括 agent）养成了跳过它的习惯，而它守的恰恰是宽表格渲染——真出问题时没人看。
+**当前 `-Pquick` 应当全绿（1064 个用例，2026-10-13 删掉 Plan-and-Execute 后 `clean test -Pquick` 实测）。** 曾经长期挂着的 `TerminalMarkdownRendererTest.wrapsWideMultiColumnTableInsideTerminalWidth` 已于 2026-09-13 修复：它不是「执行顺序依赖的 flake」，是**断言量错了东西**——用 `String.length()` 量带 ANSI 转义的行，而 `AnsiStyle.ENABLED` 是 `static final`，值取决于哪个测试类先加载它，于是单独跑绿、全量跑红。现在按显示宽度断言。**不要再把测试失败归因为「已知基线」**：那条红线挂了很久，代价是所有人（包括 agent）养成了跳过它的习惯，而它守的恰恰是宽表格渲染——真出问题时没人看。
 
 按改动范围选验证路径：
 
@@ -60,7 +60,7 @@ mvn test -Dtest=CompactionSummaryEvalTest -DskipTests=false -Dpaicli.eval=true \
 | 代码搜索工具 | `mvn test -Dtest=ToolRegistryTest,CodeSearchGoldenSetTest,ApprovalPolicyTest -DskipTests=false` |
 | 命令解析 | `mvn test -Dtest=CliCommandParserTest,PlanReviewInputParserTest,MainInputNormalizationTest -DskipTests=false` |
 | 会话回放 | `mvn test -Dtest=ConversationReplayTest,AgentRestoreHistoryTest,ConversationLedgerTest -DskipTests=false` |
-| DAG / Plan | `mvn test -Dtest=ExecutionPlanTest -DskipTests=false` |
+| /plan 计划模式 | `mvn test -Dtest=PlanModeRunnerTest,PlanReviewInputParserTest,TurnInputTypesTest -DskipTests=false` |
 | Agent 安全阀 / 停滞检测 / 收尾闸门 | `mvn test -Dtest=AgentBudgetTest,AgentBudgetFinalizationTest,CompletionGateTest,CompletionGateLoopTest -DskipTests=false` |
 | 记忆 | `mvn test -Dtest=MemoryIndexBuilderTest,MemoryManagerTest,LongTermMemoryTest,MemoryEntryTest -DskipTests=false` |
 | 上下文压缩 | `mvn test -Dtest=ConversationHistoryCompactorTest,ConversationHistoryCompactorMapReduceTest,ConversationHistoryCompactorFullModeTest,ToolResultPruningTest,CompactionScenarioTest -DskipTests=false` |
@@ -88,17 +88,20 @@ java -jar target/paicli-1.0-SNAPSHOT.jar serve --http [--port 8080] # Runtime AP
 
 PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版本 `v16.1.0` 与 Maven 产物 `paicli-1.0-SNAPSHOT.jar` 不一致是正常状态。
 
-### 三条执行路径，一套共享底座
+**对外显示名是 `yagent`**（2026-10-11 起）：启动画面、帮助与提示文字、`prompts/base.md` 里模型的自称、内置 skill 的 author 都写 yagent，本机启动命令也叫 `yagent`（`~/.local/bin/yagent`，不在仓库里）。**内部标识仍是 paicli，别顺手改**：包名 `com.paicli`、数据目录 `~/.paicli` / `.paicli/`、`PAICLI_*` 环境变量、`paicli.*` 系统属性、日志文件名、MCP `clientInfo.name`、微信 iLink `client_id`、Runtime API 的 `X-PaiCLI-API-Key` 头、快照侧仓的提交身份——改了会让已有数据、配置或对接方对不上。
+
+### 两条执行路径，一套共享底座
 
 | 路径 | 入口 | 触发 |
 |------|------|------|
-| ReAct | `agent/Agent.java` | 默认 |
-| Plan-and-Execute | `agent/PlanExecuteAgent.java` + `plan/Planner.java` | `/plan` |
+| ReAct 主 Agent | `agent/Agent.java` | 默认；`/plan` 也跑在它上面 |
 | 只读探索子 Agent | `agent/SubAgent.java` + `agent/ReadOnlyExplorer.java` | 模型调 `spawn_agent` |
 
-第三条不是用户显式选的模式，是模型在宽范围探索时自己派生的。Multi-Agent 编排（`/team` + `AgentOrchestrator`，Planner/Worker/Reviewer 三角色）已于 2026-09-06 下线，上下文隔离的价值改由 `spawn_agent` 承担；`AgentRole` 现在只剩 `EXPLORER` 一个值。
+子 Agent 不是用户显式选的模式，是模型在宽范围探索时自己派生的。Multi-Agent 编排（`/team` + `AgentOrchestrator`，Planner/Worker/Reviewer 三角色）已于 2026-09-06 下线，上下文隔离的价值改由 `spawn_agent` 承担；`AgentRole` 现在只剩 `EXPLORER` 一个值。
 
-三条路径共享 `ToolRegistry` / `MemoryManager` / `SnapshotService`。**不要给某一条路径造孤立能力**——新增工具或记忆行为要让三条路径都能用。并行工具执行统一走 `ToolRegistry.executeTools()`（默认最多 4 并发，结果保持原始顺序），不要在 Agent 里手写 for-loop。
+**`/plan` 不是第三条路径**（2026-10-13 起）：`agent/PlanModeRunner.java` 让同一个主 Agent 跑两次 run——规划阶段用 `Agent.RunScope(PLANNING_TOOLS, explicitTask=true)` 只给只读工具，输出计划；用户在审阅里回车 / ESC / I 之后，执行阶段不限工具。白名单只在工具定义发给模型前过滤一次，`TurnToolPolicy.authorize()` 会拒绝本轮没暴露的工具，所以执行侧自动跟着收窄。原来的 Plan-and-Execute（`PlanExecuteAgent` + `plan/` 包，规划器不带工具出 DAG）已删除：规划时看不到代码，又是第三份要同步的主循环，已经出现过漂移。规划说明在 `prompts/modes/plan.md`，随用户消息注入，不进 system prompt。
+
+两条路径共享 `ToolRegistry` / `MemoryManager` / `SnapshotService`。**不要给某一条路径造孤立能力**——新增工具或记忆行为要让两条路径都能用。并行工具执行统一走 `ToolRegistry.executeTools()`（默认最多 4 并发，结果保持原始顺序），不要在 Agent 里手写 for-loop。
 
 ### 关键文件锚点
 
@@ -142,13 +145,13 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
 
 这样 20 轮各不相同的正经任务不构成周期、永不触发，而从第 3 轮开始打转的第 6 轮就被抓到。
 
-**首次命中不直接杀**：三条路径都先调 `consumeStagnationNudge()` 往历史追加一条提醒（actor 标签 `stagnation_nudge`）并清空签名窗口，每次 run 只提醒一次，再次攒满才走 `finalizePartialResult()`。误杀比漏杀贵——正常的重试和轮询不该被当成死循环。`check()` 的契约不变，仍在停滞时返回 `STAGNATION_DETECTED`，nudge 由调用点显式消费。
+**首次命中不直接杀**：两条路径都先调 `consumeStagnationNudge()` 往历史追加一条提醒（actor 标签 `stagnation_nudge`）并清空签名窗口，每次 run 只提醒一次，再次攒满才走 `finalizePartialResult()`。误杀比漏杀贵——正常的重试和轮询不该被当成死循环。`check()` 的契约不变，仍在停滞时返回 `STAGNATION_DETECTED`，nudge 由调用点显式消费。
 
 ### 收尾闸门（`agent/CompletionGate.java`）
 
 **「本轮没有 tool_calls」不再直接等于退出。** 这个判据本身站得住——协议层就是这么表达「我说完了」的——但它一个信号扛了两个语义：*模型认为自己不需要工具了* 和 *任务确实完成了*。分叉时（放弃了但说得圆满、幻觉完成、工具调用丢了、压根没看见工具）老行为直接 return，没有任何东西接着。
 
-闸门插在三条路径 return 之前，只看本次 run 的既成事实，不额外调模型。四条规则按优先级：
+闸门插在两条路径 return 之前，只看本次 run 的既成事实，不额外调模型。四条规则按优先级：
 
 | 规则 | 触发 | 默认 |
 |------|------|------|
@@ -159,9 +162,11 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
 
 **闸门拦下的那一轮必须 `budget.recordToolCalls(null)`。** 这是 `<no-tools>` 哨兵唯一的来源——之前它是死代码，因为无工具轮直接就退出了。闸门自己会退化成「我完成了」→「还没」→「好的，我完成了」的纯文本对打，全程零工具调用，不记哨兵的话签名窗口停在闸门介入之前，怎么打转都攒不满周期。两道刹车分工：闸门管「该不该放行」，停滞检测管「是不是在原地打转」。
 
-双层上限防闸门自己失控：每条规则每 run 一次，总干预次数 `-Dpaicli.react.completion.gate.max`（默认 3）。`-Dpaicli.react.completion.gate=off` 整体退回老行为，`-Dpaicli.react.completion.gate.selfcheck=on` 开自检。只读路径用 `readOnlyFromSystemProperties()`（无 `UNVERIFIED_CLAIM`、无自检）。
+双层上限防闸门自己失控：每条规则每 run 一次，总干预次数 `-Dpaicli.react.completion.gate.max`（默认 3）。`-Dpaicli.react.completion.gate=off` 整体退回老行为，`-Dpaicli.react.completion.gate.selfcheck=on` 开自检。只读路径（子 Agent，以及 `/plan` 的规划阶段——`RunScope` 带白名单时）用 `readOnlyFromSystemProperties()`（无 `UNVERIFIED_CLAIM`、无自检）。
 
 两个容易改错的点：**校验工具名要用全量注册表不是本轮曝光**（不 actionable 的输入曝光 0 个工具，而那正是最该拦的时候）；**`invokedToolNames()` 记的是发起不是执行成功**，HITL 拒绝的调用也算，调用过任何 `mcp__*` 时 `UNVERIFIED_CLAIM` 整个放行（动态注册，本地判断不了它改不改文件）。
+
+**闸门提示必须让最后一条回复能独立成立。** Runtime API、微信、评测只交付最后一条回复。2026-10-12 第三层评测踩过：讲停滞检测的回答转述提示词「已完成/已验证/未完成」被 `UNVERIFIED_CLAIM` 拦下，模型把提示当成用户质疑，跑 `mvn test` 自证，交出去的只剩一段答辩。所以现在提示开头写明是程序自动发出的，要求把完整回答重写一遍；引号里、带否定项的斜杠状态清单里、条件分句里的「已修改 / 已验证」不算声称。别为了「更严」把这些删掉。
 
 ### 工具集
 
@@ -171,7 +176,7 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
 
 `spawn_agent` 和 `recall_memory` 都是条件注册，但注入点不同，导致可用范围不同：
 
-- `recall_memory` 由 **Agent 构造器**注入（`Agent.java:81` / `PlanExecuteAgent.java:164`），只要建了 Agent 就有；裸 `new ToolRegistry()`（测试里常见）没有它。
+- `recall_memory` 由 **Agent 构造器**注入（`Agent.java:108`），只要建了 Agent 就有；裸 `new ToolRegistry()`（测试里常见）没有它。
 - `spawn_agent` 只在 **`Main` 交互式启动路径**注入（`Main.java:321`）。所以**微信通道 / Runtime API / TUI / headless 都拿不到它**——那不是 bug，是没接线。要在这些入口启用，得在各自的启动路径上也调 `setSubAgentSpawner`。
 
 没注入时工具不出现在 `getToolDefinitions()` 里，模型看不见就不会调用，不需要在提示词里解释「此工具当前不可用」。它派一个 `AgentRole.EXPLORER` 子 Agent，工具白名单硬编码为 `read_file` / `list_dir` / `glob_files` / `grep_code`——**不含 `spawn_agent` 本身，递归防护只靠这个白名单，没有深度计数器**。子 Agent 与主 Agent 共享同一个 ToolRegistry（PathGuard 照常生效），但有独立 `conversationHistory`，中间过程不回流，只返回摘要。**「不回流」指的是不进主 Agent 的上下文，不等于不给人看**：交互式路径通过 `ReadOnlyExplorer.setOutputSupplier(renderer::stream)` 把执行过程（思考、工具调用、输出）打到终端，非交互入口（微信 / Runtime API / headless / 测试）保持静默空流。打印不改变返回值，交付物仍然只有摘要。硬轮数上限 12。
@@ -187,6 +192,7 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
 Provider 相关的坑：
 
 - **DeepSeek / Kimi thinking 模式**：assistant tool-call 消息的 `reasoning_content` 必须随下一轮请求带回历史；其他 provider 只写日志 / 展示。
+- **GLM-5.3 强制思考**：`thinking.type=disabled` 在标准端点返回 400（code 1210），在 Coding Plan 端点不报错但仍会少量思考。思考深度用顶层 `reasoning_effort`，只收 `low` / `high` / `max`（默认 `max`，`medium` 也是 400），GLM-5.2 起才有这个字段。`/thinking off` 在 5.3 上改发 `low`，见 `GLMClient.customizeRequestBody()`。
 - **DeepSeek SSE 强制 HTTP/1.1**，规避部分网关把 HTTP/2 长流重置成 `stream was reset: INTERNAL_ERROR`。
 - **DeepSeek 按纯文本 provider 处理**：`supportsImageInput()` 返回 false，历史里的图片 `ContentPart` 序列化时会替换成文本提示，不能把 `image_url` block 发过去。
 - **xfyun**：`model` 必须填服务管控页的 `modelId`，不是公开模型名 / HF 仓库名；微调模型用 `/config provider xfyun --lora-id <resourceId>`，会作为 HTTP header `lora_id` 发出；当前不向上游发送内置工具列表。
@@ -206,7 +212,7 @@ Provider 相关的坑：
 
 - **交互主路径不要新增裸 `System.out.println`**，一律走 `Renderer.stream()`。例外只有 fatal bootstrap / runtime API / legacy TUI 降级。
 - 启动顺序必须是 `Terminal → LineReader → Renderer`；inline 首屏通过 `InlineRenderer.installStartupScreen(...)` 挂到 `LineReader.CALLBACK_INIT`，不能在 `readLine` 前裸写 stdout，否则 logo 会被首次重绘滚出可视区。
-- `BottomStatusBar` 由 JLine `Status` 托管滚动区域，不要手写 `\n` / `moveUp` / `CLEAR_TO_EOS`。
+- `BottomStatusBar` 由 JLine `Status` 托管滚动区域，不要手写 `\n` / `moveUp` / `CLEAR_TO_EOS`，也不要在输入前把光标绝对定位到 dock 上方——屏幕没填满时（启动、`/clear` 后）会在首屏上方留出一大段空白，2026-10-12 刚删掉。
 - 行内折叠有阈值：`FoldPolicy` 默认超过 200 行才折，短代码块/单个工具调用直接铺开。`-Dpaicli.inline.fold.min.lines=N`（0 = 一律折叠，很大 = 从不折叠）。
 - live thinking 区只能清理自己刚打印的几行，不能用独立 `Display.update()` / `CLEAR_TO_EOS` 向上覆盖 transcript。
 - 状态栏 `ctx` = 仍会带入下一轮请求的上下文估算；`in/out/cache` = 最近一次任务的 LLM 调用统计。**两者语义不同，不要混用。**
@@ -227,11 +233,11 @@ Provider 相关的坑：
 |------|------------|
 | 命令入口 | `CliCommandParser.CommandType` 枚举 + `parse()` **和** `Main.java:417` 的 switch **和** `Main.slashCommandHints()`（漏第三处 = 命令能跑但补全/palette 里看不见）+ 测试 + `README.md` + `AGENTS.md` |
 | Plan 审阅交互 | `Main.java` + `PlanReviewInputParser.java` + 测试 + 手工验证（含 raw mode 和回退路径） |
-| 工具集 | `ToolRegistry.java` + Agent/PlanExecuteAgent/SubAgent 提示词 + 可能的 Planner 提示词 + 文档 |
+| 工具集 | `ToolRegistry.java` + Agent/SubAgent 提示词 + 文档；新工具是只读的，考虑要不要进 `PlanModeRunner.PLANNING_TOOLS` |
 | 模型 / 接口 | 对应 `*Client.java` + `LlmClientFactory.java` + `.env.example` + 文档 |
 | Web / 搜索 | `web/` + `ToolRegistry` + `.env.example` + 文档 + 测试 |
 | Memory | `MemoryManager` + `LongTermMemory` + `MemoryIndexBuilder` + `TokenBudget` + 测试 + 文档 |
-| 循环退出 / 安全阀 | `AgentBudget` + `CompletionGate` + Agent/PlanExecuteAgent/SubAgent 三处 nudge 消费点**和**三处闸门调用点 + 测试 + 文档（三条路径必须对称） |
+| 循环退出 / 安全阀 | `AgentBudget` + `CompletionGate` + Agent/SubAgent 两处 nudge 消费点**和**两处闸门调用点 + 测试 + 文档（两条路径必须对称） |
 | HITL / 策略 | `policy/` + `ToolRegistry` + `HitlToolRegistry` + 提示词 + `.env.example` + 文档 + 测试 |
 | MCP | `mcp/` + `ToolRegistry` + HITL + `AuditLog` + 提示词 + 文档 + 测试 |
 
@@ -240,7 +246,7 @@ Provider 相关的坑：
 - **记忆**：长期记忆的主路径是 `/save` 或用户明确要求保存，不做通用的自动事实提取；**但有一条例外**——`Agent.run()` 每轮无条件调用 `storeExplicitBrowserMemoryHint`（`Agent.java:173`），从用户消息推导浏览器登录域名并写入记忆，用户并没有要求保存。以前这里只写了「不自动提取事实」，不准确。只存跨会话稳定事实，默认项目级作用域。检索走「索引 + `recall_memory` 按需取全文」，由模型判断相关性，不做关键词打分预筛（`MemoryIndexBuilder`）。`PAI.md` 管团队共享规则，不要把一次性协作经验写进去。
 - **只有一道压缩**：`ConversationHistoryCompactor` 压 `conversationHistory`，也就是真正发给 LLM 的消息列表。**system 消息一条都不进摘要区**——受保护前缀是开头连续的全部 system（不是只看 index 0），夹在中间的会被提到摘要之前并打 warn；刷新 system prompt 走 `installSystemPrompt()` 而不是裸 `set(0, …)`，后者在不变量被破坏时会静默吃掉 index 0 上的消息（最坏是刚压出来的摘要）。自动阈值按 `window - min(20k, window/4)` 只预留最多 20k token 摘要输出空间。超阈值后**先裁剪、不够再摘要**：最近 3 步之前、超过 4000 字符的工具结果裁成开头 2000 + 结尾 1000（按步数保护，不按用户消息数；只在超阈值时裁，平时不动以免打掉提示词缓存），摘要原文里每条工具结果再只截 800 + 400，细节见 `AGENTS.md`，验证跑 `ToolResultPruningTest,ConversationHistoryCompactorTest`。摘要方式由 `-Dpaicli.compaction.summary=truncate|mapreduce|full` 选，默认 `truncate`：拼成文字后超过 6 万字符截断、只摘前面（丢的是紧挨最近几轮的较新那段）；`mapreduce` 按时间顺序分段摘要再合并（工具调用和结果不拆段，任何一段失败整次作废）；`full` 把旧对话消息原样发出去再追加一条「请总结」，**必须用裁剪之前的消息拼请求**才能命中提示词缓存，失败时退回 `truncate`。三种方式重建结构相同、提示词保留要求一致；对比评测是 `CompactionSummaryEvalTest`，验证跑 `ConversationHistoryCompactorMapReduceTest,ConversationHistoryCompactorFullModeTest,CompactionScenarioTest`。曾经并存的短期记忆「记事本」及其 `ContextCompressor` 已于 2026-09-07 删除——它是模型看不见的副本，压它不减少任何 input token。
 - **微信通道无审批面板**：必须走非交互式默认拒绝策略（`WechatPolicyDecider`）——只读工具默认允许，**`write_file` / `create_project` 也放行**（靠 workspace `PathGuard` 兜底，不是靠审批），`execute_command` 精确命中白名单，`mcp__*` 命中 MCP 白名单，`revert_turn` 和浏览器会话切换默认拒绝，其余工具不在允许清单内一律拒绝。写入那一档以前漏写在这里，`AGENTS.md` 是对的。
-- **Plan 审阅按键**：`Enter` 执行 / `Ctrl+O` 展开 / `ESC` 取消 / `I` 补充重规划；方向键不能被误判为 ESC。
+- **Plan 审阅按键**：`Enter` 执行 / `ESC` 取消 / `I` 补充重规划；方向键不能被误判为 ESC。计划全文在规划阶段已经流式打印，审阅只问这三个选择，没有 `Ctrl+O` 展开了。
 - **退出与取消**：提示符处 Ctrl+C 连击两次退出（`Main.classifyInterrupt()`，缓冲区非空时只清空输入，不计连击），Ctrl+D 一次退出。任务执行中 ESC 是优雅取消，Ctrl+C 走 SIGINT 硬杀——后者靠 `paicli-terminal-restore` shutdown hook 恢复终端属性，别删。ESC 之后：最多等工作线程 3 秒再回提示符，等不到就 `Agent.abandonInterruptedRun()` 作废这一轮；历史里补齐工具结果并追加中断标记；作废轮次的写入按编号丢弃。细节和约束见 `AGENTS.md`，验证跑 `AgentInterruptTest,MainCancelWaitTest,ConversationLedgerTest`。
 - **浏览器**：已知 URL 先 `web_fetch`，SPA / 防爬墙才 fallback 到 Chrome DevTools MCP；读取优先 `take_snapshot` 而非 `take_screenshot`；公开页面不要提前切 shared 模式。
 - **评测**：第一层（确定性判定）见 `docs/eval-layer1.md`，第二层（成本 / 效率 / 健康度）见 `docs/eval-layer2.md`，跑第一层就自动产出第二层；第三层（LLM-as-a-Judge，开放题）见 `docs/eval-layer3.md`，入口是 `Layer3JudgeTest`。第三层有两条铁律：**裁判不能和被测同一个模型**（自判会产出看起来很专业的假分数，撞上时直接跳过，没有降级开关），**校准不过就不跑正题**（`@Order(1)` 强制）。第二层**只报告不让构建失败**，且 `repeats` 至少 3 才读得出信号——实测同题连跑两次 token 能差 90%。`Layer1EvalTest` 要 `-Dpaicli.eval=true` 才跑、真花钱、不进 `-Pquick`；`EvalDatasetTest` 免费且必须留在日常回归里，它守的是「答案键有没有随代码改坏」。**改了 `locate-cases.json` 里锚点所在的代码，先跑 `EvalDatasetTest`**，`ROTTED` 是数据集过期不是模型退化，两者混进一个数字就都治不了。`temperature` 在本仓库是死配置（没有 client 读它），所以评测靠重复采样取多数压方差，单次结果不作数。

@@ -72,7 +72,7 @@ class CliCommandParserTest {
      * 场景一：具体模型名 → 推断出 provider，explicitModel=true（step-custom-model、glm-4v-plus、kimi-k2.6、agnes-2.0-flash）。
      * 场景二：裸 provider 名 → model 为 null，explicitModel=false，让工厂用默认模型（step）。
      * 场景三：provider 别名 → 归一到标准名（moonshot→kimi、free-llm-api→freellmapi、maas→xfyun）。
-     * 另外钉住 glm 这个特例：裸 glm 会补成默认的 glm-5.1 且 explicitModel=true。
+     * 另外钉住 glm 这个特例：裸 glm 会补成默认的 glm-5.3 且 explicitModel=true。
      */
     @Test
     void resolvesConcreteModelNameToProviderAndModel() {
@@ -92,12 +92,12 @@ class CliCommandParserTest {
 
         Main.ModelSelection defaultGlm = Main.resolveModelSelection("glm");
         assertEquals("glm", defaultGlm.provider());
-        assertEquals("glm-5.1", defaultGlm.model());
+        assertEquals("glm-5.3", defaultGlm.model());
         assertEquals(true, defaultGlm.explicitModel());
 
-        Main.ModelSelection explicitGlm = Main.resolveModelSelection("glm-5.1");
+        Main.ModelSelection explicitGlm = Main.resolveModelSelection("glm-5.3");
         assertEquals("glm", explicitGlm.provider());
-        assertEquals("glm-5.1", explicitGlm.model());
+        assertEquals("glm-5.3", explicitGlm.model());
         assertEquals(true, explicitGlm.explicitModel());
 
         Main.ModelSelection kimi = Main.resolveModelSelection("kimi-k2.6");

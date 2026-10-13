@@ -136,7 +136,7 @@ public class SideGitManager {
             Instant modified = Files.getLastModifiedTime(lockFile).toInstant();
             Duration age = Duration.between(modified, Instant.now());
             if (age.compareTo(STALE_LOCK_THRESHOLD) < 0) {
-                log.warn("snapshot lock {} is only {}s old; another PaiCLI process may still hold it",
+                log.warn("snapshot lock {} is only {}s old; another yagent process may still hold it",
                         lockFile, age.toSeconds());
                 return false;
             }

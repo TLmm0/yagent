@@ -84,6 +84,15 @@ public class PaiCliConfig {
         private double temperature = 0.7;  // 默认温度
         private int maxTokens = 8192;      // 默认最大 token 数
 
+        /**
+         * 思考级别（GLM 的 thinking 开关与 reasoning_effort 强度）。
+         *
+         * <p>取值 {@code enabled} / {@code disabled} / {@code low} / {@code high} / {@code max}；
+         * null 或空表示不干预——请求里不带思考相关字段，由服务端按模型默认行为处理。当前只有 GLM
+         * 系列客户端读取该字段注入请求，其它 provider 先记录不生效。</p>
+         */
+        private String thinkingLevel;
+
         public ProviderConfig() {}
 
         public ProviderConfig(String apiKey, String baseUrl, String model) {
@@ -104,6 +113,8 @@ public class PaiCliConfig {
         public void setTemperature(double temperature) { this.temperature = temperature; }
         public int getMaxTokens() { return maxTokens; }
         public void setMaxTokens(int maxTokens) { this.maxTokens = maxTokens; }
+        public String getThinkingLevel() { return thinkingLevel; }
+        public void setThinkingLevel(String thinkingLevel) { this.thinkingLevel = thinkingLevel; }
     }
 
     public String getDefaultProvider() { return defaultProvider; }
@@ -155,6 +166,19 @@ public class PaiCliConfig {
             return providerConfig.getLoraId();
         }
         return loadLoraIdFromEnv(provider);
+    }
+
+    /**
+     * 读取 provider 的思考级别设置。只从 config.json 取，不走 env 回退——
+     * 思考级别是用户在会话里用 {@code /thinking} 显式切的，不该被环境变量悄悄盖掉。
+     */
+    public String getThinkingLevel(String provider) {
+        ProviderConfig providerConfig = providers.get(provider);
+        if (providerConfig != null && providerConfig.getThinkingLevel() != null
+                && !providerConfig.getThinkingLevel().isBlank()) {
+            return providerConfig.getThinkingLevel().trim();
+        }
+        return null;
     }
 
     public static PaiCliConfig load() {

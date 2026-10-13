@@ -1,7 +1,7 @@
 package com.paicli.tui;
 
 import com.paicli.agent.Agent;
-import com.paicli.agent.PlanExecuteAgent;
+import com.paicli.agent.PlanModeRunner;
 import com.paicli.config.PaiCliConfig;
 import com.paicli.hitl.HitlHandler;
 import com.paicli.llm.LlmClient;
@@ -246,16 +246,10 @@ public final class TuiSessionController implements AutoCloseable {
             SnapshotService snapshots = reactAgent.getToolRegistry().getSnapshotService();
             output = captureStdout(() -> snapshots.runTurn(mode.name().toLowerCase(), input, () -> switch (mode) {
                     case REACT -> reactAgent.run(input);
-                    case PLAN -> {
-                        PlanExecuteAgent planAgent = new PlanExecuteAgent(
-                                llmClient,
-                                reactAgent.getToolRegistry(),
-                                reactAgent.getMemoryManager(),
-                                (goal, plan) -> PlanExecuteAgent.PlanReviewDecision.execute()
-                        );
-                        planAgent.setConversationLedger(reactAgent.getConversationLedger());
-                        yield planAgent.run(input);
-                    }
+                    // TUI 没有审阅面板，计划出来直接批准；规划阶段仍然只读
+                    case PLAN -> new PlanModeRunner(
+                            reactAgent, (goal, plan) -> PlanModeRunner.ReviewDecision.execute(), null)
+                            .run(input);
                 }));
         } catch (Exception e) {
             output = "执行失败: " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());

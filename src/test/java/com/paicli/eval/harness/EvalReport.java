@@ -251,6 +251,9 @@ public final class EvalReport {
         summary.put("counted", counted);
         summary.put("passRate", Math.round(passRate * 1000) / 1000.0);
 
+        // 每次尝试的完整对话单独落成 markdown：报告里只放得下分数和一句评语，
+        // 「为什么判不过」要能翻回原文核对，否则分数不可证伪
+        Path transcriptDir = Path.of("target", "eval-reports", currentReport + "-" + runId);
         ArrayNode cases = root.putArray("cases");
         for (CaseOutcome o : outcomes) {
             ObjectNode node = cases.addObject();
@@ -265,8 +268,17 @@ public final class EvalReport {
                 node.put("note", o.note());
             }
             ArrayNode attempts = node.putArray("attempts");
+            int attemptNo = 0;
             for (CaseOutcome.Attempt a : o.attempts()) {
+                attemptNo++;
                 ObjectNode an = attempts.addObject();
+                if (a.answer() != null) {
+                    an.put("answer", clipText(a.answer(), ANSWER_IN_JSON_CHARS));
+                }
+                String transcriptFile = writeTranscript(transcriptDir, o, a, attemptNo);
+                if (transcriptFile != null) {
+                    an.put("transcriptFile", transcriptFile);
+                }
                 an.put("passed", a.passed());
                 an.put("detail", a.detail());
                 an.put("millis", a.millis());
@@ -296,6 +308,45 @@ public final class EvalReport {
             System.err.println("写评测报告失败：" + e);
             return null;
         }
+    }
+
+    /** JSON 里每次尝试的回答只留这么长，完整版在对话文件里。 */
+    private static final int ANSWER_IN_JSON_CHARS = 4_000;
+
+    /**
+     * 把一次尝试写成 markdown：题目、判定、最终回答、整段对话。
+     * 写失败只打印不抛——对话文件是给人复核用的，丢了不该让整份报告也丢。
+     *
+     * @return 相对 {@code target/eval-reports} 的路径；没有可写的内容或写失败时返回 null
+     */
+    private static String writeTranscript(Path dir, CaseOutcome o, CaseOutcome.Attempt a, int attemptNo) {
+        if (a.answer() == null && a.transcript() == null) {
+            return null;
+        }
+        String safeId = o.id().replaceAll("[^A-Za-z0-9._-]", "_");
+        Path file = dir.resolve(o.suite() + "-" + safeId + "-" + attemptNo + ".md");
+        StringBuilder md = new StringBuilder();
+        md.append("# ").append(o.suite()).append(" / ").append(o.id()).append(" · 第 ").append(attemptNo).append(" 次\n\n");
+        md.append("- 题目：").append(o.question()).append('\n');
+        md.append("- 判定：").append(a.passed() ? "通过" : "未通过").append(" —— ").append(a.detail()).append('\n');
+        if (a.error() != null) {
+            md.append("- 异常：").append(a.error()).append('\n');
+        }
+        md.append("- 工具路径：").append(a.toolPath()).append("\n\n");
+        md.append("## 最终回答\n\n").append(a.answer() == null || a.answer().isBlank() ? "（空）" : a.answer()).append("\n\n");
+        md.append("## 完整对话\n\n").append(a.transcript() == null ? "（未记录）" : a.transcript());
+        try {
+            Files.createDirectories(dir);
+            Files.writeString(file, md.toString(), StandardCharsets.UTF_8);
+            return dir.getFileName().resolve(file.getFileName()).toString();
+        } catch (IOException e) {
+            System.err.println("写对话文件失败：" + file + " —— " + e);
+            return null;
+        }
+    }
+
+    private static String clipText(String text, int limit) {
+        return text.length() <= limit ? text : text.substring(0, limit) + "…（共 " + text.length() + " 字符，完整版见对话文件）";
     }
 
     // ---------------------------------------------------------------- 基线对比

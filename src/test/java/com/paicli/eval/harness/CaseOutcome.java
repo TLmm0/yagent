@@ -39,13 +39,23 @@ public record CaseOutcome(
      */
     public record Attempt(boolean passed, String detail, long millis,
                           int toolCalls, int rounds, int toolErrors, int stagnationNudges,
-                          String toolPath, TurnMetrics metrics, String error) {
+                          String toolPath, TurnMetrics metrics, String error,
+                          String answer, String transcript) {
+
+        /** 没有 agent run 的尝试（准备工作副本失败、单测里的假数据）用这个，不带回答和对话。 */
+        public Attempt(boolean passed, String detail, long millis,
+                       int toolCalls, int rounds, int toolErrors, int stagnationNudges,
+                       String toolPath, TurnMetrics metrics, String error) {
+            this(passed, detail, millis, toolCalls, rounds, toolErrors, stagnationNudges,
+                    toolPath, metrics, error, null, null);
+        }
 
         public static Attempt of(boolean passed, String detail, EvalHarness.AgentRun run) {
             Trajectory t = run.trajectory();
             return new Attempt(passed, detail, run.millis(), t.callCount(), t.assistantRounds(),
                     t.toolErrors(), t.stagnationNudges(), t.shortSummary(),
-                    run.metrics() == null ? TurnMetrics.EMPTY : run.metrics(), run.error());
+                    run.metrics() == null ? TurnMetrics.EMPTY : run.metrics(), run.error(),
+                    run.answer(), run.transcript());
         }
     }
 

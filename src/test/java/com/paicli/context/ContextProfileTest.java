@@ -18,7 +18,8 @@ class ContextProfileTest {
      */
     @Test
     void glmDerivesParamsFrom200kWindow() {
-        ContextProfile profile = ContextProfile.from(new GLMClient("test-key"));
+        // 显式指定模型：默认模型已换成 1M 窗口的 glm-5.3，这里要测的是 200K 窗口的派生
+        ContextProfile profile = ContextProfile.from(new GLMClient("test-key", "glm-5.1"));
 
         assertEquals(200_000, profile.maxContextWindow());
         assertEquals(160_000, profile.agentTokenBudget());                  // 200k × 0.8

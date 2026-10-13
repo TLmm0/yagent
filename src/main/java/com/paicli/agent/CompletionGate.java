@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
 /**
  * 模型不再调用工具时的收尾闸门。
  *
- * <p>三条执行路径原本的退出条件都是「本轮没有 tool_calls」。这个判据本身站得住——
+ * <p>两条执行路径（主 Agent、只读子 Agent）原本的退出条件都是「本轮没有 tool_calls」。这个判据本身站得住——
  * tool-calling 协议里「返回文本」就是模型表达「我说完了」的唯一方式——但它一个信号扛了两个语义：
  * <b>模型认为自己不需要工具了</b>，和<b>任务确实完成了</b>。两者只在模型既诚实又有能力时重合，
  * 分叉的时候没有任何东西接着，run 直接就结束了。</p>
@@ -125,12 +125,19 @@ public final class CompletionGate {
 
         private static final Decision ACCEPTED = new Decision(true, null, null, null);
 
+        /**
+         * 每条闸门提示的开头。提示是以 user 消息注入的，不说明来源的话模型会当成用户在质疑它，
+         * 最后一条回复就变成对「质疑」的答辩——2026-10-12 第三层评测里实际发生过，交付出去的只剩答辩。
+         */
+        static final String ORIGIN_NOTE = "（收尾检查：这条是程序自动发出的，不是用户说的话。给用户的回复里不要回应或提到它。）\n";
+
         public static Decision accept() {
             return ACCEPTED;
         }
 
         static Decision reject(Rule rule, String instruction) {
-            return new Decision(false, rule, instruction, "completion_gate_" + rule.name().toLowerCase(Locale.ROOT));
+            return new Decision(false, rule, ORIGIN_NOTE + instruction,
+                    "completion_gate_" + rule.name().toLowerCase(Locale.ROOT));
         }
     }
 
@@ -155,6 +162,22 @@ public final class CompletionGate {
     private static final Pattern VERIFICATION_CLAIM = Pattern.compile(
             "测试(?:已)?通过|跑(?:了|过|通)(?:一下)?测试|已验证|验证通过|编译通过|构建成功|运行成功|执行成功");
 
+    /**
+     * 引号和代码里的字眼是在「提到」这些词，不是声称自己做过——比如解释闸门本身时会写出「已修改 / 测试通过」。
+     * 换成空格而不是删掉，免得前后两段拼出一个新词。
+     */
+    private static final Pattern QUOTED_SPAN = Pattern.compile(
+            "(?s)```.*?```|`[^`\\n]*`|「[^」\\n]*」|『[^』\\n]*』|“[^”\\n]*”|\"[^\"\\n]*\"");
+
+    /** 条件分句里的完成时是假设，不是声称：「如果只修改了 parser，补全里就看不见」。 */
+    private static final Pattern CONDITIONAL = Pattern.compile("如果|假如|假设|倘若|要是|一旦|只要|万一|若(?!干)");
+
+    /** 分句边界，条件词只管到它所在的分句。 */
+    private static final String CLAUSE_DELIMITERS = "，,。；;！!？?\n";
+
+    /** 状态清单里的否定项。「测试通过/编译通过」没有否定项，仍然算声称。 */
+    private static final Pattern NEGATIVE_ITEM = Pattern.compile("未|没|失败|不");
+
     /** 能产生变更的工具。{@code mcp__*} 不在列内，另行放行（见 {@link #hasOpaqueToolUse}）。 */
     private static final Set<String> MUTATION_TOOLS = Set.of(
             "write_file", "create_project", "execute_command", "revert_turn");
@@ -174,7 +197,7 @@ public final class CompletionGate {
         this.maxInterventions = Math.max(0, maxInterventions);
     }
 
-    /** 读写路径（Agent / PlanExecuteAgent）的默认闸门：四条规则，自检按系统属性决定。 */
+    /** 读写路径（主 Agent，包括 /plan 的执行阶段）的默认闸门：四条规则，自检按系统属性决定。 */
     public static CompletionGate fromSystemProperties() {
         if (!enabled()) {
             return disabled();
@@ -188,7 +211,7 @@ public final class CompletionGate {
     }
 
     /**
-     * 只读路径（SubAgent / ReadOnlyExplorer）的闸门。
+     * 只读路径（SubAgent / ReadOnlyExplorer，以及 /plan 的规划阶段）的闸门。
      *
      * <p>不装 {@link Rule#UNVERIFIED_CLAIM}：子 Agent 的工具白名单里压根没有写入或执行工具，
      * 它声称「已修改」是提示词层面的问题，不是这道闸门该管的。也不装自检——
@@ -223,7 +246,7 @@ public final class CompletionGate {
     /**
      * 判断这次「模型不再调用工具」能不能放行收尾。
      *
-     * <p>调用点在三条路径各自的「无 tool_calls」分支里，位置在真正 return 之前。
+     * <p>调用点在两条路径各自的「无 tool_calls」分支里，位置在真正 return 之前。
      * 返回 {@code accepted=false} 时调用方负责：追加 instruction、记哨兵、继续循环。</p>
      */
     public Decision evaluate(Facts facts) {
@@ -286,11 +309,13 @@ public final class CompletionGate {
         if (content.isEmpty() || hasOpaqueToolUse(facts)) {
             return null;
         }
+        String text = QUOTED_SPAN.matcher(content).replaceAll(" ");
         List<String> missing = new ArrayList<>();
-        if (MUTATION_CLAIM.matcher(content).find() && noneInvoked(facts, MUTATION_TOOLS)) {
+        Set<String> phrases = new LinkedHashSet<>();
+        if (noneInvoked(facts, MUTATION_TOOLS) && collectClaims(MUTATION_CLAIM, text, phrases)) {
             missing.add("写入或执行类工具（" + String.join(" / ", sorted(MUTATION_TOOLS)) + "）");
         }
-        if (VERIFICATION_CLAIM.matcher(content).find() && noneInvoked(facts, VERIFICATION_TOOLS)) {
+        if (noneInvoked(facts, VERIFICATION_TOOLS) && collectClaims(VERIFICATION_CLAIM, text, phrases)) {
             missing.add("执行类工具（execute_command）");
         }
         if (missing.isEmpty()) {
@@ -299,10 +324,83 @@ public final class CompletionGate {
         String invoked = facts.invokedToolNames().isEmpty()
                 ? "（本次运行没有调用过任何工具）"
                 : String.join(" / ", sorted(facts.invokedToolNames()));
-        return "你的回答声称已经完成了某些改动或验证，但本次运行从未调用过 " + String.join("，", missing) + "。\n"
+        // 最后一句不能省：非交互入口（Runtime API、微信、评测）只交付最后一条回复。
+        // 只要求「改说法」时，模型的最后一条回复往往只剩一段更正说明，前面那份完整回答就这样被换掉了。
+        return "你的回答里有「" + String.join("」「", phrases) + "」这样的说法，但本次运行从未调用过 "
+                + String.join("，", missing) + "。\n"
                 + "实际调用过的工具：" + invoked + "。\n"
-                + "请二选一：要么现在真正执行这些操作，要么修正说法——"
-                + "把「已完成」改成「建议这样做」，并明确指出哪些内容只是方案而不是已经生效的改动。";
+                + "如果这是在说你这次做了改动或验证：要么现在真正去执行，要么修正说法——"
+                + "把「已完成」改成「建议这样做」，并明确指出哪些内容只是方案而不是已经生效的改动。\n"
+                + "如果只是在讲代码、文档或项目历史里本来就有的事实，不是你这次做的，原意保留即可，不需要为此去跑命令。\n"
+                + "无论哪种情况，都把完整的回答重新写一遍，不要只回一段更正说明：这条回复会作为最终结果交付。";
+    }
+
+    /**
+     * 把正文里算作「声称做过」的说法收进 {@code into}（最多 3 个，够定位就行）；有一处算数就返回 true。
+     *
+     * <p>引号里的已经在调用前换掉了，这里再跳过两种只是在提到这些词的写法：带否定项的斜杠状态清单，
+     * 和条件分句里的假设。2026-10-12 第三层评测里，讲停滞检测的回答转述收尾提示词
+     * 「必须交代已完成/已验证/未完成/下一步」，就因为其中的「已验证」被拦，完整回答最后被换成了一段答辩。</p>
+     */
+    private static boolean collectClaims(Pattern pattern, String text, Set<String> into) {
+        Matcher matcher = pattern.matcher(text);
+        boolean found = false;
+        while (matcher.find()) {
+            if (isStatusList(text, matcher.start(), matcher.end()) || isConditional(text, matcher.start())) {
+                continue;
+            }
+            found = true;
+            if (into.size() < 3) {
+                into.add(matcher.group());
+            }
+        }
+        return found;
+    }
+
+    /**
+     * 「已完成/已验证/未完成」这类状态清单：紧挨着斜杠（中间只隔空格），且同一分句里有否定项。
+     * 只看斜杠会把「测试通过/编译通过」这种真声称也放过去。
+     */
+    private static boolean isStatusList(String text, int start, int end) {
+        if (!isSlash(nearestNonBlank(text, start - 1, -1)) && !isSlash(nearestNonBlank(text, end, 1))) {
+            return false;
+        }
+        return NEGATIVE_ITEM.matcher(text.substring(clauseStart(text, start), clauseEnd(text, end))).find();
+    }
+
+    private static char nearestNonBlank(String text, int from, int step) {
+        for (int i = from; i >= 0 && i < text.length(); i += step) {
+            char c = text.charAt(i);
+            if (c != ' ' && c != '\t') {
+                return c;
+            }
+        }
+        return 0;
+    }
+
+    private static boolean isSlash(char c) {
+        return c == '/' || c == '／';
+    }
+
+    /** 所在分句里、命中位置之前出现了条件词。 */
+    private static boolean isConditional(String text, int matchStart) {
+        return CONDITIONAL.matcher(text.substring(clauseStart(text, matchStart), matchStart)).find();
+    }
+
+    private static int clauseStart(String text, int from) {
+        int i = from;
+        while (i > 0 && CLAUSE_DELIMITERS.indexOf(text.charAt(i - 1)) < 0) {
+            i--;
+        }
+        return i;
+    }
+
+    private static int clauseEnd(String text, int from) {
+        int i = from;
+        while (i < text.length() && CLAUSE_DELIMITERS.indexOf(text.charAt(i)) < 0) {
+            i++;
+        }
+        return i;
     }
 
     private String checkSelfCheck(String content) {

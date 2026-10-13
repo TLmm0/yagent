@@ -3,7 +3,6 @@ package com.paicli.render.inline;
 import com.paicli.render.StatusInfo;
 import com.paicli.util.AnsiStyle;
 import org.jline.terminal.Terminal;
-import org.jline.utils.InfoCmp;
 import org.jline.utils.AttributedString;
 import org.jline.utils.AttributedStringBuilder;
 import org.jline.utils.AttributedStyle;
@@ -108,10 +107,15 @@ public final class BottomStatusBar implements AutoCloseable {
         renderDock();
     }
 
-    /** 在即将读取输入时刷新 JLine dock；光标和输入行位置由 LineReader 管理。 */
+    /**
+     * 在即将读取输入时刷新 JLine dock；光标和输入行位置由 LineReader 管理。
+     *
+     * <p>不要在这里把光标绝对定位到 dock 上方：屏幕填满后光标本来就在滚动区最后一行，定位是空操作；
+     * 屏幕没填满时（启动、/clear 后）它会把输入行连同随后 printAbove 的首屏拽到底部，
+     * 上方整段留白。输入行跟随 transcript 往下走，填满屏幕后自然贴住 dock。</p>
+     */
     public void prepareInputLine() {
         renderDock();
-        moveCursorToDockInputRow();
     }
 
     /** 输入提交后保留底部 dock；正文继续在 JLine 保留区上方滚动。 */
@@ -128,21 +132,6 @@ public final class BottomStatusBar implements AutoCloseable {
         int cols = TerminalCapabilities.safeSize(terminal).getColumns();
         synchronized (out) {
             dock.update(formatStatusLines(info, cols));
-        }
-    }
-
-    private void moveCursorToDockInputRow() {
-        StatusInfo info = current;
-        if (info == null || closed || !started) {
-            return;
-        }
-        int rows = TerminalCapabilities.safeSize(terminal).getRows();
-        int cols = TerminalCapabilities.safeSize(terminal).getColumns();
-        int dockRows = formatStatusLines(info, cols).size() + 1; // JLine Status border.
-        int inputRow = inputDockRow(rows, dockRows);
-        synchronized (out) {
-            terminal.puts(InfoCmp.Capability.cursor_address, inputRow, 0);
-            terminal.flush();
         }
     }
 
@@ -259,10 +248,6 @@ public final class BottomStatusBar implements AutoCloseable {
         }
         appendStyledField(builder, compactCwd(), CWD_STYLE);
         return fitToColumns(builder.toAttributedString(), cols);
-    }
-
-    static int inputDockRow(int terminalRows, int dockRows) {
-        return Math.max(0, terminalRows - Math.max(0, dockRows) - 1);
     }
 
     private static String fitToColumns(String text, int cols) {

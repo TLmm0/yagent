@@ -79,7 +79,8 @@ class MemoryManagerTest {
     @Test
     void compressionTriggerRatioAppliesToAllModelsUniformly() {
         // 验证：长 window 模型也使用自动压缩阈值，没有"长模式不压缩"的二元开关
-        MemoryManager memoryManager = new MemoryManager(new GLMClient("test-key"));
+        // 显式指定 200K 窗口的模型，不跟随默认模型（已换成 1M 窗口的 glm-5.3）
+        MemoryManager memoryManager = new MemoryManager(new GLMClient("test-key", "glm-5.1"));
 
         assertEquals(0.90, memoryManager.getContextProfile().compressionTriggerRatio(), 0.001);
         assertEquals(200000, memoryManager.getTokenBudget().getContextWindow());

@@ -127,7 +127,7 @@ public class StdioTransport implements McpTransport {
                     }
                 }
             } catch (Exception e) {
-                appendStderr("[paicli] stdout reader stopped: " + e.getMessage());
+                appendStderr("[yagent] stdout reader stopped: " + e.getMessage());
             }
         }, "paicli-mcp-stdio-stdout");
         thread.setDaemon(true);
@@ -143,7 +143,7 @@ public class StdioTransport implements McpTransport {
                     appendStderr(line);
                 }
             } catch (IOException e) {
-                appendStderr("[paicli] stderr reader stopped: " + e.getMessage());
+                appendStderr("[yagent] stderr reader stopped: " + e.getMessage());
             }
         }, "paicli-mcp-stdio-stderr");
         thread.setDaemon(true);

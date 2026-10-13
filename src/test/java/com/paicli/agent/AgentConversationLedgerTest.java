@@ -2,7 +2,6 @@ package com.paicli.agent;
 
 import com.paicli.history.ConversationLedger;
 import com.paicli.llm.LlmClient;
-import com.paicli.memory.MemoryManager;
 import com.paicli.tool.ToolRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -114,41 +113,36 @@ class AgentConversationLedgerTest {
     }
 
     /**
-     * Plan 模式写入共享账本，并标注 task 角色。
+     * /plan 的规划和执行都跑在同一个 Agent 上，两段都写进同一份账本，计划正文和它的推理都留得下来。
      */
     @Test
-    void planModeWritesIntoTheSharedLedgerWithTaskActor(@TempDir Path tempDir)
-            throws Exception {
+    void planModeWritesBothPhasesIntoTheSharedLedger(@TempDir Path tempDir) throws Exception {
         QueueClient llm = new QueueClient(List.of(
                 new LlmClient.ChatResponse(
-                        "assistant", "目录读取完成", "plan task reasoning", null, 10, 2)
+                        "assistant", "计划：只整理 README 的目录", "plan reasoning", null, 10, 2),
+                new LlmClient.ChatResponse(
+                        "assistant", "按计划处理完毕", "execute reasoning", null, 10, 2)
         ));
         StubToolRegistry registry = new StubToolRegistry();
         registry.setProjectPath(tempDir.toString());
         ConversationLedger ledger =
                 ConversationLedger.open(tempDir.resolve("history"), "plan-session");
-        PrintStream output = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
-        PlanExecuteAgent agent = new PlanExecuteAgent(
-                llm,
-                registry,
-                new MemoryManager(llm),
-                (goal, plan) -> PlanExecuteAgent.PlanReviewDecision.execute(),
-                output);
+        Agent agent = new Agent(llm, registry);
         agent.setConversationLedger(ledger);
+        PrintStream output = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
 
-        assertTrue(agent.run("列出当前目录").contains("计划执行完成"));
+        new PlanModeRunner(agent, (goal, plan) -> PlanModeRunner.ReviewDecision.execute(), output, "只读规划")
+                .run("整理 README");
 
         List<ConversationLedger.Entry> entries = ledger.readAll();
-        assertTrue(entries.stream().anyMatch(entry ->
-                "plan".equals(entry.mode())
-                        && "plan-agent".equals(entry.actor())
-                        && "user_input".equals(entry.source())));
-        ConversationLedger.Entry taskResponse = entries.stream()
-                .filter(entry -> "task:task_1".equals(entry.actor())
-                        && "assistant".equals(entry.event()))
+        ConversationLedger.Entry planEntry = entries.stream()
+                .filter(entry -> "assistant".equals(entry.event())
+                        && "计划：只整理 README 的目录".equals(entry.message().content()))
                 .findFirst()
                 .orElseThrow();
-        assertEquals("plan task reasoning", taskResponse.message().reasoningContent());
+        assertEquals("plan reasoning", planEntry.message().reasoningContent());
+        assertTrue(entries.stream().anyMatch(entry -> "assistant".equals(entry.event())
+                && "按计划处理完毕".equals(entry.message().content())));
     }
 
     private static final class StubToolRegistry extends ToolRegistry {

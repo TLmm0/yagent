@@ -17,7 +17,7 @@
 
 生产日志里每次任务都不一样。轮数从 8 涨到 20，绝大部分原因是「这次的活更难」，不是 agent 变差了。那种指标看多了只会学会忽略它。
 
-评测集的 25 道题是**固定**的。同一道题上次 8 轮这次 20 轮，那就是真的退化，而且能直接点到是哪一题、当时调了什么工具。
+评测集的题是**固定**的（2026-10-13 起第一层 124 道：定位 50、行为 24、修复 50）。同一道题上次 8 轮这次 20 轮，那就是真的退化，而且能直接点到是哪一题、当时调了什么工具。
 
 所以第二层挂在第一层的评测跑上，不是一个独立的日志分析器。跑第一层就自动产出第二层，不需要额外命令。
 
@@ -102,7 +102,7 @@ token 和耗时用更松的 2.0 倍，是因为**实测**出来的：同一道�
 第二层不需要单独的命令，跑第一层就有：
 
 ```bash
-alias mvn="/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin/mvn"
+alias mvn='"/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin/mvn"'
 
 # 免费自检（含第二层的漂移规则）
 mvn test -Dtest=EvalDatasetTest -DskipTests=false
@@ -110,15 +110,17 @@ mvn test -Dtest=EvalDatasetTest -DskipTests=false
 # 建基线：第二层要 repeats>=3 才读得出信号
 mvn test -Dtest=Layer1EvalTest -DskipTests=false -Dpaicli.eval=true -Dpaicli.eval.repeats=3
 
-# 之后每次跑都会自动和 target/eval-reports/latest.json 比
+# 之后每次跑都会自动和 target/eval-reports/latest-layer1.json 比
 mvn test -Dtest=Layer1EvalTest -DskipTests=false -Dpaicli.eval=true -Dpaicli.eval.repeats=3
 
-# 和钉死的基线比（推荐：latest.json 会被 mvn clean 清掉）
+# 和钉死的基线比（推荐：latest-layer1.json 会被 mvn clean 清掉）
 mvn test -Dtest=Layer1EvalTest -DskipTests=false -Dpaicli.eval=true \
-         -Dpaicli.eval.repeats=3 -Dpaicli.eval.baseline=docs/eval/baseline-glm-5.2.json
+         -Dpaicli.eval.repeats=3 -Dpaicli.eval.baseline=docs/eval/baseline-glm-5.3.json
 ```
 
-> **`mvn clean` 会删掉 `target/eval-reports/latest.json`。** 想要一条能长期对比的基线，把某次满意的报告复制到 `target/` 之外，用 `-Dpaicli.eval.baseline` 指过去。
+> **`mvn clean` 会删掉 `target/eval-reports/latest-layer1.json`。** 想要一条能长期对比的基线，把某次满意的报告复制到 `target/` 之外，用 `-Dpaicli.eval.baseline` 指过去。
+>
+> 仓库里钉了一条：`docs/eval/baseline-glm-5.3.json`，是 2026-10-12 那轮完整的第一层（glm-5.3，repeats=3，25 题命中 24 题）。唯一没过的 `count-needs-tool` 是答案键写死了数值范围，之后改成了现数（`answerFileCountOf`），所以拿它对比时这道题显示「变好」是数据集修复，不是模型进步。10-13 题集扩到 124 道后，基线里没有的 99 道新题在对比里只会显示成「新增」，要有可比的基线得在新题集上重跑一轮再钉。
 
 ## 输出长什么样
 
@@ -157,4 +159,4 @@ harness/EvalReport.java          指标表、JSON 落盘、漂移检测
 - **`repeats=1` 的漂移结果不可信**，前面说过原因。要么用 3，要么忽略 token 和耗时两栏的告警。
 - **上下文峰值占用目前一直是 1%**：评测题都很短，压不到压缩阈值。这个指标要在长任务上才有意义，现在只是把管道接通了。
 - **成本估算只覆盖两家 provider**，换 provider 就没有人民币数字。
-- **和生产真实负载脱节**：25 道固定题反映不了用户实际怎么用。要补这一块，得先给生产账本补埋点，见前面「生产账本现在撑不起这件事」。
+- **和生产真实负载脱节**：固定题集反映不了用户实际怎么用。要补这一块，得先给生产账本补埋点，见前面「生产账本现在撑不起这件事」。

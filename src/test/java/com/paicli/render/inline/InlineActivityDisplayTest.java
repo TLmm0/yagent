@@ -40,7 +40,7 @@ class InlineActivityDisplayTest {
         }
 
         String output = terminalSink.toString(StandardCharsets.UTF_8);
-        assertFalse(output.contains("PaiCLI"), "thinking panel should not duplicate status bar: " + output);
+        assertFalse(output.contains("yagent"), "thinking panel should not duplicate status bar: " + output);
         assertFalse(output.contains("glm-5.1"), "thinking panel should not duplicate model status: " + output);
         assertFalse(output.contains("Auto Model"), "thinking panel should not duplicate footer cue: " + output);
         assertTrue(output.contains("Thinking"), "thinking panel should keep the spinner label: " + output);
@@ -65,7 +65,7 @@ class InlineActivityDisplayTest {
         }
 
         String output = terminalSink.toString(StandardCharsets.UTF_8);
-        assertFalse(output.contains("PaiCLI"),
+        assertFalse(output.contains("yagent"),
                 "without a status bar the activity panel should not invent a status row: " + output);
         assertTrue(output.contains("Thinking"), output);
     }
@@ -90,7 +90,7 @@ class InlineActivityDisplayTest {
             terminal.writer().flush();
         }
         String output = terminalSink.toString(StandardCharsets.UTF_8);
-        assertFalse(output.contains("PaiCLI"),
+        assertFalse(output.contains("yagent"),
                 "idle activity display must not paint when status updates: " + output);
     }
 

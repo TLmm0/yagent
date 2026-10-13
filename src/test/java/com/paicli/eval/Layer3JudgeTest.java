@@ -81,11 +81,21 @@ class Layer3JudgeTest {
         EvalReport.reset();
     }
 
+    /**
+     * 只跑指定的开放题：{@code -Dpaicli.eval.cases=id1,id2}。排查单题时省钱省时间；不设就全跑。
+     * 只跑一部分时不做及格线断言，报告也存成 {@code layer3-partial}，免得把完整基线覆盖掉。
+     */
+    private static final java.util.Set<String> ONLY_CASES = java.util.Arrays.stream(
+                    System.getProperty("paicli.eval.cases", "").split(","))
+            .map(String::trim).filter(s -> !s.isEmpty())
+            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+
     @AfterAll
     static void report() {
         if (judge != null && !EvalReport.isEmpty()) {
             EvalReport.flush(subject.getProviderName(),
-                    subject.getModelName() + " / judge=" + judge.modelName(), REPEATS, "layer3");
+                    subject.getModelName() + " / judge=" + judge.modelName(), REPEATS,
+                    ONLY_CASES.isEmpty() ? "layer3" : "layer3-partial");
         }
     }
 
@@ -173,6 +183,9 @@ class Layer3JudgeTest {
 
         for (JsonNode node : cases) {
             String id = node.get("id").asText();
+            if (!ONLY_CASES.isEmpty() && !ONLY_CASES.contains(id)) {
+                continue;
+            }
             String prompt = node.get("prompt").asText();
             String constraints = node.get("constraints").asText();
             List<LlmJudge.Rubric> rubrics = rubricsOf(node);
@@ -197,6 +210,11 @@ class Layer3JudgeTest {
                 .map(o -> "\n  " + o.id() + " ["
                         + (o.attempts().isEmpty() ? "" : o.attempts().get(0).detail()) + "]")
                 .reduce("", String::concat);
+        if (!ONLY_CASES.isEmpty()) {
+            System.out.printf(Locale.ROOT, "只跑了 %s，不做及格线判断：通过 %d/%d%s%n",
+                    ONLY_CASES, passed, counted.size(), failures);
+            return;
+        }
         assertTrue(rate >= MIN_JUDGE, () -> String.format(Locale.ROOT,
                 "开放题及格率 %.1f%% (%d/%d) 低于下限 %.0f%%。未通过：%s",
                 rate * 100, passed, counted.size(), MIN_JUDGE * 100, failures));

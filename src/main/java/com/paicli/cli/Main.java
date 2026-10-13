@@ -2,7 +2,7 @@ package com.paicli.cli;
 
 import com.paicli.agent.Agent;
 import com.paicli.agent.AgentBudget;
-import com.paicli.agent.PlanExecuteAgent;
+import com.paicli.agent.PlanModeRunner;
 import com.paicli.browser.BrowserAuditMetadata;
 import com.paicli.browser.BrowserConnectivityCheck;
 import com.paicli.browser.BrowserGuard;
@@ -21,6 +21,7 @@ import com.paicli.harness.BetterHarnessOptions;
 import com.paicli.harness.BetterHarnessRunner;
 import com.paicli.llm.AccountBalance;
 import com.paicli.llm.LlmClient;
+import com.paicli.llm.GLMClient;
 import com.paicli.llm.LlmClientFactory;
 import com.paicli.memory.LongTermMemory;
 import com.paicli.memory.MemoryEntry;
@@ -33,7 +34,6 @@ import com.paicli.mcp.McpServer;
 import com.paicli.mcp.McpServerManager;
 import com.paicli.mcp.McpServerStatus;
 import com.paicli.mcp.mention.AtMentionExpander;
-import com.paicli.plan.ExecutionPlan;
 import com.paicli.hitl.ApprovalPolicy;
 import com.paicli.policy.AuditLog;
 import com.paicli.runtime.CancellationContext;
@@ -104,7 +104,7 @@ import java.util.regex.Pattern;
 
 /**
  * PaiCLI v16.1.0 - Terminal-First Agent IDE
- * 支持 ReAct、Plan-and-Execute、Memory、RAG、Multi-Agent、HITL、并行工具调用、多模型切换、MCP、CDP 会话复用
+ * 支持 ReAct（含 /plan 计划模式）、只读探索子 Agent、Memory、HITL、并行工具调用、多模型切换、MCP、CDP 会话复用
  * 第 15 期新增：Skill 系统（三层加载 + load_skill 工具 + SkillContextBuffer 注入）、内置 web-access skill
  * 第 16 期新增：TUI 界面（Lanterna 3）、文件树浏览、代码高亮、对话历史可视化、配置管理面板
  * 第 16.1 期形态修正：抽出 Renderer 接口 + 三个实现（inline/lanterna/plain），默认形态切换为 inline 流式 TUI（Claude Code 风格）
@@ -135,7 +135,6 @@ public class Main {
             "(?i)(--?(?:api[_-]?key|authorization|password|passwd|secret|token)\\s+)(\\S+)");
     private static final Pattern SENSITIVE_ASSIGNMENT = Pattern.compile(
             "(?i)((?:api[_-]?key|authorization|password|passwd|secret|token)\\s*[=:]\\s*)(\\S+)");
-    private static final int CTRL_O = 15;
     private static final String DEFAULT_CHROME_DEVTOOLS_MCP_JSON = """
             {
               "mcpServers": {
@@ -333,7 +332,7 @@ public class Main {
             com.paicli.skill.SkillContextBuffer skillContextBuffer = new com.paicli.skill.SkillContextBuffer();
             hitlToolRegistry.setSkillRegistry(skillRegistry);
             hitlToolRegistry.setSkillContextBuffer(skillContextBuffer);
-            // 注入后 spawn_agent 才会出现在工具定义里；三条执行路径共享同一个 registry，所以都能用。
+            // 注入后 spawn_agent 才会出现在工具定义里；/plan 的规划阶段跑在同一个 Agent 上，也能用它做宽范围探索。
             com.paicli.agent.ReadOnlyExplorer subAgentSpawner = new com.paicli.agent.ReadOnlyExplorer(
                     () -> resolveSubAgentClient(config, llmClientRef.get()), hitlToolRegistry);
             // 子 Agent 的中间过程仍然不进主 Agent 的 conversationHistory（交付物只有摘要），
@@ -432,7 +431,7 @@ public class Main {
                 if (promptInput.canceled()) {
                     if (nextTaskUsePlanMode) {
                         nextTaskUsePlanMode = false;
-                        ui.println("↩️ 已取消待执行的 Plan-and-Execute，回到默认 ReAct。\n");
+                        ui.println("↩️ 已取消计划模式，下一条任务直接执行。\n");
                     }
                     continue;
                 }
@@ -594,7 +593,7 @@ public class Main {
                     case SWITCH_PLAN -> {
                         if (command.payload() == null || command.payload().isEmpty()) {
                             nextTaskUsePlanMode = true;
-                            ui.println("📋 下一条任务将使用 Plan-and-Execute 模式，输入任务前按 ESC 可取消，执行完成后自动回到默认 ReAct。\n");
+                            ui.println("📋 下一条任务将使用计划模式：先只读探索出计划，你批准后再执行。输入任务前按 ESC 可取消，这条任务结束后自动恢复直接执行。\n");
                             continue;
                         }
                         input = command.payload();
@@ -604,7 +603,7 @@ public class Main {
                         if (selection == null || selection.isEmpty()) {
                             ui.println("🤖 当前模型: " + llmClient.getModelName() + " (" + llmClient.getProviderName() + ")");
                             ui.println("   GLM 明确模型：");
-                            ui.println("   /model glm-5.1       - 切换到 GLM-5.1");
+                            ui.println("   /model glm-5.3       - 切换到 GLM-5.3");
                             ui.println("   /model glm-5v-turbo  - 切换到 GLM-5V-Turbo 多模态");
                             ui.println("   其它 provider 使用你配置里的具体模型：");
                             ui.println("   /model deepseek      - 切换到 DeepSeek（读取配置模型）");
@@ -633,6 +632,20 @@ public class Main {
                                 renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, "idle"));
                             }
                         }
+                        continue;
+                    }
+                    case SWITCH_THINKING -> {
+                        if (parseThinkingLevel(command.payload()) != null) {
+                            LlmClient after = applyThinkingLevel(config, llmClient, command.payload());
+                            config.save();
+                            if (after != llmClient) {
+                                llmClient = after;
+                                llmClientRef.set(after);
+                                reactAgent.setLlmClient(after);
+                            }
+                        }
+                        ui.println(handleThinkingCommand(config, llmClient, command.payload()));
+                        renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, "idle"));
                         continue;
                     }
                     case SWITCH_HITL -> {
@@ -870,14 +883,10 @@ public class Main {
                 String snapshotMode;
                 if (nextTaskUsePlanMode || command.type() == CliCommandParser.CommandType.SWITCH_PLAN) {
                     snapshotMode = "plan";
-                    LlmClient activeClient = llmClient;
-                    runTask = () -> {
-                        PlanExecuteAgent planAgent = createPlanAgent(activeClient, reactAgent, terminal, lineReader, ui);
-                        planAgent.setExternalContextSupplier(mcpServerManager::resourceIndexForPrompt);
-                        planAgent.setSkillRegistry(skillRegistry);
-                        planAgent.setSkillContextBuffer(skillContextBuffer);
-                        return planAgent.run(ExpandedInput.of(taskInput), submittedTurnInput);
-                    };
+                    // 规划和执行都跑在 reactAgent 上：同一段对话、同一套安全阀，ESC 作废也是同一个 abandonInterruptedRun
+                    runTask = () -> new PlanModeRunner(
+                            reactAgent, createPlanReviewHandler(terminal, lineReader, ui), ui)
+                            .run(ExpandedInput.of(taskInput), submittedTurnInput);
                 } else {
                     snapshotMode = "react";
                     runTask = () -> reactAgent.run(ExpandedInput.of(taskInput), submittedTurnInput);
@@ -935,7 +944,7 @@ public class Main {
                 store.close();
             }, "paicli-runtime-api-shutdown"));
             server.start();
-            System.out.println("✅ PaiCLI Runtime API 已启动: http://127.0.0.1:" + server.port());
+            System.out.println("✅ yagent Runtime API 已启动: http://127.0.0.1:" + server.port());
             System.out.println("   认证: Authorization: Bearer <PAICLI_RUNTIME_API_KEY>");
             new CountDownLatch(1).await();
         } catch (InterruptedException e) {
@@ -1142,33 +1151,6 @@ public class Main {
         private boolean isRunning() {
             return thread != null && thread.isAlive();
         }
-    }
-
-    static PlanExecuteAgent createPlanAgent(LlmClient llmClient, Agent reactAgent,
-                                            PlanExecuteAgent.PlanReviewHandler reviewHandler) {
-        PlanExecuteAgent planAgent = new PlanExecuteAgent(
-                llmClient,
-                reactAgent.getToolRegistry(),
-                reactAgent.getMemoryManager(),
-                reviewHandler,
-                System.out
-        );
-        planAgent.setConversationLedger(reactAgent.getConversationLedger());
-        return planAgent;
-    }
-
-    private static PlanExecuteAgent createPlanAgent(LlmClient llmClient, Agent reactAgent,
-                                                    Terminal terminal, LineReader lineReader, PrintStream out) {
-        out.println("📋 使用 Plan-and-Execute 模式\n");
-        PlanExecuteAgent planAgent = new PlanExecuteAgent(
-                llmClient,
-                reactAgent.getToolRegistry(),
-                reactAgent.getMemoryManager(),
-                createPlanReviewHandler(terminal, lineReader, out),
-                out
-        );
-        planAgent.setConversationLedger(reactAgent.getConversationLedger());
-        return planAgent;
     }
 
     static String formatBetterHarnessProgress(BetterHarnessRunner.ProgressEvent event) {
@@ -1462,16 +1444,18 @@ public class Main {
         return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac");
     }
 
-    private static PlanExecuteAgent.PlanReviewHandler createPlanReviewHandler(Terminal terminal,
-                                                                              LineReader lineReader,
-                                                                              PrintStream out) {
-        return (String goal, ExecutionPlan plan) -> {
-            boolean expanded = false;
-            out.println(plan.summarize());
+    /**
+     * 计划全文在规划阶段已经流式打印在屏幕上，这里只负责问「执行、取消还是补充」。
+     * 以前计划是一份 DAG，需要摘要视图和 Ctrl+O 展开；现在计划就是一段正文，不用再展示第二遍。
+     */
+    private static PlanModeRunner.ReviewHandler createPlanReviewHandler(Terminal terminal,
+                                                                       LineReader lineReader,
+                                                                       PrintStream out) {
+        return (String goal, String planText) -> {
+            out.println();
             out.println("📝 计划已生成。");
-            out.println("   - 回车：按当前计划执行");
-            out.println("   - Ctrl+O：展开完整计划");
-            out.println("   - ESC：折叠或取消本次计划");
+            out.println("   - 回车：按这份计划执行");
+            out.println("   - ESC：取消本次计划");
             out.println("   - I：输入补充要求后重新规划\n");
 
             while (true) {
@@ -1485,19 +1469,13 @@ public class Main {
                     // Enter
                     if (key == '\n' || key == '\r') {
                         out.println();
-                        return PlanExecuteAgent.PlanReviewDecision.execute();
+                        return PlanModeRunner.ReviewDecision.execute();
                     }
 
                     // ESC (27)
                     if (key == 27) {
                         out.println();
-                        if (expanded) {
-                            expanded = false;
-                            out.println(plan.summarize());
-                            out.println("📁 已退出完整计划视图，继续按 Enter / Ctrl+O / ESC / I。\n");
-                            continue;
-                        }
-                        return PlanExecuteAgent.PlanReviewDecision.cancel();
+                        return PlanModeRunner.ReviewDecision.cancel();
                     }
 
                     // I 或 i
@@ -1509,29 +1487,13 @@ public class Main {
                         return mapReviewDecision(supplementDecision);
                     }
 
-                    // Ctrl+O
-                    if (key == CTRL_O) {
-                        out.println();
-                        out.println(plan.visualize());
-                        expanded = true;
-                        out.println("👆 已展开完整计划，继续按 Enter / Ctrl+O / ESC / I。\n");
-                        continue;
-                    }
-
                     out.println();
-                    out.println("未识别按键，请按 Enter / Ctrl+O / ESC / I。\n");
+                    out.println("未识别按键，请按 Enter / ESC / I。\n");
                     continue;
                 }
 
                 // 如果无法读取单键，回退到行输入模式
                 String decisionInput = lineReader.readLine("操作/补充> ").trim();
-                if (decisionInput.equalsIgnoreCase("/view")) {
-                    out.println();
-                    out.println(plan.visualize());
-                    expanded = true;
-                    out.println("👆 已展开完整计划，继续输入 Enter / /cancel / 补充要求。\n");
-                    continue;
-                }
                 PlanReviewInputParser.Decision decision = PlanReviewInputParser.parse(decisionInput);
                 return mapReviewDecision(decision);
             }
@@ -1672,7 +1634,7 @@ public class Main {
     static List<SlashCommandHint> slashCommandHints() {
         return List.of(
                 new SlashCommandHint("/model", "/model", "查看当前模型"),
-                new SlashCommandHint("/model glm-5.1", "/model glm-5.1", "切换到 GLM-5.1"),
+                new SlashCommandHint("/model glm-5.3", "/model glm-5.3", "切换到 GLM-5.3"),
                 new SlashCommandHint("/model glm-5v-turbo", "/model glm-5v-turbo", "切换到 GLM-5V-Turbo 多模态"),
                 new SlashCommandHint("/model deepseek", "/model deepseek", "切换到 DeepSeek（读取配置模型）"),
                 new SlashCommandHint("/model step", "/model step", "切换到 StepFun（读取配置模型）"),
@@ -1680,11 +1642,16 @@ public class Main {
                 new SlashCommandHint("/model freellmapi", "/model freellmapi", "切换到本地 FreeLLMAPI（读取配置模型）"),
                 new SlashCommandHint("/model xfyun", "/model xfyun", "切换到讯飞星辰 MaaS（读取配置模型）"),
                 new SlashCommandHint("/model agnes", "/model agnes", "切换到 Agnes 2.0 Flash（读取配置模型）"),
+                new SlashCommandHint("/thinking", "/thinking", "查看当前思考级别（GLM）"),
+                new SlashCommandHint("/thinking low", "/thinking low", "GLM 轻量推理（快、省）"),
+                new SlashCommandHint("/thinking high", "/thinking high", "GLM 增强推理"),
+                new SlashCommandHint("/thinking max", "/thinking max", "GLM 深度推理（GLM-5.3 默认）"),
+                new SlashCommandHint("/thinking off", "/thinking off", "关闭 GLM 思考（GLM-5.3 不支持，按 low）"),
                 new SlashCommandHint("/config provider freellmapi ", "/config provider freellmapi <选项>", "配置本地 FreeLLMAPI provider"),
                 new SlashCommandHint("/config provider xfyun ", "/config provider xfyun <选项>", "配置讯飞星辰 MaaS provider"),
                 new SlashCommandHint("/config provider agnes ", "/config provider agnes <选项>", "配置 Agnes provider"),
-                new SlashCommandHint("/plan", "/plan", "下一条任务使用 Plan-and-Execute 模式"),
-                new SlashCommandHint("/plan ", "/plan <任务内容>", "直接用计划模式执行这条任务"),
+                new SlashCommandHint("/plan", "/plan", "下一条任务先只读探索出计划，批准后再执行"),
+                new SlashCommandHint("/plan ", "/plan <任务内容>", "这条任务先只读探索出计划，批准后再执行"),
                 new SlashCommandHint("/hitl", "/hitl", "查看 HITL 状态"),
                 new SlashCommandHint("/hitl on", "/hitl on", "启用危险操作人工审批"),
                 new SlashCommandHint("/hitl off", "/hitl off", "关闭 HITL 审批"),
@@ -1750,8 +1717,8 @@ public class Main {
                 new SlashCommandHint("/better-harness normal", "/better-harness normal", "完整生成 Better Harness 报告"),
                 new SlashCommandHint("/better-harness --inline", "/better-harness --inline", "只在终端输出，不写报告文件"),
                 new SlashCommandHint("/export", "/export", "导出当前会话对话记录为 Markdown"),
-                new SlashCommandHint("/exit", "/exit", "退出 PaiCLI"),
-                new SlashCommandHint("/quit", "/quit", "退出 PaiCLI")
+                new SlashCommandHint("/exit", "/exit", "退出 yagent"),
+                new SlashCommandHint("/quit", "/quit", "退出 yagent")
         );
     }
 
@@ -1862,7 +1829,7 @@ public class Main {
             return;
         }
         String hint = switch (selected) {
-            case 0, 1 -> "💡 GLM: /model glm-5.1 / /model glm-5v-turbo；其它: /model deepseek|step|kimi|freellmapi|xfyun|agnes 读取配置模型";
+            case 0, 1 -> "💡 GLM: /model glm-5.3 / /model glm-5v-turbo；其它: /model deepseek|step|kimi|freellmapi|xfyun|agnes 读取配置模型";
             case 2 -> "💡 切换 HITL: /hitl on / /hitl off";
             case 3 -> "💡 管理 Skill: /skill list / /skill on <name> / /skill off <name>";
             case 4 -> "💡 切换渲染器（重启后生效）: PAICLI_RENDERER=inline|lanterna|plain";
@@ -2650,7 +2617,7 @@ public class Main {
 
     static String renderConversationExport(List<LlmClient.Message> history, LocalDateTime exportedAt) {
         StringBuilder md = new StringBuilder();
-        md.append("# PaiCLI 会话导出\n\n");
+        md.append("# yagent 会话导出\n\n");
         md.append("**导出时间**: ").append(exportedAt.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))).append("\n\n");
         md.append("---\n\n");
 
@@ -3295,11 +3262,11 @@ public class Main {
         return null;
     }
 
-    private static PlanExecuteAgent.PlanReviewDecision mapReviewDecision(PlanReviewInputParser.Decision decision) {
+    private static PlanModeRunner.ReviewDecision mapReviewDecision(PlanReviewInputParser.Decision decision) {
         return switch (decision.type()) {
-            case EXECUTE -> PlanExecuteAgent.PlanReviewDecision.execute();
-            case CANCEL -> PlanExecuteAgent.PlanReviewDecision.cancel();
-            case SUPPLEMENT -> PlanExecuteAgent.PlanReviewDecision.supplement(decision.feedback());
+            case EXECUTE -> PlanModeRunner.ReviewDecision.execute();
+            case CANCEL -> PlanModeRunner.ReviewDecision.cancel();
+            case SUPPLEMENT -> PlanModeRunner.ReviewDecision.supplement(decision.feedback());
         };
     }
 
@@ -3399,11 +3366,94 @@ public class Main {
         return null;
     }
 
+    /**
+     * /thinking 的参数归一：on / off（及全称 enabled / disabled）是开关，low / high / max 是
+     * GLM-5.2 起的思考强度。空或无法识别返回 null。
+     */
+    static String parseThinkingLevel(String payload) {
+        if (payload == null || payload.isBlank()) {
+            return null;
+        }
+        String normalized = payload.trim().toLowerCase(Locale.ROOT);
+        return switch (normalized) {
+            case "on", "enabled" -> "enabled";
+            case "off", "disabled" -> "disabled";
+            case "low", "high", "max" -> normalized;
+            default -> null;
+        };
+    }
+
+    /**
+     * 应用思考级别：解析 payload、写入 config 对象、当前是 GLM 时热替换客户端。
+     *
+     * <p>payload 为空（纯查看）或解析失败时原样返回 currentClient，不动配置。
+     * 返回值与入参不同表示调用方需要替换客户端引用（Main 循环、Agent）。</p>
+     *
+     * <p>不落盘，由调用方 {@code config.save()}：{@code PaiCliConfig} 的配置路径是类加载期固化的
+     * {@code ~/.paicli/config.json}，测试调用这里要是顺手落盘，会用一份空配置覆盖开发者的真实配置。
+     * 与 {@link #applySubAgentConfig} / {@link #parseBudgetUpdate} 同一个拆法。</p>
+     */
+    static LlmClient applyThinkingLevel(PaiCliConfig config, LlmClient currentClient, String payload) {
+        String level = parseThinkingLevel(payload);
+        if (level == null) {
+            return currentClient;
+        }
+
+        ensureProviderConfig(config, "glm").setThinkingLevel(level);
+
+        if (currentClient instanceof GLMClient glm) {
+            return glm.withThinkingLevel(level);
+        }
+        return currentClient;
+    }
+
+    /**
+     * 渲染 /thinking 的查看输出（状态行 + 用法提示）。只读不写：切换已由 {@link #applyThinkingLevel}
+     * 做完，payload 只用来提示无法识别的级别。
+     */
+    static String handleThinkingCommand(PaiCliConfig config, LlmClient currentClient, String payload) {
+        GLMClient glm = currentClient instanceof GLMClient g ? g : null;
+        String current = glm != null ? glm.getThinkingLevel() : null;
+        String level = current != null ? current : config.getThinkingLevel("glm");
+        StringBuilder out = new StringBuilder();
+        if (payload != null && !payload.isBlank() && parseThinkingLevel(payload) == null) {
+            out.append("⚠️ 无法识别的思考级别: ").append(payload.trim()).append("（可选 low / high / max / off）\n");
+        }
+        out.append("🧠 GLM 思考级别: ").append(describeThinkingLevel(level)).append('\n');
+        out.append("   /thinking low  - 轻量推理（快、省）\n");
+        out.append("   /thinking high - 增强推理\n");
+        out.append("   /thinking max  - 深度推理（GLM-5.3 默认，适合编码等复杂任务）\n");
+        out.append("   /thinking off  - 关闭思考，直接输出（GLM-5.3 不支持，按 low 发送）\n");
+        if (glm == null) {
+            out.append("   当前 provider 是 ").append(currentClient == null ? "?" : currentClient.getProviderName())
+                    .append("，该设置切回 GLM 后生效: /model glm\n");
+        } else if ("disabled".equals(level) && !glm.supportsDisablingThinking()) {
+            out.append("   当前模型 ").append(glm.getModelName()).append(" 强制思考，off 实际按最低档 low 发送\n");
+        } else if (level != null && List.of("low", "high", "max").contains(level) && !glm.supportsReasoningEffort()) {
+            out.append("   当前模型 ").append(glm.getModelName()).append(" 不支持思考强度，只按开启思考发送\n");
+        }
+        return out.toString();
+    }
+
+    static String describeThinkingLevel(String level) {
+        if (level == null) {
+            return "默认（未设置，跟随服务端）";
+        }
+        return switch (level) {
+            case "enabled" -> "enabled（开启，强度跟随服务端默认）";
+            case "disabled" -> "disabled（关闭思考，直接输出）";
+            case "low" -> "low（轻量推理）";
+            case "high" -> "high（增强推理）";
+            case "max" -> "max（深度推理）";
+            default -> "默认（未设置，跟随服务端）";
+        };
+    }
+
     static ModelSelection resolveModelSelection(String raw) {
         String value = raw == null ? "" : raw.trim();
         String normalized = value.toLowerCase(Locale.ROOT);
         return switch (normalized) {
-            case "glm" -> new ModelSelection("glm", "glm-5.1", true);
+            case "glm" -> new ModelSelection("glm", "glm-5.3", true);
             case "deepseek" -> new ModelSelection("deepseek", null, false);
             case "step", "stepfun", "step-fun" -> new ModelSelection("step", null, false);
             case "kimi", "moonshot", "moonshotai", "moonshot-ai" -> new ModelSelection("kimi", null, false);
@@ -3478,11 +3528,11 @@ public class Main {
         String capabilities = "ReAct · Plan · MCP · Browser · Image · Tools · Memory · RAG";
         String state = mcp + " · " + skills + " · ReAct";
         List<String> lines = new ArrayList<>(List.of(
-                "   " + AnsiStyle.section("██████████") + "    " + AnsiStyle.emphasis("PaiCLI") + " " + AnsiStyle.section("π") + "  " + AnsiStyle.subtle("v" + VERSION),
-                "   " + AnsiStyle.section("  ██  ██") + "    " + AnsiStyle.subtle(ready),
-                "   " + AnsiStyle.section("  ██  ██") + "    " + AnsiStyle.subtle(state),
-                "   " + AnsiStyle.section("  ██  ██") + "    " + AnsiStyle.subtle(capabilities),
-                "   " + AnsiStyle.section("  ██  ██"),
+                "   " + AnsiStyle.section("██    ██") + "    " + AnsiStyle.emphasis("yagent") + "  " + AnsiStyle.subtle("v" + VERSION),
+                "   " + AnsiStyle.section(" ██  ██ ") + "    " + AnsiStyle.subtle(ready),
+                "   " + AnsiStyle.section("  ████  ") + "    " + AnsiStyle.subtle(state),
+                "   " + AnsiStyle.section("   ██   ") + "    " + AnsiStyle.subtle(capabilities),
+                "   " + AnsiStyle.section("   ██   "),
                 "",
                 "Tips for getting started:",
                 "1. Type " + AnsiStyle.emphasis("/") + " for commands and Tab completion",

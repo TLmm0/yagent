@@ -99,6 +99,85 @@ class CompletionGateTest {
         assertTrue(decision.instruction().contains("read_file"), "应列出实际调用过的工具");
     }
 
+    /**
+     * 2026-10-12 第三层评测：提示只要求「修正说法」时，模型最后一条回复只剩一段更正说明，
+     * 非交互入口把它当最终答案交了出去，前面那份完整回答丢了。
+     * 提示里要写明是哪句话触发的，并要求把完整回答重写一遍。
+     */
+    @Test
+    void unverifiedClaimInstructionNamesTriggerAndAsksForTheFullAnswerAgain() {
+        CompletionGate gate = gate(CompletionGate.Rule.UNVERIFIED_CLAIM);
+        String instruction = gate.evaluate(facts("已修改 Agent.java，测试通过。", "read_file")).instruction();
+        assertTrue(instruction.contains("「已修改」"), instruction);
+        assertTrue(instruction.contains("「测试通过」"), instruction);
+        assertTrue(instruction.contains("把完整的回答重新写一遍"), instruction);
+        assertTrue(instruction.contains("不需要为此去跑命令"), "讲解类回答不该被逼着去跑构建来「证明」：" + instruction);
+    }
+
+    /** 2026-10-12 第三层评测里真实误拦的原句：讲解代码时转述收尾提示词，「已验证」只是清单里的一项。 */
+    @Test
+    void slashEnumeratedStatusWordsAreNotClaims() {
+        CompletionGate gate = gate(CompletionGate.Rule.UNVERIFIED_CLAIM);
+        String content = "提醒机会用掉之后再次攒满循环节，才走 finalizePartialResult：禁用工具，"
+                + "按 finalizationInstruction() 做一次最佳努力收尾——必须交代已完成/已验证/未完成/下一步，不得声称全部完成。";
+        assertTrue(gate.evaluate(facts(content, "grep_code", "read_file")).accepted());
+        assertTrue(gate(CompletionGate.Rule.UNVERIFIED_CLAIM)
+                .evaluate(facts("汇总里会列出测试通过/失败的数量。", "read_file")).accepted());
+    }
+
+    /** 斜杠只是写法，没有否定项的并列仍然是声称：改了文件却没跑过任何命令，就不能说测试和编译都过了。 */
+    @Test
+    void slashJoinedPositiveClaimsAreStillClaims() {
+        CompletionGate gate = gate(CompletionGate.Rule.UNVERIFIED_CLAIM);
+        CompletionGate.Decision decision = gate.evaluate(facts("改完了，测试通过/编译通过。", "write_file"));
+        assertFalse(decision.accepted());
+        assertTrue(decision.instruction().contains("execute_command"));
+    }
+
+    /** 引号和代码里的字眼是提到这些词，不是声称做过——解释闸门本身的回答必然会写出它们。 */
+    @Test
+    void quotedOrCodeFormattedClaimWordsAreMentions() {
+        CompletionGate gate = gate(CompletionGate.Rule.UNVERIFIED_CLAIM);
+        assertTrue(gate.evaluate(facts("闸门会拦下声称「已修改 / 测试通过」却没调过写入工具的回答。", "read_file")).accepted());
+        assertTrue(gate.evaluate(facts("日志里出现 `构建成功` 只说明打包没报错。", "read_file")).accepted());
+    }
+
+    /** 条件分句里的完成时是假设：讲「漏改会怎样」的回答几乎一定这么写。 */
+    @Test
+    void conditionalClausesAreHypothesesNotClaims() {
+        CompletionGate gate = gate(CompletionGate.Rule.UNVERIFIED_CLAIM);
+        assertTrue(gate.evaluate(facts(
+                "如果只修改了 CliCommandParser 和 switch，命令能跑，但补全和 slash palette 里看不见它。",
+                "grep_code", "read_file")).accepted());
+        assertTrue(gate.evaluate(facts("一旦测试通过就可以合并。", "read_file")).accepted());
+    }
+
+    /** 跳过的只是提到的那几处，同一段里真正的声称照拦不误。 */
+    @Test
+    void realClaimIsCaughtEvenNextToMentionsAndConditions() {
+        CompletionGate gate = gate(CompletionGate.Rule.UNVERIFIED_CLAIM);
+        CompletionGate.Decision decision = gate.evaluate(facts(
+                "闸门会拦「已修改」这种说法。如果你同意，我已修改了配置文件。", "read_file"));
+        assertFalse(decision.accepted());
+        assertTrue(decision.instruction().contains("「已修改」"), decision.instruction());
+    }
+
+    /** 提示以 user 消息注入，不说明来源的话模型会把它当成用户在质疑，最后交出去一段答辩。 */
+    @Test
+    void everyRejectionSaysItComesFromTheProgramNotTheUser() {
+        CompletionGate gate = new CompletionGate(EnumSet.allOf(CompletionGate.Rule.class), 4);
+        List<CompletionGate.Decision> rejections = List.of(
+                gate.evaluate(facts("")),
+                gate.evaluate(facts("{\"name\": \"read_file\", \"arguments\": {}}")),
+                gate.evaluate(facts("已修改了文件。", "read_file")),
+                gate.evaluate(facts("结论是这样的。", "read_file")));
+        for (CompletionGate.Decision decision : rejections) {
+            assertFalse(decision.accepted());
+            assertTrue(decision.instruction().startsWith(CompletionGate.Decision.ORIGIN_NOTE),
+                    decision.rule() + " 的提示没有说明来源");
+        }
+    }
+
     @Test
     void claimingTestsPassedWithoutExecuteCommandIsRejected() {
         CompletionGate gate = gate(CompletionGate.Rule.UNVERIFIED_CLAIM);

@@ -26,8 +26,9 @@ public class LlmClientFactory {
         String loraId = firstConfigured(config.getLoraId(normalized),
                 configuredProvider.equals(normalized) ? null : config.getLoraId(configuredProvider));
 
+        String thinkingLevel = config.getThinkingLevel(normalized);
         return switch (normalized) {
-            case "glm" -> new GLMClient(apiKey, model, baseUrl);
+            case "glm" -> new GLMClient(apiKey, model, baseUrl, thinkingLevel);
             case "deepseek" -> new DeepSeekClient(apiKey, model);
             case "step" -> new StepClient(apiKey, model, baseUrl);
             case "kimi" -> new KimiClient(apiKey, model, baseUrl);
@@ -63,8 +64,9 @@ public class LlmClientFactory {
             return null;
         }
         String loraId = config.getLoraId(normalized);
+        String thinkingLevel = config.getThinkingLevel(normalized);
         return switch (normalized) {
-            case "glm" -> new GLMClient(apiKey, model, baseUrl);
+            case "glm" -> new GLMClient(apiKey, model, baseUrl, thinkingLevel);
             case "deepseek" -> new DeepSeekClient(apiKey, model);
             case "step" -> new StepClient(apiKey, model, baseUrl);
             case "kimi" -> new KimiClient(apiKey, model, baseUrl);

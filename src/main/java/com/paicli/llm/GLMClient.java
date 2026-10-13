@@ -4,10 +4,19 @@ public class GLMClient extends AbstractOpenAiCompatibleClient {
 
     private static final String CODING_API_URL = "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions";
     private static final String MULTIMODAL_API_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
-    private static final String DEFAULT_MODEL = "glm-5.1";
+    private static final String DEFAULT_MODEL = "glm-5.3";
+    private static final java.util.Set<String> THINKING_LEVELS =
+            java.util.Set.of("enabled", "disabled", "low", "high", "max");
+    private static final java.util.Set<String> EFFORT_LEVELS = java.util.Set.of("low", "high", "max");
     private final String apiKey;
     private final String model;
     private final String apiUrl;
+    /**
+     * GLM 思考级别：{@code enabled} / {@code disabled} 是开关，{@code low} / {@code high} / {@code max}
+     * 是思考强度（隐含开启思考）。null 表示不干预——请求体不带思考相关字段，由服务端按模型默认行为处理。
+     * 不支持的取值同样按不干预处理，避免把非法值发给服务端吃 400。
+     */
+    private final String thinkingLevel;
 
     public GLMClient(String apiKey) {
         this(apiKey, DEFAULT_MODEL);
@@ -18,12 +27,17 @@ public class GLMClient extends AbstractOpenAiCompatibleClient {
     }
 
     public GLMClient(String apiKey, String model, String baseUrl) {
+        this(apiKey, model, baseUrl, null);
+    }
+
+    public GLMClient(String apiKey, String model, String baseUrl, String thinkingLevel) {
         this.apiKey = apiKey;
         this.model = model != null && !model.isBlank() ? model : DEFAULT_MODEL;
         // 显式配置 GLM_BASE_URL 时优先，用于绕开 Coding Plan 通道走按量计费的标准推理端点。
         this.apiUrl = baseUrl != null && !baseUrl.isBlank()
                 ? toChatCompletionsUrl(baseUrl)
                 : selectApiUrl(this.model);
+        this.thinkingLevel = normalizeThinkingLevel(thinkingLevel);
     }
 
     @Override
@@ -49,6 +63,65 @@ public class GLMClient extends AbstractOpenAiCompatibleClient {
     @Override
     public String getProviderName() {
         return "glm";
+    }
+
+    /** 测试与状态展示用；原始入参已在构造时归一。 */
+    public String getThinkingLevel() {
+        return thinkingLevel;
+    }
+
+    /**
+     * 返回仅替换思考级别的新实例，其余（key / 模型 / 端点路由）原样保留。
+     *
+     * <p>给 /thinking 热替换用：客户端是不可变对象，切换级别 = 换一个实例。
+     * apiUrl 以 {@code /chat/completions} 结尾，再作为 baseUrl 传入是幂等的
+     * （见 {@link #toChatCompletionsUrl}），不需要单独保留原始 baseUrl。</p>
+     */
+    public GLMClient withThinkingLevel(String newLevel) {
+        return new GLMClient(apiKey, model, apiUrl, newLevel);
+    }
+
+    /**
+     * 开关走嵌套对象 {@code thinking: {"type": "enabled" | "disabled"}}，强度走与它同级的顶层字段
+     * {@code reasoning_effort}。只有用户显式切换过才发送。
+     *
+     * <p>GLM-5.3 强制思考：标准端点收到 disabled 直接 400（code 1210「该模型始终思考，不支持关闭思考；
+     * 请使用 low、high 或 max。」），Coding Plan 端点不报错但仍有少量思考，效果约等于 low。所以对它
+     * 把 disabled 改发 enabled + low，这也是智谱迁移文档给的替代写法。两个端点 2026-10-12 实测。</p>
+     */
+    @Override
+    protected void customizeRequestBody(com.fasterxml.jackson.databind.node.ObjectNode requestBody) {
+        if (thinkingLevel == null) {
+            return;
+        }
+        String level = "disabled".equals(thinkingLevel) && !supportsDisablingThinking() ? "low" : thinkingLevel;
+        requestBody.putObject("thinking").put("type", "disabled".equals(level) ? "disabled" : "enabled");
+        if (EFFORT_LEVELS.contains(level) && supportsReasoningEffort()) {
+            requestBody.put("reasoning_effort", level);
+        }
+    }
+
+    /** GLM-5.3 系列（含 -flash / -flashx）强制思考，不接受 {@code thinking.type=disabled}。 */
+    public boolean supportsDisablingThinking() {
+        return !model.trim().toLowerCase(java.util.Locale.ROOT).startsWith("glm-5.3");
+    }
+
+    /**
+     * {@code reasoning_effort} 从 GLM-5.2 起才支持，更早的模型只发开关、强度不生效。
+     * 两代的可选值也不同：GLM-5.3 只收 low / high / max，其余取值 400；GLM-5.2 还有
+     * none / minimal / medium / xhigh。这里只用两代共有的三档。
+     */
+    public boolean supportsReasoningEffort() {
+        String normalized = model.trim().toLowerCase(java.util.Locale.ROOT);
+        return normalized.startsWith("glm-5.2") || normalized.startsWith("glm-5.3");
+    }
+
+    private static String normalizeThinkingLevel(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String normalized = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        return THINKING_LEVELS.contains(normalized) ? normalized : null;
     }
 
     /**

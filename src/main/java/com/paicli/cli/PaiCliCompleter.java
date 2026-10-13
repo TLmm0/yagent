@@ -48,6 +48,7 @@ final class PaiCliCompleter implements Completer {
     private void completeSlashCommand(ParsedLine line, List<Candidate> candidates) {
         String input = line.line() == null ? "" : line.line();
         if (completeModel(input, candidates)
+                || completeThinking(input, candidates)
                 || completeConfig(input, candidates)
                 || completeMcp(input, candidates)
                 || completeSkill(input, candidates)
@@ -71,7 +72,7 @@ final class PaiCliCompleter implements Completer {
             candidates.add(new Candidate(
                     value,
                     hint.display(),
-                    "PaiCLI 命令",
+                    "yagent 命令",
                     hint.description(),
                     null,
                     null,
@@ -89,7 +90,7 @@ final class PaiCliCompleter implements Completer {
         }
         String value = input.length() <= 7 ? "" : input.substring(7);
         addMatching(candidates, "模型", value,
-                option("glm-5.1", "GLM-5.1 长上下文"),
+                option("glm-5.3", "GLM-5.3 长上下文"),
                 option("glm-5v-turbo", "GLM-5V 多模态"),
                 option("deepseek", "DeepSeek，读取配置模型"),
                 option("step", "StepFun，读取配置模型"),
@@ -97,6 +98,20 @@ final class PaiCliCompleter implements Completer {
                 option("freellmapi", "本地 FreeLLMAPI，读取配置模型"),
                 option("xfyun", "讯飞星辰 MaaS，读取配置模型"),
                 option("agnes", "Agnes 2.0 Flash，读取配置模型"));
+        return true;
+    }
+
+    private boolean completeThinking(String input, List<Candidate> candidates) {
+        if (!input.equalsIgnoreCase("/thinking") && !input.regionMatches(true, 0, "/thinking ", 0, 10)) {
+            return false;
+        }
+        String value = input.length() <= 10 ? "" : input.substring(10);
+        // on 仍可输入（等于开启、强度跟随服务端默认），只是不进候选：GLM-5.3 下它和 max 等价，并列只会让人困惑
+        addMatching(candidates, "思考级别", value,
+                option("low ", "轻量推理（快、省）"),
+                option("high ", "增强推理"),
+                option("max ", "深度推理（GLM-5.3 默认）"),
+                option("off ", "关闭思考（GLM-5.3 不支持，按 low）"));
         return true;
     }
 

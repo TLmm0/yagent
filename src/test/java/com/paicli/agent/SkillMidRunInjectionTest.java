@@ -1,11 +1,6 @@
 package com.paicli.agent;
 
 import com.paicli.llm.LlmClient;
-import com.paicli.memory.LongTermMemory;
-import com.paicli.memory.MemoryManager;
-import com.paicli.plan.ExecutionPlan;
-import com.paicli.plan.Planner;
-import com.paicli.plan.Task;
 import com.paicli.skill.SkillContextBuffer;
 import com.paicli.skill.SkillRegistry;
 import com.paicli.skill.SkillStateStore;
@@ -102,33 +97,28 @@ class SkillMidRunInjectionTest {
                 "正文只应在历史里出现一次");
     }
 
+    /** /plan 的规划阶段是只读的，但 load_skill 在白名单里：规划时就该照着 skill 的做法查。 */
     @Test
-    void planTaskSeesSkillBodyBeforeItsNextModelCall() {
-        RecordingClient llm = new RecordingClient(List.of(loadSkillCall(), answer("清单如下：甲、乙、丙。")));
-        PrintStream out = silentOut();
-        MemoryManager memoryManager = new MemoryManager(
-                llm, 4096, 128000, new LongTermMemory(tempDir.resolve("memory-store").toFile()));
-        PlanExecuteAgent agent = new PlanExecuteAgent(
-                llm,
-                registry,
-                new SingleTaskPlanner(llm, out),
-                memoryManager,
-                (goal, plan) -> PlanExecuteAgent.PlanReviewDecision.execute(),
-                out);
+    void planModeSeesSkillBodyWhilePlanning() {
+        RecordingClient llm = new RecordingClient(List.of(
+                loadSkillCall(), answer("计划：先列清单再动手。"), answer("按计划整理完毕。")));
+        Agent agent = new Agent(llm, registry);
         agent.setSkillRegistry(skills);
         agent.setSkillContextBuffer(buffer);
 
-        agent.run("请按 demo-skill 的做法整理一下项目说明");
+        new PlanModeRunner(agent, (goal, plan) -> PlanModeRunner.ReviewDecision.execute(), silentOut(), "只读规划")
+                .run("请按 demo-skill 的做法整理一下项目说明");
 
-        assertEquals(2, llm.requests.size());
+        assertEquals(3, llm.requests.size());
         assertEquals(0, countBodyInUserMessages(llm.requests.get(0)));
         assertEquals(1, countBodyInUserMessages(llm.requests.get(1)),
-                "同一个计划任务里就该看到正文，而不是等到下一个任务");
+                "规划阶段 load_skill 之后的那次调模型就该带上正文");
         assertInjectedAfterToolResult(llm.requests.get(1));
+        assertEquals(1, countBodyInUserMessages(llm.requests.get(2)), "执行阶段不该再注入一遍");
         assertTrue(buffer.isEmpty());
     }
 
-    /** 生产里的只读探索子 Agent 没有 load_skill；这里不设白名单，验证循环本身与另外两条路径对称。 */
+    /** 生产里的只读探索子 Agent 没有 load_skill；这里不设白名单，验证循环本身与主 Agent 对称。 */
     @Test
     void subAgentSeesSkillBodyBeforeItsNextModelCall() {
         RecordingClient llm = new RecordingClient(List.of(loadSkillCall(), answer("清单如下：甲、乙、丙。")));
@@ -183,20 +173,6 @@ class SkillMidRunInjectionTest {
 
     private static PrintStream silentOut() {
         return new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
-    }
-
-    private static final class SingleTaskPlanner extends Planner {
-        private SingleTaskPlanner(LlmClient llmClient, PrintStream out) {
-            super(llmClient, out);
-        }
-
-        @Override
-        public ExecutionPlan createPlan(String goal) {
-            ExecutionPlan plan = new ExecutionPlan("plan-skill", goal);
-            plan.addTask(new Task("task_1", "按 skill 做法整理项目说明", Task.TaskType.ANALYSIS));
-            plan.computeExecutionOrder();
-            return plan;
-        }
     }
 
     private static final class RecordingClient implements LlmClient {

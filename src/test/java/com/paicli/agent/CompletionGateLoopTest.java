@@ -39,6 +39,11 @@ class CompletionGateLoopTest {
         assertTrue(userMessages(llm, 1).stream()
                         .anyMatch(text -> text.contains("本次运行从未调用过")),
                 "第二轮请求里应带上闸门注入的说明");
+        // 只交付最后一条回复的入口（Runtime API、微信、评测）全靠这两句：
+        // 不说明来源，模型会把提示当成用户质疑去答辩；不要求重写，最后一条就只剩更正说明
+        assertTrue(userMessages(llm, 1).stream()
+                .anyMatch(text -> text.startsWith(CompletionGate.Decision.ORIGIN_NOTE)
+                        && text.contains("把完整的回答重新写一遍")));
         assertTrue(result.contains("并没有动过任何文件"));
     }
 

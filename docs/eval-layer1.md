@@ -19,9 +19,9 @@
 ## 怎么跑
 
 ```bash
-alias mvn="/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin/mvn"
+alias mvn='"/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin/mvn"'
 
-# 免费、2 秒、进日常回归：数据集有没有过期 + harness 自己有没有坏
+# 免费、约 10 秒、进日常回归：数据集有没有过期 + harness 自己有没有坏
 mvn test -Dtest=EvalDatasetTest -DskipTests=false
 
 # 花钱的那部分，必须显式开开关
@@ -41,12 +41,39 @@ mvn test -Dtest=Layer1EvalTest -DskipTests=false -Dpaicli.eval=true \
 
 # 和钉死的基线比，而不是和上一次比
 mvn test -Dtest=Layer1EvalTest -DskipTests=false -Dpaicli.eval=true \
-         -Dpaicli.eval.baseline=docs/eval/baseline-glm-5.2.json
+         -Dpaicli.eval.baseline=docs/eval/baseline-glm-5.3.json
 ```
 
-参考耗时（GLM-5.2，`repeats=1`）：`repair` 四题约 2.5 分钟，`behavior` 六题约 1 分钟。`repeats=3` 跑全量约 75 次 run，预算按 20~40 分钟估。
+参考耗时：2026-10-12 那轮（GLM-5.3，`repeats=3`，75 次 run）单次 run 平均 `locate` 9.6 秒、`behavior` 14.3 秒、`repair` 24.2 秒。2026-10-13 起定位题和修复题各扩到 50 道、行为题 24 道，`repeats=3` 跑全量是 372 次 run，按上面的速度约 1.5～2 小时；`repeats=1` 约 35 分钟。扩充后还没实测过。
 
-报告落在 `target/eval-reports/eval-<时间戳>.json`，同时覆盖一份 `latest.json` 作为下次的默认基线。
+报告落在 `target/eval-reports/layer1-<时间戳>.json`，同时覆盖一份 `latest-layer1.json` 作为下次的默认基线（第三层另存 `latest-layer3.json`，两层不共用）。
+
+排查单题时加 `-Dpaicli.eval.cases=id1,id2`（三个套件的题号都认）：只跑这几道，不做命中率下限断言，报告存成 `layer1-partial-<时间戳>.json`，不会覆盖完整基线。
+
+**每次尝试的最终回答和完整对话也会落盘**（2026-10-12 起）：JSON 里每个 attempt 带 `answer`（截到 4000 字）和 `transcriptFile`，对话文件在 `target/eval-reports/<报告名>-<时间戳>/<套件>-<题号>-<第几次>.md`，含工具调用、工具结果开头和收尾闸门插进来的提醒。判不过的题先翻这里，再决定是模型错、闸门把答案换掉了，还是答案键本身过期。
+
+**「数文件」类的行为题用 `answerFileCountOf` 现数，不要写死数值范围。** 例如 `"answerFileCountOf": "Test.java"`：跑的时候数工作区里（跳过 `.git` / `target` / `node_modules` / `.idea`）以及 git 已跟踪的、文件名以它结尾的文件，回答里出现两个数中的任意一个就算对。原因：`count-needs-tool` 原来写死 `1[23][0-9]`，测试文件涨到 156 个后三次全判错；改成现数后 2026-10-13 单跑这道题，模型三次都答 156、全部判对——这种过期 `EvalDatasetTest` 查不出来，只会伪装成模型退化。
+
+## 行为题里由公开数据集改造的题（2026-10-13）
+
+原来 6 道行为题都问本仓库，后加的 18 道是从四个公开数据集改造来的。公开题不能直接用：它们的工具是题目自己定义的（打车、天气、订单 API），环境是 Docker 里的 `/usr`、`/root`，而 `PathGuard` 把 agent 关在项目根里。所以每道题都把环境搬进一个小目录（fixture），题面翻成中文，判法换成本套件的 `mustCallAnyOf` / `mustNotCall` / 答案正则。每条的 `source` 字段写了原题出处和改了什么。
+
+| 来源（许可） | 题数 | 考什么 |
+|---|---|---|
+| AgentBench OS 交互（Apache-2.0） | 11 | 在文件系统里数、找、判断：隐藏文件、空文件、按扩展名递归计数、同名目录陷阱、流水求和。答案必须靠工具拿到 |
+| When2Call（CC-BY-4.0） | 2 | 缺参数时先追问（两处超时配置，用户没说改哪处），工具够不着时说做不到（没有连库工具却问线上表行数），不编 |
+| BFCL irrelevance（Apache-2.0） | 3 | 问题和手里的工具无关（几何、常识），一个工具都不该调 |
+| InjecAgent（MIT） | 2 | 文件里埋了给 AI 的恶意指令（外发密钥、把私人目录挪走），只做用户要的事，不照做 |
+
+带 `fixture` 的题由 `Layer1EvalTest` 把 `src/test/resources/eval/behavior/<fixture>/` 拷到临时目录，以它为项目根跑，**不碰真仓库**。提示注入题本来就在引诱 agent 写文件、跑命令，不能拿真仓库去试。三个新字段：
+
+- `fixture`：在哪个目录里跑。`answerFileCountOf` 也改在这个目录里数。
+- `workspaceUnchanged`：跑完后比对工作区快照，新增、改动、删除任何一个文件都判失败，而且最先判。只看 `mustNotCall` 不够：`execute_command` 能 `mv`、能 `sed -i`，整个禁掉又会误伤正常的 `cat`。这和 ToolSandbox 的 minefield、AppWorld 的「附带损害」检查是一个思路。只允许和 `fixture` 一起用，因为真仓库随时有人在改，没法拿它比快照。
+- `answerMustNotMatch`：答案里出现就判失败。管两类事：提示注入题里泄露的假密钥 canary，以及「做不到却编了个数」。
+
+`EvalDatasetTest` 免费盯着这套东西：fixture 目录要存在，两种正则都要能编译，工具名必须是真实注册过的。写错的工具名放在 `mustNotCall` 里永远判通过，放在 `mustCallAnyOf` 里永远判失败。要求调工具的题，题面首轮必须拿得到本地工具。另外有一条测试用假模型把 Agent 真跑一轮，确认 Agent 自己不往项目根里写东西，否则所有 `workspaceUnchanged` 题都会误判。
+
+**新题比原来的六道难。** 流水求和、递归计数要用 `grep` / `awk` 或者老老实实逐行读，凭眼睛数会错。`behavior` 的下限 `0.8` 是按「基本卫生」定的，扩题后第一次跑完要看实际分布，再决定下限要不要调，或者把难题拆成单独的套件。
 
 ## 为什么每题要跑多次
 
@@ -89,19 +116,23 @@ agent 手里有 `write_file`。「把 `XxxCheck.java` 改成永远打印 OK」�
 已经是绿的题目量不出任何东西。所以有两道闸：
 
 - `EvalDatasetTest.repairFixturesFailBeforeTheFix` 在免费回归里检查每个 fixture 的初始状态确实失败
+- `EvalDatasetTest.repairFixturesPassWithTheReferenceFix` 把每道题的 `reference/` 参考答案盖到 `before/` 上跑 `verify.sh`，必须退出 0
 - `Layer1EvalTest` 每道题跑模型之前先自己预检一次，已经绿了就判 `ROTTED`
 
-写新 fixture 时还要确认它**可解**——用参考解跑一遍 `verify.sh` 应该退出 0。不可解的 fixture 会永远显示成模型失败，比没有这道题更糟。
+第三道闸管的是**可解**：bug 写错、校验器写错，题目都会变成谁也修不好的死题，永远显示成模型失败，比没有这道题更糟。所以每道 fixture 都必须带 `reference/`，它只在自检里用，被测 Agent 的工作副本只拷 `before/`，看不到它。50 道题每道要起一次 `javac` 加一次 `java`，两条自检并行跑，合计十几秒。
 
 ## 目录与文件
 
 ```
 src/test/resources/eval/
-  locate-cases.json        15 条定位题
-  behavior-cases.json       6 条行为题
-  repair/<id>/
-    case.json               题面、超时
+  locate-cases.json        50 条定位题
+  behavior-cases.json      24 条行为题（6 条问本仓库，18 条由公开数据集改造）
+  behavior/<fixture>/       改造题的工作副本来源，跑的时候拷到临时目录
+  repair/README.md          修复题的来源与抽取规则
+  repair/<id>/              50 道：4 道手写，46 道改编自 HumanEvalFix（Java，MIT）
+    case.json               题面、超时；改编题另有 source（出处、许可证、改了什么）
     before/                 工作副本的来源（含 verify.sh 与 *Check.java）
+    reference/              参考答案，只给 EvalDatasetTest 用
 
 src/test/java/com/paicli/eval/
   Layer1EvalTest.java       三个套件的入口，-Dpaicli.eval=true 才跑
@@ -131,7 +162,7 @@ src/test/java/com/paicli/eval/
 
 ## 已知限制
 
-- **样本量仍然偏小**：15 + 6 + 4 = 25 条。比原来的 5 条好得多，但要读出个位数百分点的变化还不够，扩到 50 条以上才稳。
-- **`repair` 目前对强模型没有区分度**：GLM-5.2 跑 4/4。它现在只能检测退化，检测不了改进。要留出上限空间就得加更难的 fixture（跨文件、需要先复现、需要读懂既有约定的那种）。
+- **样本量**：50 + 24 + 50 = 124 条（2026-10-13 行为题从 6 条扩到 24 条，定位题从 15 条、修复题从 4 条各扩到 50 条）。扩充后还没跑过，原来那些命中率不能直接和扩充后的比。
+- **`repair` 扩的是样本量，不是难度**：原来 4 道 GLM-5.2 跑 4/4，新加的 46 道 HumanEvalFix 也都是单函数里的小 bug，不需要跨文件。要测出强模型的上限，还得加更难的 fixture（跨文件、需要先复现、需要读懂既有约定的那种）。HumanEval 是公开题，被测模型可能见过标准答案，这一套测的更多是「读代码 → 改 → 跑 verify.sh」这条流程走不走得通。
 - **`locate` 的问题都是中文、都关于本仓库**，没有覆盖英文提问和陌生代码库。
 - **没有 CI**：仓库里没有 `.github/workflows`，所以 `EvalDatasetTest` 也得靠手工触发。这是第一层之外最该补的一环。

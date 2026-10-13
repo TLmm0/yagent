@@ -91,7 +91,7 @@ class SkillContextBufferTest {
     }
 
     /**
-     * prependTo 是三条执行路径（ReAct / Plan / Team）共用的前置入口。
+     * prependTo 是主 Agent（含 /plan）和子 Agent 共用的前置入口。
      * buffer 为 null 或空时必须原样返回，日常每一轮都走这条分支。
      */
     @Test

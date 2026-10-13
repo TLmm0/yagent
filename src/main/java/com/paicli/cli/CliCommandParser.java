@@ -12,6 +12,7 @@ final class CliCommandParser {
         COMPACT,
         HISTORY_CLEAR,
         SWITCH_MODEL,
+        SWITCH_THINKING,
         SWITCH_PLAN,
         SWITCH_HITL,
         MEMORY_STATUS,
@@ -112,6 +113,14 @@ final class CliCommandParser {
 
         if (trimmed.regionMatches(true, 0, "/model ", 0, 7)) {
             return new ParsedCommand(CommandType.SWITCH_MODEL, trimmed.substring(7).trim());
+        }
+
+        if (trimmed.equalsIgnoreCase("/thinking")) {
+            return new ParsedCommand(CommandType.SWITCH_THINKING, null);
+        }
+
+        if (trimmed.regionMatches(true, 0, "/thinking ", 0, 10)) {
+            return new ParsedCommand(CommandType.SWITCH_THINKING, trimmed.substring(10).trim());
         }
 
         if (trimmed.equalsIgnoreCase("/plan")) {

@@ -28,7 +28,7 @@ class ProjectMemoryInitializerTest {
         String content = Files.readString(tempDir.resolve("PAI.md"));
         assertTrue(result.written());
         assertTrue(content.contains("# PAI.md"));
-        assertTrue(content.contains("PaiCLI 是面向商业使用的 Java Agent CLI 产品"));
+        assertTrue(content.contains("yagent 是面向商业使用的 Java Agent CLI 产品"));
         assertTrue(content.contains("mvn test -Pquick"));
         assertTrue(content.contains("不要为某个模式创建孤立能力"));
         assertTrue(content.lines().count() < 45, content);

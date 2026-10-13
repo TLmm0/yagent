@@ -48,13 +48,13 @@ ReAct、Plan 单任务与 SubAgent 共用 `AgentBudget`。系统属性 > `~/.pai
 
 Stagnation 检测的判定：最近若干轮工具调用构成长度 1~3 的重复循环节，且该循环节重复了 `stagnation.window` 次。周期 1 是「连续 N 轮完全相同」（旧行为），周期 2 抓 A→B→A→B 这类交替打转，周期 3 抓三步循环；周期上限由 `AgentBudget.MAX_STAGNATION_PERIOD` 定义，取 3 是因为再长的重复多半是正常的多步骤工作流，继续放大会开始误杀。参与比对的工具参数先做 JSON 规范化（递归按键排序、去掉空白差异），解析失败时退回原始字符串；模型某一轮不调用工具时记一个哨兵签名而不是清空窗口，否则「调用 → 解释两句 → 再调用」这种边说边重试的循环永远攒不满。
 
-首次判定停滞时不直接收尾：三条执行路径都会先通过 `AgentBudget.consumeStagnationNudge()` 往历史追加一条提醒（actor 标签 `stagnation_nudge`）并清空签名窗口，让模型有机会自己跳出——模型打转多半是没意识到在重复。提醒每次 run 只发一次，之后再次攒满循环节才真正走「禁用工具 + 最佳努力收尾」，最坏情况只多跑 `stagnation.window` 轮。`AgentBudget.check()` 的契约不变，仍在停滞时返回 `STAGNATION_DETECTED`，nudge 由调用点显式消费。
+首次判定停滞时不直接收尾：两条执行路径（主 Agent，含 /plan 的两个阶段；只读子 Agent）都会先通过 `AgentBudget.consumeStagnationNudge()` 往历史追加一条提醒（actor 标签 `stagnation_nudge`）并清空签名窗口，让模型有机会自己跳出——模型打转多半是没意识到在重复。提醒每次 run 只发一次，之后再次攒满循环节才真正走「禁用工具 + 最佳努力收尾」，最坏情况只多跑 `stagnation.window` 轮。`AgentBudget.check()` 的契约不变，仍在停滞时返回 `STAGNATION_DETECTED`，nudge 由调用点显式消费。
 
 ### LLM HTTP Timeout / Retry Config
 
 系统属性 > 默认值：`paicli.llm.connect.timeout.seconds`(60) / `paicli.llm.read.timeout.seconds`(300) / `paicli.llm.write.timeout.seconds`(60) / `paicli.llm.call.timeout.seconds`(600)
 
-SSE 流式下 readTimeout 是两次 read 间最大间隔，GLM-5.1 生成大段 reasoning 时可能长时间静默，所以放宽到 300 秒。
+SSE 流式下 readTimeout 是两次 read 间最大间隔，GLM-5.3 生成大段 reasoning 时可能长时间静默，所以放宽到 300 秒。
 统一重试默认值：`paicli.llm.retry.max-attempts`(3，含首次请求) / `paicli.llm.retry.base-delay.millis`(500) / `paicli.llm.retry.max-delay.millis`(30000)。仅重试 `408`、`429`、`500`、`502`、`503`、`504` 和瞬时连接 / 读取故障，使用指数退避 + jitter，并在上限内尊重 `Retry-After`；`400`、`401` 等确定性错误不重试。SSE 必须看到 `[DONE]` 或非空 `finish_reason` 才视为完整；没有流式消费者时可丢弃半截结果重发，真实消费者已收到 reasoning/content 后禁止自动重放，避免终端出现重复内容。
 DeepSeek 流式调用默认使用 HTTP/1.1，避免部分 HTTP/2 网关在长 SSE 响应中重置 stream，表现为 `stream was reset: INTERNAL_ERROR`。
 DeepSeek 当前不发送图片输入：`supportsImageInput()` 返回 false，含图片的 `ContentPart` 会在 OpenAI-compatible 请求序列化时替换成文本提示，避免不支持多模态的 DeepSeek API 收到 `image_url` block。
@@ -97,7 +97,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 ### Long Context Engineering
 
 - `ContextProfile` 计算 short/balanced/long 模式
-- GLM-5.1: 200k / DeepSeek V4: 1M / Agnes: 1M / StepFun: 256k / Kimi K2.6: 256k / FreeLLMAPI: 128k
+- GLM-5.3: 200k / DeepSeek V4: 1M / Agnes: 1M / StepFun: 256k / Kimi K2.6: 256k / FreeLLMAPI: 128k
 - long 模式(>=100k)：跳过 Memory 自动摘要，search_code 语义辅助 topK=20，MCP resources 自动索引；精确代码定位仍优先实时 glob/grep/read
 - prompt caching：能力声明 + cached usage 解析
 - 自动压缩只预留最多 20k token 摘要输出空间：`window - min(20k, window/4)`；200k 窗口在 180k 触发，1M 窗口在 980k 触发，小窗口会按比例缩小预留。
@@ -108,7 +108,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 - 压缩先裁剪、不够再摘要：超阈值时先把最近 3 步之前、超过 4000 字符的工具结果裁成开头 2000 + 结尾 1000（不调模型），裁完低于阈值就不摘要；摘要时每条工具结果只截开头 800 + 结尾 400 拼进摘要原文
 - 摘要方式 `-Dpaicli.compaction.summary=truncate|mapreduce|full`（或环境变量 `PAICLI_COMPACTION_SUMMARY`），默认 `truncate`：拼成文字后超过 6 万字符截断、只摘前面；`mapreduce` 超上限时按时间顺序分段（每段 ≥ 6 万字符、最多 16 段）4 并发摘要后合并，调用次数为「段数 + 1」，一步不拆、任何一段失败整次作废；`full` 把旧对话消息原样发出去再追加一条「请总结」，用裁剪之前的消息拼请求以命中提示词缓存，失败时退回 `truncate`
 - 切割在 user message 边界，保留最近 3 个 user 起算的尾部
-- 三条路径(ReAct/Plan/SubAgent)都接入
+- 两条路径（ReAct 主 Agent，含 /plan；SubAgent）都接入
 - 曾经并存的短期记忆「记事本」及其 `ContextCompressor` 已于 2026-09-07 删除：它与 conversationHistory 并行维护、没有任何一条路通向模型，压缩它不减少 input token 却要花真实 LLM 调用。其配套的 `extractFacts()`（对话 → 自动提取事实入长期记忆）零调用方，且与「不自动提取事实」的约束冲突，一并删除
 - `/compact` 可手动压缩当前 ReAct conversationHistory，不等待 token 阈值触发，保留最近 1 个 user 轮次；Plan/SubAgent 仍只走调 LLM 前的自动压缩
 - `ConversationLedger` 与可变 conversationHistory 解耦：默认 CLI 的 ReAct 与 Plan 共享一个 append-only JSONL。每行带 schemaVersion / sessionId / sequence / timestamp / event / mode / actor / source，并保留完整 `LlmClient.Message`；最终响应的 reasoning 也只在账本中完整保留，不改变 provider 的发送视图语义
@@ -153,7 +153,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 
 - `executeTools()` 固定线程池并行，默认最多 4 个并发
 - 返回结果保持原始顺序
-- Agent/PlanExecuteAgent/SubAgent 三条路径都走 executeTools()
+- Agent/SubAgent 两条路径都走 executeTools()
 
 ### Web Capabilities
 
@@ -162,7 +162,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 - Prompt 不包含 Freshness Policy，也不对“最新/当前/今天”等关键词做自动 `web_search` 预检。模型只能在顶层用户目标明确时主动选择联网工具；明确“不要联网”始终优先。
 - 顶层输入只是裸标题、主题或摘录，且无动作、问题或目标时，当前轮只做澄清，不调用任何工具。模型不得根据标题、记忆或自己的 reasoning 猜测 URL。
 - 用户明确要求查找但没有 URL 时，先 `web_search`；`web_fetch` 或 Chrome / MCP 导航 URL 只能来自用户实际提交的顶层原文（不能是 `@path` / MCP resource 展开正文），或同一执行分支由搜索 provider 返回的结构化 `discoveredUrls`。搜索正文、snippet、query 回显、错误提示、`web_fetch` 正文、浏览器导航/快照/网络列表、普通本地工具结果、assistant reasoning、回复文本和 tool arguments 都不能建立 URL provenance；当前 StepSearch MCP 的非结构化文本不会生成凭据。
-- `TurnToolPolicy` 是运行时确定性边界：ReAct / Plan / Team 都必须单独传入用户提交原文与展开后的执行内容，不能让 planner / worker 派生的“搜索”子任务自行获得联网授权。Plan 审阅补充会重建策略；Plan 并行任务和 Team worker 使用 fork 后的独立 URL 集合，避免跨分支扩权。只有 DAG 中声明的后继依赖会继承前置分支不可伪造的 `TrustedUrlContext`；任务结果文本不作为授权来源。grounded URL 先只曝光导航，成功导航只建立当前页读取上下文，读取结果不产生新 URL 授权；交互工具必须有顶层原文明确授权。shared Chrome 的真实模式与 PaiCLI-owned 当前页从 `BrowserSession` 跨轮注入策略；非 owned 标签页只在用户明确要求时开放只读，导航/写入/关闭会硬拒绝，导航结果的全量 `# Pages` 会在回灌模型前裁成单页回执。策略在 StepSearch、内置 SearchProvider / WebFetcher 和 Chrome / MCP 路由之前执行，拒绝结果不得用 fallback 绕过。
+- `TurnToolPolicy` 是运行时确定性边界：主 Agent（含 /plan 的两个阶段）和子 Agent 都必须单独传入用户提交原文与展开后的执行内容，派生出来的子任务不能自行获得联网授权。/plan 审阅时的补充要求会并进策略输入，下一次 run 重建策略；/plan 的规划和执行都走 `TurnToolPolicy.forExplicitTask`（用户敲了 /plan 就是明确交代了任务），规划阶段另用 `Agent.RunScope` 白名单只暴露只读工具。任务结果文本不作为授权来源。（`forkWithTrustedUrls` / `TrustedUrlContext` 原本服务于 Plan-and-Execute 的 DAG 后继依赖，2026-10-13 起生产代码已不再调用。）grounded URL 先只曝光导航，成功导航只建立当前页读取上下文，读取结果不产生新 URL 授权；交互工具必须有顶层原文明确授权。shared Chrome 的真实模式与 PaiCLI-owned 当前页从 `BrowserSession` 跨轮注入策略；非 owned 标签页只在用户明确要求时开放只读，导航/写入/关闭会硬拒绝，导航结果的全量 `# Pages` 会在回灌模型前裁成单页回执。策略在 StepSearch、内置 SearchProvider / WebFetcher 和 Chrome / MCP 路由之前执行，拒绝结果不得用 fallback 绕过。
 - StepSearch 优先级：通过 `TurnToolPolicy` 后，当前模型 provider=`step` 且 model 以 `step-3.7-flash` 开头，并且自动/显式 `mcp__step_search__web_search` / `mcp__step_search__web_fetch` 已注册时，内置 `web_search` / `web_fetch` 会先代理到 StepSearch MCP；MCP 未就绪或返回不可用结果时回退原实现。
 - 本地“当前项目/当前 README/当前文件/当前代码”属于代码库任务，应选择 `glob_files` / `grep_code` / `read_file`，而不是联网工具。
 - JS 渲染 fallback 到 Chrome DevTools MCP
@@ -190,9 +190,9 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 
 - 三层加载：jar 内置 < 用户级 ~/.paicli/skills/ < 项目级 .paicli/skills/
 - frontmatter：name(必填) / description(必填,<=500) / version / author / tags
-- system prompt 索引段注入到三处提示词末尾，上限 20 个 / 4KB
+- system prompt 索引段注入到主 Agent 和子 Agent 两处提示词末尾，上限 20 个 / 4KB
 - load_skill 工具把 SKILL.md 正文(5KB 截断)写入 SkillContextBuffer
-- Agent / PlanExecuteAgent / SubAgent 每轮调模型前（LSP 诊断之后）取出 buffer，作为一条 user 消息追加进对话，所以同一次 run 里就能读到正文；run 开头的前置注入只兜底「加载完还没来得及取就结束」的情况
+- Agent / SubAgent 每轮调模型前（LSP 诊断之后）取出 buffer，作为一条 user 消息追加进对话，所以同一次 run 里就能读到正文；run 开头的前置注入只兜底「加载完还没来得及取就结束」的情况
 - buffer 一次性消费，最多 3 个 skill body
 
 ### Better Harness
@@ -222,7 +222,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 - `/export` 导出当前 ReAct conversationHistory 为 Markdown 到 `~/.paicli/exports/session-*.md`；包含完整 system prompt，便于检查 LLM 实际接收前的指令，命令不接受路径参数。
 - 普通任务和斜杠命令提交后都会以 `>` 暗色整行块回写原始输入，避免 JLine accept 后清掉编辑行导致结果区看不到刚执行的命令
 - InlineRenderer 不使用独立 JLine `Display.update()` 维护 thinking 临时区；真实终端验证发现独立 Display 会在 transcript/status 输出后从错误位置向上清屏。当前实现用固定高度 live 区重写自身行，content/tool 边界先清理 live 区再追加 transcript。
-- 交互期输出优先走 `Renderer.stream()`；`Main`、`PlanExecuteAgent`、`Planner` 都可接收同一个 renderer 输出流，避免绕过 inline renderer 直接写 stdout
+- 交互期输出优先走 `Renderer.stream()`；`Main`、`PlanModeRunner` 都可接收同一个 renderer 输出流，避免绕过 inline renderer 直接写 stdout
 - `CodeIndex` 通过 `ProgressListener` 上报索引开始 / 文件数量 / 进度 / 完成或失败，`/index` 绑定当前 renderer 输出流；内部异常细节写 logger
 
 ### LSP Diagnostics (Phase 17)
@@ -273,20 +273,14 @@ ReAct 主循环 / 对话历史 / 工具调用与结果回灌
 ### ConversationLedger.java
 system / user / assistant / tool_call / tool_result 原始消息的 append-only JSONL 账本 / mode-actor-source 归因 / POSIX 权限收紧
 
-### PlanExecuteAgent.java
-规划后执行 / 计划审阅 / DAG 任务执行 / 并行批次 / 失败重规划
+### PlanModeRunner.java
+/plan 计划模式：同一个 Agent 先用 `RunScope(PLANNING_TOOLS, explicitTask)` 只读规划，审阅（执行 / 取消 / 补充后重新规划）后再不限工具执行 / 计划文本取 `Agent.lastFinalContent()` / 规划说明 `prompts/modes/plan.md`（2026-10-13 起替代 PlanExecuteAgent + Planner + ExecutionPlan）
 
 ### ReadOnlyExplorer.java
 `spawn_agent` 的实现 / 只读工具白名单 / 硬轮数上限 / ModelContext 作用域绑定
 
 ### SubAgent.java
 可配置角色子代理 / 独立对话历史 / Worker 用工具、Planner/Reviewer 不用
-
-### Planner.java
-LLM 生成计划 JSON / 简单任务最小计划 / 重编号 task_1..N / 依赖计算
-
-### ExecutionPlan.java
-DAG 拓扑排序 / 可执行任务判定 / 进度可视化
 
 ### ToolRegistry.java
 11 个核心内置工具 + MCP 动态工具 / executeTools() 并行入口 / ToolInvocation / ToolExecutionResult。代码理解默认路径是 `glob_files` / `grep_code` / `read_file` 现用现查，`grep_code` 优先走 ripgrep 并按 `max_results` / `head_limit` / `max_chars` 渐进返回，`search_code` 保留为 RAG 语义辅助。确定性搜索链路的回归样例见 `docs/code-search-golden-set.md`。
@@ -298,7 +292,7 @@ McpServerManager / McpClient / JsonRpcClient / StdioTransport / StreamableHttpTr
 TuiBootstrap / LanternaWindow / TuiSessionController / pane/ / hitl/ / history/ / highlight/
 
 ### LLM Clients
-- GLMClient：glm-5.1，glm-5v 开头切多模态接口，其余走 Coding Plan 端点；可通过 GLM_BASE_URL 覆盖（Coding Plan 到期但持有推理资源包时指向 https://open.bigmodel.cn/api/paas/v4）。上下文窗口按模型名分支：glm-5.2 / glm-5.3 报 1M，glm-5.3-flash 与其余型号报 200K
+- GLMClient：glm-5.3，glm-5v 开头切多模态接口，其余走 Coding Plan 端点；可通过 GLM_BASE_URL 覆盖（Coding Plan 到期但持有推理资源包时指向 https://open.bigmodel.cn/api/paas/v4）。上下文窗口按模型名分支：glm-5.2 / glm-5.3 报 1M，glm-5.3-flash 与其余型号报 200K
 - DeepSeekClient：deepseek-v4-flash，thinking + tool calls 带回 reasoning_content
 - StepClient：step-3.5-flash，可通过 STEP_BASE_URL 切通道
 - KimiClient：kimi-k2.6，thinking + tool calls 带回 reasoning_content
@@ -312,7 +306,7 @@ TuiBootstrap / LanternaWindow / TuiSessionController / pane/ / hitl/ / history/ 
 
 ```bash
 GLM_API_KEY=your_api_key_here
-# GLM_MODEL=glm-5.1
+# GLM_MODEL=glm-5.3
 # GLM_MODEL=glm-5v-turbo
 # GLM_BASE_URL=https://open.bigmodel.cn/api/paas/v4
 # DEEPSEEK_API_KEY=your_deepseek_api_key_here
@@ -359,4 +353,4 @@ EMBEDDING_BASE_URL=http://localhost:11434
 
 不覆盖：真实 LLM 联调、真实 Embedding API、真实 MCP server 联调、终端完整手工体验。
 
-完整测试类列表：CliCommandParserTest / MainBrowserCommandTest / PlanReviewInputParserTest / MainInputNormalizationTest / ExecutionPlanTest / MemoryEntryTest / LongTermMemoryTest / MemoryIndexBuilderTest / MemoryManagerTest / ExplicitMemoryHintsTest / ContextProfileTest / PlanExecuteAgentTest / AgentMemoryHintTest / AgentWebSearchDecisionTest / AgentRoleTest / AgentMessageTest / ReadOnlyExplorerTest / EmbeddingClientTest / SearchResultTest / NetworkPolicyTest / HtmlExtractorTest / WebFetcherTest / SearchProviderFactoryTest / ZhipuSearchProviderTest / VectorStoreTest / CodeChunkerTest / CodeAnalyzerTest / CodeIndexTest / ApprovalPolicyTest / ApprovalResultTest / HitlToolRegistryTest / TerminalHitlHandlerTest / ToolRegistryTest / TurnToolPolicyTest / BrowserSessionTest / BrowserConnectivityCheckTest / SensitivePagePolicyTest / BrowserGuardTest / McpSchemaSanitizerTest / McpConfigLoaderTest / JsonRpcClientTest / McpToolBridgeTest / McpResourceCacheTest / AtMentionParserTest / AtMentionExpanderTest / AtMentionCompleterTest / NotificationRouterTest / PathGuardTest / CommandGuardTest / AuditLogTest / SkillFrontmatterParserTest / SkillRegistryTest / SkillStateStoreTest / SkillBuiltinExtractorTest / SkillContextBufferTest / SkillIndexFormatterTest / LoadSkillToolTest / SkillCommandHandlerTest / BetterHarnessOptionsTest / BetterHarnessEvidenceCollectorTest / BetterHarnessRunnerTest
+完整测试类列表：CliCommandParserTest / MainBrowserCommandTest / PlanReviewInputParserTest / PlanModeRunnerTest / MainInputNormalizationTest / MemoryEntryTest / LongTermMemoryTest / MemoryIndexBuilderTest / MemoryManagerTest / ExplicitMemoryHintsTest / ContextProfileTest / AgentMemoryHintTest / AgentWebSearchDecisionTest / AgentRoleTest / AgentMessageTest / ReadOnlyExplorerTest / EmbeddingClientTest / SearchResultTest / NetworkPolicyTest / HtmlExtractorTest / WebFetcherTest / SearchProviderFactoryTest / ZhipuSearchProviderTest / VectorStoreTest / CodeChunkerTest / CodeAnalyzerTest / CodeIndexTest / ApprovalPolicyTest / ApprovalResultTest / HitlToolRegistryTest / TerminalHitlHandlerTest / ToolRegistryTest / TurnToolPolicyTest / BrowserSessionTest / BrowserConnectivityCheckTest / SensitivePagePolicyTest / BrowserGuardTest / McpSchemaSanitizerTest / McpConfigLoaderTest / JsonRpcClientTest / McpToolBridgeTest / McpResourceCacheTest / AtMentionParserTest / AtMentionExpanderTest / AtMentionCompleterTest / NotificationRouterTest / PathGuardTest / CommandGuardTest / AuditLogTest / SkillFrontmatterParserTest / SkillRegistryTest / SkillStateStoreTest / SkillBuiltinExtractorTest / SkillContextBufferTest / SkillIndexFormatterTest / LoadSkillToolTest / SkillCommandHandlerTest / BetterHarnessOptionsTest / BetterHarnessEvidenceCollectorTest / BetterHarnessRunnerTest

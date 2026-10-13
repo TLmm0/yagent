@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
- * ToolRegistry 是三条执行路径共享的单例，它上面的 currentProvider/currentModel
+ * ToolRegistry 是主 Agent 和子 Agent 共享的单例，它上面的 currentProvider/currentModel
  * 由每个 Agent 构造时写入、后写覆盖先写。子 Agent 允许用自己的模型之后，
  * 那两个字段就不再代表"此刻正在跑的是谁"，得靠这里的线程作用域绑定。
  */

@@ -12,9 +12,10 @@ import java.util.Map;
  * - 单行 key: value
  * - 多行 key: |\n  line1\n  line2（以首行缩进推断）
  * - 行内数组 key: [a, b, c]
+ * - 块状数组 key:\n  - a\n  - b（短横线可以缩进，也可以和 key 对齐）
  *
  * 不支持（命中即 warnings 报错并跳过该字段，不阻塞整个 skill 加载）：
- * - 嵌套对象 key: { nested: ... }
+ * - 嵌套对象 key: { nested: ... }，以及块状的 key:\n  nested: value（整块跳过，只报一条）
  * - YAML anchor / alias / merge key
  * - 复杂 YAML 类型（!!str 等）
  *
@@ -97,8 +98,45 @@ public final class SkillFrontmatterParser {
             }
 
             if (rawValue.isEmpty()) {
-                warnings.add("frontmatter 字段 '" + key + "' 缺少值或使用了不支持的嵌套结构");
-                i++;
+                // key: 后面没有值时，值写在下面几行：要么是块状数组，要么是不支持的嵌套对象
+                int blockEnd = i + 1;
+                List<String> blockLines = new ArrayList<>();
+                while (blockEnd < lines.length) {
+                    String next = lines[blockEnd];
+                    if (!next.isBlank() && leadingSpaces(next) == 0 && !isListItem(next)) {
+                        break;
+                    }
+                    if (!next.isBlank()) {
+                        blockLines.add(next);
+                    }
+                    blockEnd++;
+                }
+                i = blockEnd;
+                if (blockLines.isEmpty()) {
+                    warnings.add("frontmatter 字段 '" + key + "' 缺少值");
+                    continue;
+                }
+                List<String> items = new ArrayList<>();
+                boolean nested = false;
+                for (String blockLine : blockLines) {
+                    if (!isListItem(blockLine)) {
+                        nested = true;
+                        break;
+                    }
+                    String item = unquote(blockLine.trim().substring(1).trim());
+                    if (looksLikeMapEntry(item)) {
+                        nested = true;
+                        break;
+                    }
+                    if (!item.isEmpty()) {
+                        items.add(item);
+                    }
+                }
+                if (nested) {
+                    warnings.add("frontmatter 字段 '" + key + "' 使用了不支持的嵌套结构，已忽略");
+                } else {
+                    result.put(key, items);
+                }
                 continue;
             }
 
@@ -188,5 +226,24 @@ public final class SkillFrontmatterParser {
         int i = 0;
         while (i < s.length() && s.charAt(i) == ' ') i++;
         return i;
+    }
+
+    /** 块状数组的一项：去掉缩进后是 "- xxx" 或单独一个 "-"。 */
+    private static boolean isListItem(String line) {
+        String trimmed = line.trim();
+        return trimmed.equals("-") || trimmed.startsWith("- ");
+    }
+
+    /** "- name: x" 这种数组里套对象的写法，同样不支持。 */
+    private static boolean looksLikeMapEntry(String item) {
+        int colonIdx = findKeyColonIndex(item);
+        return colonIdx > 0 && (colonIdx == item.length() - 1 || item.charAt(colonIdx + 1) == ' ');
+    }
+
+    private static String unquote(String s) {
+        if (s.length() >= 2 && ((s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("'") && s.endsWith("'")))) {
+            return s.substring(1, s.length() - 1);
+        }
+        return s;
     }
 }
