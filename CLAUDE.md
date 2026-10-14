@@ -26,8 +26,8 @@ alias mvn='"/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bi
 ```bash
 cp .env.example .env                      # 至少配置一个 API Key
 
-mvn clean package                         # 默认跳过测试，产出 target/paicli-1.0-SNAPSHOT.jar
-java -jar target/paicli-1.0-SNAPSHOT.jar  # 交互式 CLI（inline renderer）
+mvn clean package                         # 默认跳过测试，产出 target/yagent-1.0-SNAPSHOT.jar
+java -jar target/yagent-1.0-SNAPSHOT.jar  # 交互式 CLI（inline renderer）
 
 mvn test -Pquick                          # 常规回归（排除慢测试，见下）
 mvn test -Pphase16-smoke                  # 终端 / TUI / inline renderer 冒烟
@@ -35,6 +35,7 @@ mvn test -Dtest=XxxTest -DskipTests=false # 单个测试类（-DskipTests=false 
 mvn test -Dtest=XxxTest#methodName -DskipTests=false
 mvn test -DskipTests=false                # 全量回归，发版或大重构前跑
 
+scripts/eval.sh check|quick|layer1|layer3|compaction|all    # 一键评测（IntelliJ 里是 .run/ 的「评测」运行配置）；在仓库外编译，不碰 target/classes
 mvn test -Dtest=EvalDatasetTest -DskipTests=false            # 评测数据集 + harness 自检（免费，约 10 秒：50 道修复题各编译运行两遍）
 mvn test -Dtest=Layer1EvalTest -DskipTests=false -Dpaicli.eval=true   # 第一层+第二层（真调模型，花钱）
 mvn test -Dtest=Layer3JudgeTest -DskipTests=false -Dpaicli.eval=true \
@@ -74,21 +75,21 @@ mvn test -Dtest=CompactionSummaryEvalTest -DskipTests=false -Dpaicli.eval=true \
 `Main.main()` 在进入交互循环前分流三种模式（`Main.java:203`）：
 
 ```bash
-java -jar target/paicli-1.0-SNAPSHOT.jar wechat setup|start|status|daemon|help
-java -jar target/paicli-1.0-SNAPSHOT.jar wechat daemon start|stop|restart|status|logs
-java -jar target/paicli-1.0-SNAPSHOT.jar serve --http [--port 8080] # Runtime API
+java -jar target/yagent-1.0-SNAPSHOT.jar wechat setup|start|status|daemon|help
+java -jar target/yagent-1.0-SNAPSHOT.jar wechat daemon start|stop|restart|status|logs
+java -jar target/yagent-1.0-SNAPSHOT.jar serve --http [--port 8080] # Runtime API
 ```
 
-**agent 不要直接跑 `java -jar target/paicli-1.0-SNAPSHOT.jar`。** `Main` 没有 `--help` / `--version`：
+**agent 不要直接跑 `java -jar target/yagent-1.0-SNAPSHOT.jar`。** `Main` 没有 `--help` / `--version`：
 凡是不匹配 `wechat *` 或 `serve --http` 的 argv，一律落进交互循环阻塞在 `readLine`，在非 TTY 的工具调用里会一直挂到超时。
 要验证改动，用测试、`wechat help`（走 `WechatCommandMain`，立即返回）或 `serve --http`（后台起进程再打 HTTP）。
 交互形态只能交给用户手工验收。
 
 ## 架构
 
-PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版本 `v16.1.0` 与 Maven 产物 `paicli-1.0-SNAPSHOT.jar` 不一致是正常状态。
+PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版本 `v16.1.0` 与 Maven 产物 `yagent-1.0-SNAPSHOT.jar` 不一致是正常状态。
 
-**对外显示名是 `yagent`**（2026-10-11 起）：启动画面、帮助与提示文字、`prompts/base.md` 里模型的自称、内置 skill 的 author 都写 yagent，本机启动命令也叫 `yagent`（`~/.local/bin/yagent`，不在仓库里）。**内部标识仍是 paicli，别顺手改**：包名 `com.paicli`、数据目录 `~/.paicli` / `.paicli/`、`PAICLI_*` 环境变量、`paicli.*` 系统属性、日志文件名、MCP `clientInfo.name`、微信 iLink `client_id`、Runtime API 的 `X-PaiCLI-API-Key` 头、快照侧仓的提交身份——改了会让已有数据、配置或对接方对不上。
+**对外显示名是 `yagent`**（2026-10-11 起）：启动画面、帮助与提示文字、`prompts/base.md` 里模型的自称、内置 skill 的 author 都写 yagent，本机启动命令也叫 `yagent`（`~/.local/bin/yagent`，不在仓库里）；Maven `artifactId` / `<name>` 自 2026-10-14 起也是 yagent，产物是 `yagent-1.0-SNAPSHOT.jar`。**内部标识仍是 paicli，别顺手改**：包名 `com.paicli`、数据目录 `~/.paicli` / `.paicli/`、`PAICLI_*` 环境变量、`paicli.*` 系统属性、日志文件名、MCP `clientInfo.name`、微信 iLink `client_id`、Runtime API 的 `X-PaiCLI-API-Key` 头、快照侧仓的提交身份——改了会让已有数据、配置或对接方对不上。
 
 ### 两条执行路径，一套共享底座
 
@@ -133,7 +134,7 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
   → PathGuard / CommandGuard           策略拦截
 ```
 
-`TurnToolPolicy` 的曝光分两档:`localToolsAllowed() = actionable || priorToolUse` 管本地工具,`actionable` 单独管外部工具(web/browser/带 url 的 mcp)。`priorToolUse` 从 conversationHistory 里有没有过 assistant tool_calls 推出,是执行事实不是文本。`expose()` 和 `authorize()` 必须同规则。别改回「不 actionable 就全砍」——那样"继续"这类输入拿到 0 工具,模型不报错而是静默编答案。
+`TurnToolPolicy` 的 `actionable`(正则猜这句话像不像任务)只管外部工具(web/browser/带 url 的 mcp/联网命令),**本地工具每轮都给**,靠 PathGuard / HITL 兜底。2026-10-13 删了「新会话又不像任务就 0 工具」那一档:正则白名单认不出「你现在跑一下评测流程」这类说法,模型拿 0 工具说完「我先看看……」就结束,用户看到的是「执行一半就停了」。`expose()` 和 `authorize()` 必须同规则。别为了防「粘标题」再把本地工具砍掉——标题的风险是联网,那一档还在。
 
 拦截顺序是 **HitlToolRegistry → ToolRegistry → PathGuard/CommandGuard**，且**用户无法批准被策略拒绝的请求**。`PathGuard` 强制路径限定在项目根内，是主防线；`CommandGuard` 只是辅助黑名单。
 

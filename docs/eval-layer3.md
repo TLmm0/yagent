@@ -96,6 +96,8 @@
 
 ## 怎么跑
 
+一键版：`scripts/eval.sh layer3`，或者 IntelliJ 运行配置「评测 4 · 第三层LLM裁判」，说明见 `docs/eval-layer1.md`。
+
 ```bash
 alias mvn='"/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin/mvn"'
 

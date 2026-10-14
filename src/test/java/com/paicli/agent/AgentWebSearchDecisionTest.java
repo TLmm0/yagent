@@ -78,8 +78,8 @@ class AgentWebSearchDecisionTest {
                 "裸标题不能把模型臆造的 URL 交给底层 ToolRegistry 执行");
         assertEquals(2, llm.messageSnapshots.size());
         assertNotNull(llm.toolSnapshots.get(0));
-        assertTrue(llm.toolSnapshots.get(0).isEmpty(),
-                "NO_ACTION 首轮不应向模型暴露任何工具");
+        assertTrue(llm.toolSnapshots.get(0).stream().noneMatch(tool -> tool.name().startsWith("web_")),
+                "NO_ACTION 首轮不应向模型暴露联网工具（本地工具照常给）");
         assertTrue(llm.messageSnapshots.get(1).stream()
                         .filter(message -> "tool".equals(message.role()))
                         .map(LlmClient.Message::content)
@@ -113,7 +113,7 @@ class AgentWebSearchDecisionTest {
         agent.run(ExpandedInput.of(expandedInput), SubmittedInput.of(BARE_ARTICLE_TITLE));
 
         assertEquals(0, registry.executedInvocations.size());
-        assertTrue(llm.toolSnapshots.get(0).isEmpty());
+        assertTrue(llm.toolSnapshots.get(0).stream().noneMatch(tool -> tool.name().startsWith("web_")));
         assertTrue(llm.messageSnapshots.get(1).stream()
                 .filter(message -> "tool".equals(message.role()))
                 .map(LlmClient.Message::content)

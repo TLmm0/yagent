@@ -18,6 +18,19 @@
 
 ## 怎么跑
 
+**一键跑**：IntelliJ 运行配置下拉框里的「评测」文件夹（`.run/`）点一下即可，终端里是 `scripts/eval.sh check|quick|layer1|layer3|compaction|all`。脚本在仓库外的一次性目录编译（`-Dpaicli.build.dir`，跑完删除），不碰 `target/classes`，不会和别的会话里正在跑的 `mvn test` 互相干扰；付费预设先跑 `EvalDatasetTest`，没过就停；报告照常写到 `target/eval-reports/`，运行日志存为 `run-<预设>-<时间戳>.log`；跑完发 macOS 通知。
+
+| 预设 | 跑什么 | 大约耗时 |
+|---|---|---|
+| `check` | `EvalDatasetTest`（免费） | 1 分钟内（含编译） |
+| `quick` | 第一层 + 第二层，`repeats=1`（只看有没有大面积挂；第二层指标方差太大，不作数） | 35 分钟 |
+| `layer1` | 第一层 + 第二层，`repeats=3` | 1.5～2 小时 |
+| `layer3` | 第三层，裁判默认 `deepseek/deepseek-v4-pro`（`EVAL_JUDGE_PROVIDER` / `EVAL_JUDGE_MODEL` 可换） | 视开放题数量 |
+| `compaction` | 压缩摘要三种方式对比 | 很贵 |
+| `all` | `layer1` 然后 `layer3` | 2 小时以上 |
+
+预设后面的 `-D` 参数原样传给 mvn，例如 `scripts/eval.sh layer1 -Dpaicli.eval.cases=id1,id2`。下面是脚本背后的原始命令：
+
 ```bash
 alias mvn='"/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin/mvn"'
 

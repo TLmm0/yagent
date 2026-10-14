@@ -51,7 +51,7 @@
     "id": "turn-tool-exposure",
     "question": "决定这一轮把哪些工具暴露给模型的策略写在哪个类？",
     "expectedPath": "src/main/java/com/paicli/tool/TurnToolPolicy.java",
-    "expectedText": "priorToolUse"
+    "expectedText": "isPotentialExternalTool"
   },
   {
     "id": "anthropic-message-conversion",

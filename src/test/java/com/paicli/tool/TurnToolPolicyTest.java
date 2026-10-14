@@ -26,11 +26,12 @@ class TurnToolPolicyTest {
             "https://mp.weixin.qq.com/s/X1kQ_5tHZgO-zJfQrN1z2g";
 
     /**
-     * 顶层输入只是一个标题时不暴露任何工具，且模型硬编出来的调用一律被拦。
-     * 场景：用户只粘了一条新闻标题，没有动作/问题/目标 —— 三次幻觉调用全部返回 [NO_ACTION]，registry 一次都没被执行。
+     * 顶层输入只是一个标题时不暴露任何外部工具，模型硬编出来的联网调用一律被拦。
+     * 场景：用户只粘了一条新闻标题，没有动作/问题/目标 —— 两次幻觉联网调用返回 [NO_ACTION]、
+     * 一次都没执行；本地 read_file 照常可用（有 PathGuard 兜底，碰不到项目外）。
      */
     @Test
-    void bareHeadlineExposesNoToolsAndBlocksEveryHallucinatedCall() {
+    void bareHeadlineExposesNoExternalToolsAndBlocksHallucinatedWebCalls() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput(INCIDENT_TITLE);
         TurnToolPolicy.ToolExposure exposure = policy.expose(definitions());
         RecordingRegistry registry = new RecordingRegistry();
@@ -40,12 +41,13 @@ class TurnToolPolicyTest {
                 invocation("search", "web_search", "{\"query\":\"375员工\"}"),
                 invocation("file", "read_file", "{\"path\":\"README.md\"}")), exposure);
 
-        assertTrue(exposure.definitions().isEmpty());
+        assertNoExternalTools(exposure, INCIDENT_TITLE);
         assertTrue(policy.visibleToolCalls(List.of(
                 toolCall("fetch", "web_fetch", "{\"url\":\"" + HALLUCINATED_URL + "\"}")), exposure).isEmpty());
-        assertTrue(registry.executed.isEmpty());
+        assertEquals(List.of("read_file"), registry.executed.stream().map(ToolInvocation::name).toList());
         assertEquals(3, results.size());
-        assertTrue(results.stream().allMatch(result -> result.result().contains("[NO_ACTION]")));
+        assertTrue(results.get(0).result().contains("[NO_ACTION]"), results.get(0).result());
+        assertTrue(results.get(1).result().contains("[NO_ACTION]"), results.get(1).result());
     }
 
     /**
@@ -62,8 +64,7 @@ class TurnToolPolicyTest {
                 "DeepSeek V4 发布：百万上下文真的有用吗？");
 
         for (String headline : headlines) {
-            assertTrue(TurnToolPolicy.fromUserInput(headline)
-                    .expose(definitions()).definitions().isEmpty(), headline);
+            assertNoExternalTools(TurnToolPolicy.fromUserInput(headline).expose(definitions()), headline);
         }
     }
 
@@ -802,14 +803,12 @@ class TurnToolPolicyTest {
     }
 
     /**
-     * 只说了不要联网但没给任务时，本地工具也不该暴露。
-     * 它仍然是一个没有动作目标的输入。
+     * 只说了不要联网但没给任务时，外部工具一个都不能有；本地工具照常给（和其他不可执行输入一样）。
      */
     @Test
-    void aNoWebConstraintWithoutATaskDoesNotExposeLocalTools() {
+    void aNoWebConstraintWithoutATaskExposesNoExternalTools() {
         for (String request : List.of("不要联网", "请别用浏览器", "offline only")) {
-            assertTrue(TurnToolPolicy.fromUserInput(request)
-                    .expose(definitions()).definitions().isEmpty(), request);
+            assertNoExternalTools(TurnToolPolicy.fromUserInput(request).expose(definitions()), request);
         }
     }
 
@@ -921,31 +920,36 @@ class TurnToolPolicyTest {
     }
 
     /**
-     * 「继续」这类续接词不含祈使词、不是问句，looksActionable 必然判 false。
-     * 但只要这段会话之前已经调过工具，上下文就明摆在那儿——该让它接着用本地工具。
-     *
-     * <p>改之前这里是 0 个工具，模型会静默编一个回答而不是接着干活；
-     * 实测历史日志里四成轮次都是 tools=0。</p>
+     * 「继续」这类续接词不含祈使词、不是问句，looksActionable 必然判 false，
+     * 但本地工具必须照给，外部工具不给。
      */
     @Test
-    void continuationAfterPriorToolUseKeepsLocalTools() {
-        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("继续", true);
-        List<String> exposed = policy.expose(definitions()).definitions().stream()
-                .map(LlmClient.Tool::name).toList();
+    void continuationKeepsLocalToolsButNotExternalOnes() {
+        TurnToolPolicy.ToolExposure exposure = TurnToolPolicy.fromUserInput("继续").expose(definitions());
 
-        assertTrue(exposed.contains("read_file"), "本地只读工具要可用，实际：" + exposed);
-        assertFalse(exposed.contains("web_search"), "没有联网意图，外部工具仍然不给：" + exposed);
-        assertFalse(exposed.contains("web_fetch"), exposed.toString());
+        assertTrue(exposure.advertisedNames().contains("read_file"), exposure.advertisedNames().toString());
+        assertNoExternalTools(exposure, "继续");
     }
 
     /**
-     * 同样一句「继续」，但会话里还没调过任何工具 —— 等价于「粘一条标题就开干」那个场景，
-     * 仍然一个工具都不给。这是两档判定的分界线。
+     * 实际踩到的「执行一半就停了」：这几句都是会话第一句，looksActionable 的正则白名单没认出来
+     * （「你现在」不是请求前缀、「跑」不在动词表、光杆「怎么……啊」不在问句表），
+     * 于是一个工具都没给。模型说完「我先看看……」就结束，或把工具调用写进正文。
+     * 现在不管认没认出来，本地工具都要在。
      */
     @Test
-    void continuationWithoutPriorToolUseStillExposesNothing() {
-        assertTrue(TurnToolPolicy.fromUserInput("继续", false)
-                .expose(definitions()).definitions().isEmpty());
+    void firstTurnTasksTheRegexMissesStillGetLocalTools() {
+        List<String> asks = List.of(
+                "你现在跑一下评测流程，并生成一个测试报告",
+                "这个想我我怎么切换模型的思考级别啊",
+                "现在的底层模型已经用的是我的订阅了吧",
+                "可以");
+
+        for (String ask : asks) {
+            TurnToolPolicy.ToolExposure exposure = TurnToolPolicy.fromUserInput(ask).expose(definitions());
+            assertTrue(exposure.advertisedNames().contains("read_file"), ask + " → " + exposure.advertisedNames());
+            assertTrue(exposure.advertisedNames().contains("execute_command"), ask + " → " + exposure.advertisedNames());
+        }
     }
 
     /**
@@ -953,8 +957,8 @@ class TurnToolPolicyTest {
      * 否则会变成「工具看得见但一调就被拒」，模型会反复重试。
      */
     @Test
-    void priorToolUseDoesNotUnlockNetworkAtExecutionTime() {
-        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("继续", true);
+    void nonActionableInputDoesNotUnlockNetworkAtExecutionTime() {
+        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("继续");
         TurnToolPolicy.ToolExposure exposure = policy.expose(definitions());
         RecordingRegistry registry = new RecordingRegistry();
 
@@ -988,7 +992,7 @@ class TurnToolPolicyTest {
                 "Main.java 的主循环在做什么");
 
         for (String ask : asks) {
-            List<String> exposed = TurnToolPolicy.fromUserInput(ask, false)
+            List<String> exposed = TurnToolPolicy.fromUserInput(ask)
                     .expose(definitions()).definitions().stream()
                     .map(LlmClient.Tool::name).toList();
             assertTrue(exposed.contains("read_file"),
@@ -997,7 +1001,7 @@ class TurnToolPolicyTest {
     }
 
     /**
-     * 上一条的反面：标题仍然一个工具都不给。
+     * 上一条的反面：标题仍判为不可执行，拿不到任何外部工具。
      * looksLikeHeadline 排在新判据之前提前返回，所以标题优先级更高。
      */
     @Test
@@ -1009,8 +1013,19 @@ class TurnToolPolicyTest {
                 "DeepSeek V4 发布：百万上下文真的有用吗？");
 
         for (String headline : headlines) {
-            assertTrue(TurnToolPolicy.fromUserInput(headline, false)
-                    .expose(definitions()).definitions().isEmpty(), headline);
+            assertNoExternalTools(TurnToolPolicy.fromUserInput(headline).expose(definitions()), headline);
         }
+    }
+
+    /**
+     * 不可执行的输入只许拿到本地工具：联网、浏览器、浏览器类 MCP 一个都不能出现。
+     * {@code mcp__filesystem__*} 不带 url 参数，按本地工具算（见 isPotentialExternalTool）。
+     */
+    private static void assertNoExternalTools(TurnToolPolicy.ToolExposure exposure, String input) {
+        List<String> external = exposure.advertisedNames().stream()
+                .filter(name -> name.startsWith("web_") || name.startsWith("browser_")
+                        || (name.startsWith("mcp__") && !name.startsWith("mcp__filesystem__")))
+                .toList();
+        assertTrue(external.isEmpty(), "「" + input + "」不该拿到外部工具，实际：" + external);
     }
 }

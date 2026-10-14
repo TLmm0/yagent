@@ -17,7 +17,7 @@
 - 内置 `/better-harness [quick|normal] [--inline]`：并行审查 Session / Project Harness / Agent Customize 三路脱敏证据，默认输出到 `.paicli/better-harness/<run-id>/`。
 - `eval/` 提供 LLM-as-a-Judge 核心库：Rubric 逐维评分由 Java 计算加权总分，Pairwise 通过交换 A/B 位置复评来暴露位置偏见；当前没有 `/eval` 命令、批量 Runner 或人工一致率数据。
 - 下一步：OAuth / sampling / recovery 作为后续 MCP 增强；协议已支持 dual-era（modern `2026-07-28` + legacy 回落），extensions 协商尚未实现
-- Banner 版本：`v16.1.0`，Maven 产物：`paicli-1.0-SNAPSHOT.jar`（两者不一致是正常状态）
+- Banner 版本：`v16.1.0`，Maven 产物：`yagent-1.0-SNAPSHOT.jar`（两者不一致是正常状态）
 
 ## 运行前提
 
@@ -30,9 +30,9 @@
 ```bash
 cp .env.example .env
 mvn clean package        # 默认跳过测试，优先产出可手工验收 jar
-java -jar target/paicli-1.0-SNAPSHOT.jar
-java -jar target/paicli-1.0-SNAPSHOT.jar wechat setup   # 主动绑定微信 iLink 通道，默认不开启
-java -jar target/paicli-1.0-SNAPSHOT.jar wechat start   # 前台启动微信通道
+java -jar target/yagent-1.0-SNAPSHOT.jar
+java -jar target/yagent-1.0-SNAPSHOT.jar wechat setup   # 主动绑定微信 iLink 通道，默认不开启
+java -jar target/yagent-1.0-SNAPSHOT.jar wechat start   # 前台启动微信通道
 /wechat                   # 交互式 CLI 内扫码绑定并后台启动微信通道
 mvn test -Pquick          # 常规回归
 mvn test -Pphase16-smoke  # TUI 相关
@@ -258,7 +258,7 @@ src/main/java/com/paicli/
 - 每轮 system prompt 会注入当前日期/时区，用于相对日期理解；不做基于“最新/当前/今天”等关键词的自动 freshness 预检。模型只能在顶层用户目标明确时选择联网工具，用户明确要求不要联网时优先遵从。
 - 当前顶层输入只是裸标题、主题或摘录，没有动作、问题或目标时，先澄清，本轮不调用任何工具；不得自行猜测 URL。
 - 用户明确要求查找但没有提供 URL 时，先 `web_search` 再基于结果继续；`web_fetch` 与浏览器导航 URL 只能来自用户实际提交的顶层原文（不含 `@path` / MCP resource 展开正文），或本执行分支成功完成的 `web_search` 结构化 `discoveredUrls`。搜索正文、snippet、query 回显、错误提示、`web_fetch` 正文、浏览器导航/快照/网络列表、普通本地工具输出、模型 reasoning / 回复 / tool arguments 都不能扩充 URL 授权；当前 StepSearch MCP 的非结构化文本不会生成 URL 凭据。
-- `TurnToolPolicy` 的工具曝光是**两档**，不是一刀切：`localToolsAllowed() = actionable || priorToolUse` 管本地工具（读写文件、跑命令，有 PathGuard / HITL 兜底），`actionable` 单独管外部工具（`web_*` / `browser_*` / 描述里带 url 网页的 `mcp__*`）。`priorToolUse` 由 Agent 从 conversationHistory 里「有没有出现过 assistant tool_calls」推出——是**执行事实**不是文本，所以读进来的文件正文伪造不了。**`expose()` 和 `authorize()` 必须用同一条规则**，只改一处会变成「工具看得见但一调就被拒」，模型会反复重试同一个调用。
+- `TurnToolPolicy` 只用 `actionable`（这句话像不像任务）管**外部工具**（`web_*` / `browser_*` / 描述里带 url 网页的 `mcp__*`、联网命令）；**本地工具（读写文件、跑命令）每一轮都给**，靠 PathGuard / HITL 兜底，不靠猜意图。2026-10-13 删掉了原来的「全新会话又不像任务就 0 个工具」那一档：`looksActionable` 是穷举的正则白名单，「你现在跑一下评测流程」「我怎么切换思考级别啊」这类真任务落空后拿到 0 个工具，模型说完「我先看看……」就结束或把工具调用写进正文，用户看到的是「执行一半就停了」（38 次交互里 4 次）。**别为了防「粘标题」把本地工具重新砍掉**——标题场景真正的风险是联网，那一档还在。**`expose()` 和 `authorize()` 必须用同一条规则**，只改一处会变成「工具看得见但一调就被拒」，模型会反复重试同一个调用。
 - 这一档设计防的是：用户粘一条新闻标题进来（没有上文），模型照着标题里的「打开」「搜索」开始干活，还去 fetch 一个自己编的 URL。**不要改回「不 actionable 就 ToolExposure.none()」**——那样「继续」「这段代码有什么问题」这类不含祈使词的输入会拿到 0 个工具，而模型不会报错，它会静默编一个看起来合理的回答。实测历史日志里 `tools=0` 出现 78 次、`tools=12` 出现 109 次，四成轮次模型是空手的。
 - 运行时 `TurnToolPolicy` 覆盖 ReAct（含 /plan 的两个阶段），在 StepSearch、内置 Web provider 或 MCP / Chrome 路由之前执行；/plan 审阅时的补充要求会并进策略输入，下一次 run 重建策略。grounded URL 只开放导航，成功导航只建立当前页的读取上下文；读取结果不产生新 URL 授权，点击/填写等交互仍需顶层原文明确授权。shared Chrome 状态必须从真实 `BrowserSession` 跨轮读取，非 PaiCLI 创建的标签页只能在用户明确要求时只读，不能由 Agent 导航、改写或关闭；导航结果不得把完整标签页清单回灌模型。策略拒绝不得通过换工具或换 provider 绕过。
 - “当前项目/当前 README/当前文件/当前代码”等表达属于本地上下文任务，通常应由模型选择 `glob_files` / `grep_code` / `read_file`，而不是联网工具。
@@ -324,6 +324,8 @@ src/main/java/com/paicli/
 | 第三层评测 | `mvn test -Dtest=Layer3JudgeTest -DskipTests=false -Dpaicli.eval=true -Dpaicli.eval.judge.provider=deepseek -Dpaicli.eval.judge.model=deepseek-v4-pro`（已验证组合；`ANTHROPIC_API_KEY` 是占位符，用不了） |
 
 ### 评测
+
+**一键跑**：IntelliJ 运行配置下拉框里的「评测」文件夹（`.run/`）点一下即可，终端里是 `scripts/eval.sh check|quick|layer1|layer3|compaction|all`。脚本在仓库外的一次性目录编译（`-Dpaicli.build.dir`，跑完删除），不碰 `target/classes`，不会和别的会话里正在跑的 `mvn test` 互相干扰；付费预设先跑 `EvalDatasetTest`，没过就停；报告照常写到 `target/eval-reports/`，运行日志存为 `run-<预设>-<时间戳>.log`；跑完发 macOS 通知。
 
 第一层（判据不需要裁判模型的题）见 `docs/eval-layer1.md`，第二层（成本 / 效率 / 健康度）见 `docs/eval-layer2.md`——跑第一层就自动产出第二层，不需要额外命令。三个套件：`repair`（改坏代码让 agent 修，判据是编译器和断言脚本的退出码）、`behavior`（只看轨迹：该调的工具调了没、不该碰的有没有碰）、`locate`（只给自然语言问题，看能不能自己想出关键词落到正确文件）。
 

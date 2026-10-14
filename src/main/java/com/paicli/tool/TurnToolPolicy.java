@@ -163,24 +163,9 @@ public final class TurnToolPolicy {
     private final AtomicBoolean agentOwnedBrowserPage = new AtomicBoolean(false);
     private final BrowserLeaseCoordinator browserLeaseCoordinator;
     private boolean browserLeaseHeld;
-    /**
-     * 本轮之前，这段会话里是否已经发生过工具调用。
-     *
-     * <p>它把两种「看起来都不像命令」的输入区分开：粘一条新闻标题（全新话题，没有上文，
-     * 模型该反问而不是照着标题里的「打开」「搜索」去干活）和「继续」（明确指向上文，
-     * 模型该接着干）。只看句子长相分不出这两种，看有没有上文就能分。</p>
-     */
-    private final boolean priorToolUse;
 
     private TurnToolPolicy(String submittedUserInput, boolean forceActionable,
                            boolean sharedBrowserSession, boolean agentOwnedCurrentPage) {
-        this(submittedUserInput, forceActionable, sharedBrowserSession, agentOwnedCurrentPage, false);
-    }
-
-    private TurnToolPolicy(String submittedUserInput, boolean forceActionable,
-                           boolean sharedBrowserSession, boolean agentOwnedCurrentPage,
-                           boolean priorToolUse) {
-        this.priorToolUse = priorToolUse;
         String input = submittedUserInput == null ? "" : submittedUserInput.trim();
         this.explicitNoWeb = EXPLICIT_NO_WEB.matcher(input).find();
         String actionableInput = explicitNoWeb ? stripNoWebConstraints(input) : input;
@@ -201,7 +186,6 @@ public final class TurnToolPolicy {
 
     private TurnToolPolicy(TurnToolPolicy source) {
         this.actionable = source.actionable;
-        this.priorToolUse = source.priorToolUse;
         this.explicitNoWeb = source.explicitNoWeb;
         this.webForbidden = source.webForbidden;
         this.browserIntent = source.browserIntent;
@@ -219,37 +203,9 @@ public final class TurnToolPolicy {
         this.agentOwnedBrowserPage.set(source.agentOwnedBrowserPage.get());
     }
 
-    /**
-     * 本地工具（读写文件、跑命令等，都有 PathGuard / HITL 兜底）是否放行。
-     *
-     * <p>两个条件任一成立即可：本轮输入看着像任务，或者这段会话之前已经调过工具。
-     * 后者是为了让「继续」「接着弄」这类续接词能工作——它们不含祈使词，
-     * {@code looksActionable} 必然判 false，但上下文明摆着在那儿。</p>
-     *
-     * <p>两个都不成立才是真正要防的场景：用户粘一条新闻标题进来，没有上文，
-     * 模型照着标题里的「打开」「搜索」开始干活，还去 fetch 一个自己编的 URL。</p>
-     */
-    private boolean localToolsAllowed() {
-        return actionable || priorToolUse;
-    }
-
     /** Infer whether an ordinary ReAct input contains an actual task. */
     public static TurnToolPolicy fromUserInput(SubmittedInput submittedUserInput) {
         return fromUserInput(submittedUserInput, false, false);
-    }
-
-    /**
-     * @param priorToolUse 这段会话在本轮之前是否已经发生过工具调用。由 Agent 从
-     *                     conversationHistory 推出——注意这是<b>执行事实</b>而不是文本内容，
-     *                     所以不受注入影响：被读进来的文件正文没法伪造"之前调过工具"。
-     */
-    public static TurnToolPolicy fromUserInput(SubmittedInput submittedUserInput,
-                                               boolean sharedBrowserSession,
-                                               boolean agentOwnedCurrentPage,
-                                               boolean priorToolUse) {
-        return new TurnToolPolicy(
-                submittedUserInput == null ? "" : submittedUserInput.text(),
-                false, sharedBrowserSession, agentOwnedCurrentPage, priorToolUse);
     }
 
     /**
@@ -261,11 +217,6 @@ public final class TurnToolPolicy {
      */
     static TurnToolPolicy fromUserInput(String submittedUserInput) {
         return fromUserInput(SubmittedInput.of(submittedUserInput), false, false);
-    }
-
-    /** 同上，额外指定本轮之前是否已发生过工具调用。仅测试用。 */
-    static TurnToolPolicy fromUserInput(String submittedUserInput, boolean priorToolUse) {
-        return fromUserInput(SubmittedInput.of(submittedUserInput), false, false, priorToolUse);
     }
 
     static TurnToolPolicy fromUserInput(String submittedUserInput,
@@ -346,22 +297,20 @@ public final class TurnToolPolicy {
                 continue;
             }
             String name = definition.name();
-            // 顶层输入看不出明确任务时的两档处理。
+            // 顶层输入看不出明确任务时，只收外部工具，本地工具照常给。
             //
-            // 原来这里是在方法开头 `!actionable -> ToolExposure.none()`，代价是本地只读工具
-            // 也一起消失：用户打「继续」「这段代码有什么问题」这类不含祈使词的话，模型会
-            // 一个工具都拿不到，然后**静默编一个看起来合理的回答**——比报错更难发现。
-            // 实测历史日志里 tools=0 出现 78 次、tools=12 出现 109 次，四成轮次模型是空手的。
+            // 原来这里分两档：会话里调过工具才给本地工具，全新会话又不像任务就一个都不给
+            // （防的是「粘一条新闻标题，模型照着标题去 fetch 一个编出来的 URL」）。
+            // 但 looksActionable 是穷举的正则白名单，真任务只要换个说法就落空：
+            // 「你现在跑一下评测流程」（「跑」不在动词表里）、「我怎么切换思考级别啊」
+            // （光杆「怎么」不在问句表里）都拿到 0 个工具，模型说完「我先看看……」就结束了，
+            // 或者把工具调用写成正文。用户看到的是「执行一半就停了」。2026-10-13 翻日志：
+            // 38 次交互里 10 次 tools=0，其中 4 次是真任务这样断掉，标题场景一次都没有。
             //
-            // 最小权限本身没错，错在判据：`looksActionable` 猜的是「这句话像不像命令」，
-            // 而权限边界的真实形状是「这个工具能不能碰到项目外的东西」。后者正是
-            // isPotentialExternalTool 已经在表达的东西。本地只读工具有 PathGuard 兜底，
-            // 写入/执行类有 HITL 审批兜底，都不需要靠猜意图来挡。
-            if (!localToolsAllowed()) {
-                continue;   // 全新话题又不像任务（典型：粘一条新闻标题）——一个工具都不给
-            }
+            // 标题场景真正危险的是联网，而联网仍由下面的 isPotentialExternalTool 挡着；
+            // 本地工具有 PathGuard 兜底，写入/执行类有 HITL 审批兜底，不需要靠猜意图来挡。
             if (!actionable && isPotentialExternalTool(definition)) {
-                continue;   // 有上文可续，但没有明确联网意图——本地可用，外部不给
+                continue;
             }
             if (explicitNoWeb && isPotentialExternalTool(definition)) {
                 continue;
@@ -474,11 +423,6 @@ public final class TurnToolPolicy {
         // 与 expose() 对称：顶层输入没有明确任务时只拦外部/网络类。
         // 两处必须用同一条规则——只改曝光不改授权，会变成「工具看得见但一调就被拒」，
         // 模型会反复重试同一个调用，比直接不给还糟。
-        if (!localToolsAllowed()) {
-            return Decision.deny(ReasonCode.NO_ACTION,
-                    "当前顶层用户输入只有标题、主题或文本片段，没有明确任务，本轮会话也还没有可延续的上下文。"
-                            + "不要猜测用户意图或调用工具；请先询问用户希望如何处理。");
-        }
         if (!actionable && (isExternalWebTool(name) || networkCommand)) {
             return Decision.deny(ReasonCode.NO_ACTION,
                     "当前顶层用户输入没有明确的联网意图。不要猜测用户想访问什么；"

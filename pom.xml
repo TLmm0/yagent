@@ -6,11 +6,11 @@
     <modelVersion>4.0.0</modelVersion>
 
     <groupId>com.paicli</groupId>
-    <artifactId>paicli</artifactId>
+    <artifactId>yagent</artifactId>
     <version>1.0-SNAPSHOT</version>
     <packaging>jar</packaging>
 
-    <name>PaiCLI</name>
+    <name>yagent</name>
     <description>A simple Java Agent CLI like Claude Code</description>
 
     <properties>
@@ -19,6 +19,9 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <!-- 日常打包优先给手工验收产物；回归测试用 mvn test -Pquick / -Pphase16-smoke / -DskipTests=false 显式触发。 -->
         <skipTests>true</skipTests>
+        <!-- 构建输出目录，默认就是 target/。scripts/eval.sh 用 -Dpaicli.build.dir 把评测的编译产物放到仓库外，
+             这样跑一两个小时的付费评测不会和别的会话在 target/classes 上互相踩（重编译 / clean 会让对方中途找不到类）。 -->
+        <paicli.build.dir>${project.basedir}/target</paicli.build.dir>
     </properties>
 
     <dependencies>
@@ -133,6 +136,7 @@
     </dependencies>
 
     <build>
+        <directory>${paicli.build.dir}</directory>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
