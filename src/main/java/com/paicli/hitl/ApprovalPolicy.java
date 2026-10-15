@@ -14,8 +14,16 @@ import java.util.Set;
  * - browser_connect 会接管用户本机已登录的 Chrome、复用登录态，默认需要确认。
  *   以前它只在用户原文像是「连接浏览器」或读到登录墙时才暴露给模型；2026-10-14 工具改为每轮全部可见后，
  *   这道闸从「猜意图藏工具」移到调用时审批
+ * - 申请在沙箱外执行命令（execute_command 带 escalate=true）是单独的审批项 {@link #UNSANDBOXED_COMMAND}，
+ *   不是真实工具名，所以不在 DANGEROUS_TOOLS 里；由 HitlToolRegistry 直接拦，HITL 关着也要问
  */
 public class ApprovalPolicy {
+
+    /**
+     * 「在沙箱外执行命令」的审批项名。单独起名是为了让「全部放行」分开算：对沙箱里的 execute_command
+     * 选过全部放行，不能顺带放行越界；只有在这一项上选全部放行，后面的越界申请才自动通过。
+     */
+    public static final String UNSANDBOXED_COMMAND = "execute_command（沙箱外）";
 
     // 需要人工确认的工具集合
     private static final Set<String> DANGEROUS_TOOLS = Set.of(
@@ -43,6 +51,7 @@ public class ApprovalPolicy {
     public static String getDangerLevel(String toolName) {
         return switch (toolName) {
             case "execute_command" -> "🔴 高危";
+            case UNSANDBOXED_COMMAND -> "🔴 高危";
             case "revert_turn" -> "🔴 高危";
             case "browser_connect" -> "🟡 中危";
             case "write_file" -> "🟡 中危";
@@ -58,6 +67,7 @@ public class ApprovalPolicy {
     public static String getRiskDescription(String toolName) {
         return switch (toolName) {
             case "execute_command" -> "将在系统上执行 Shell 命令，可能修改文件、安装软件或影响系统状态";
+            case UNSANDBOXED_COMMAND -> "将在沙箱外执行命令：可以联网、可以写项目以外的文件、能读到凭据，和没开沙箱时一样";
             case "revert_turn" -> "将按 Side-Git 快照批量恢复工作区文件，可能覆盖当前未保存修改";
             case "write_file" -> "将写入或覆盖文件内容，原有内容将丢失";
             case "edit_file" -> "将替换文件中的指定内容";

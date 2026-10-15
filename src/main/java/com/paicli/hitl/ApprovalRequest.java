@@ -65,6 +65,14 @@ public record ApprovalRequest(
     }
 
     /**
+     * HITL 关闭时也不能自动通过的请求：读过外部内容之后的危险操作，以及申请在沙箱外执行命令。
+     * 后者要是 HITL 一关就自动放行，模型带一句 escalate=true 就能绕开沙箱，沙箱等于没有。
+     */
+    public boolean mustAskEvenIfHitlDisabled() {
+        return forcedByExternalContent() || ApprovalPolicy.UNSANDBOXED_COMMAND.equals(toolName);
+    }
+
+    /**
      * 格式化为可读的展示文本
      *
      * 所有 padding 都按"终端显示列宽"计算（CJK / emoji 占 2 列），不再按字符数 pad，

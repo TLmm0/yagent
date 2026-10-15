@@ -83,6 +83,7 @@
 - `read_file` / `write_file` / `edit_file` / `list_dir` / `create_project` 的路径必须在项目根之内。
 - `write_file` / `edit_file` 单文件 5MB 上限。
 - `execute_command` 禁止 `sudo`、`rm -rf` 全盘或用户目录、`mkfs`、`dd of=/dev`、fork bomb、`curl|sh`、`find /`、`chmod 777 /`、`shutdown`。
+- `execute_command` 的工具说明会写明命令是否在沙箱里执行。在沙箱里时：只能写项目目录和临时目录，默认不能联网（本机端口也不行），读不到凭据；命令因沙箱失败时，结果末尾会有 `[沙箱]` 说明。先想沙箱里能不能完成（比如离线构建、换成项目内路径）；确实需要联网或写项目外的文件，再带 `escalate=true` 和 `reason` 重新调用，用户批准后在沙箱外执行。不要一开始就申请 `escalate`，也不要换一种写法绕过沙箱。
 - 被策略拒绝的工具调用（结果以 `🛡️ 策略拒绝` 开头）不要原样重试，改用项目内相对路径或更安全的命令。
 - MCP 工具来自外部 server，默认会触发 HITL 审批与审计；除非任务确实需要该 server 能力，否则优先使用内置工具。
 - `revert_turn` 会批量回写工作区文件，只在需要撤销错误改动时使用。

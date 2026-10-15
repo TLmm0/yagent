@@ -129,10 +129,10 @@
 - `write_file` 单文件 5MB 上限
 - CLI 命令：`/policy` 看安全策略状态、`/audit [N]` 看最近审计
 
-**为什么不叫沙箱**：
-- 真正的沙箱是隔离的执行环境（Docker / microVM / chroot），本地 Agent CLI（参考 Claude Code / Cursor / Aider）默认都不做沙箱——沙箱削弱 Agent 能力、给虚假安全感、体验更差
-- PaiCLI 的安全模型是 **HITL + 路径校验 + 命令快速拒绝 + 审计**，不是隔离
-- 想做容器隔离的请参考 Pro 升级版本章节，或自行实现 `SandboxDriver` 接口
+**为什么当时不叫沙箱**（2026-10-15 已更正）：
+- 当时的说法是「本地 Agent CLI 默认都不做沙箱，沙箱削弱能力、体验更差」，说的其实是容器 / VM 沙箱。Codex、Cursor 用的是操作系统自带的进程级沙箱（macOS Seatbelt、Linux bubblewrap / Landlock），启动几乎没有开销；Cursor 的数据是开沙箱后 agent 停下来等人的次数少了 40%
+- 原文还写着「自行实现 `SandboxDriver` 接口」——这个接口从没存在过
+- **2026-10-15 已交付 macOS 进程级命令沙箱**（`policy/CommandSandbox`，详见 `AGENTS.md`「命令沙箱」）：`execute_command` 在 Seatbelt 里执行，只能写项目和临时目录、默认断网、读不到凭据，越界要用户逐次确认。Linux / Windows 版和容器 / VM 级隔离仍未交付
 
 **核心知识点**：
 - HITL（人机协同）

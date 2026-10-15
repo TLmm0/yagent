@@ -150,6 +150,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 - `ResourceLimit`：write_file / edit_file 5MB（edit_file 按替换后的内容算）/ execute_command 60s + 8KB 输出
 - `AuditLog`：JSONL 字段 timestamp/tool/args/outcome/reason/approver/durationMs
 - 拦截顺序：策略预检 → HitlToolRegistry → ToolRegistry → 策略层。用户无法批准策略拒绝的请求，注定被拒的调用也不会弹审批（`ToolRegistry.precheckPolicy()`）；执行时按最终参数再查一次
+- `CommandSandbox`（2026-10-15，macOS）：`execute_command` 包在 `/usr/bin/sandbox-exec` 里执行。默认全部禁止（基础规则移植自 Codex，`resources/sandbox/`）；只能写项目和临时目录，`.git/hooks` / `.git/config` / `.paicli` / `.vscode` / `PAI.md` / `.env` 不能写；凭据、项目 `.env`、`~/.paicli` 读不到内容；默认断网（含本机端口）；只放行 JVM attach 的 unix socket，沙箱外已有 JVM 的逐个禁掉；JVM 一律 headless。名字含 KEY/SECRET/TOKEN/PASSWORD 的环境变量不传给命令。`escalate=true` 申请沙箱外执行，审批项 `execute_command（沙箱外）`，HITL 关着也问；裸 `ToolRegistry`（微信 / Runtime API）一律拒绝。配置：`PAICLI_SANDBOX` / `PAICLI_SANDBOX_NETWORK` / `PAICLI_SANDBOX_WRITABLE` / `PAICLI_COMMAND_ENV_ALLOW`
 
 ### Parallel Tool Execution
 

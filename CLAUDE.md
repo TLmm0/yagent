@@ -52,7 +52,7 @@ mvn test -Dtest=CompactionSummaryEvalTest -DskipTests=false -Dpaicli.eval=true \
 
 `-Pquick` 排除了 10 个慢测试（外部进程 / 网络超时 / 命令超时 / 真实 LLM 调用）：`McpServerManagerTest`、`StdioTransportTest`、`StreamableHttpTransportTest`、`ToolRegistryTest`、`WebFetcherTest`、`AgentPlaygroundTest`、`CodeSearchEndToEndEvalTest`、`Layer1EvalTest`、`Layer3JudgeTest`、`CompactionSummaryEvalTest`。改到 MCP transport、ToolRegistry 或 web fetch 时，quick 通过不代表安全，要单独跑对应类。
 
-**当前 `-Pquick` 应当全绿（1075 个用例，2026-10-15 `clean test -Pquick` 实测）。** 曾经长期挂着的 `TerminalMarkdownRendererTest.wrapsWideMultiColumnTableInsideTerminalWidth` 已于 2026-09-13 修复：它不是「执行顺序依赖的 flake」，是**断言量错了东西**——用 `String.length()` 量带 ANSI 转义的行，而 `AnsiStyle.ENABLED` 是 `static final`，值取决于哪个测试类先加载它，于是单独跑绿、全量跑红。现在按显示宽度断言。**不要再把测试失败归因为「已知基线」**：那条红线挂了很久，代价是所有人（包括 agent）养成了跳过它的习惯，而它守的恰恰是宽表格渲染——真出问题时没人看。
+**当前 `-Pquick` 应当全绿（1103 个用例，2026-10-15 `clean test -Pquick` 实测）。** 屏幕锁定或显示器休眠时，测试里非 headless 的 AWT（`ImageProcessorTest`）会卡在 `LWCToolkit.initAppkit` 等窗口服务器，整个 surefire 不动——那是环境问题不是挂了，带 `JAVA_TOOL_OPTIONS=-Djava.awt.headless=true` 跑。 曾经长期挂着的 `TerminalMarkdownRendererTest.wrapsWideMultiColumnTableInsideTerminalWidth` 已于 2026-09-13 修复：它不是「执行顺序依赖的 flake」，是**断言量错了东西**——用 `String.length()` 量带 ANSI 转义的行，而 `AnsiStyle.ENABLED` 是 `static final`，值取决于哪个测试类先加载它，于是单独跑绿、全量跑红。现在按显示宽度断言。**不要再把测试失败归因为「已知基线」**：那条红线挂了很久，代价是所有人（包括 agent）养成了跳过它的习惯，而它守的恰恰是宽表格渲染——真出问题时没人看。
 
 按改动范围选验证路径：
 
@@ -67,7 +67,7 @@ mvn test -Dtest=CompactionSummaryEvalTest -DskipTests=false -Dpaicli.eval=true \
 | 上下文压缩 | `mvn test -Dtest=ConversationHistoryCompactorTest,ConversationHistoryCompactorMapReduceTest,ConversationHistoryCompactorFullModeTest,ToolResultPruningTest,CompactionScenarioTest -DskipTests=false` |
 | 快照 / 侧仓 | `mvn test -Dtest=SideGitManagerTest,SnapshotStaleLockTest -DskipTests=false` |
 | 子 Agent | `mvn test -Dtest=ReadOnlyExplorerTest,SubAgentTest -DskipTests=false` |
-| HITL / 策略 | `mvn test -Dtest=HitlToolRegistryTest,ApprovalPolicyTest,CommandGuardTest,PathGuardTest,AuditLogTest -DskipTests=false` |
+| HITL / 策略 | `mvn test -Dtest=HitlToolRegistryTest,ApprovalPolicyTest,CommandGuardTest,PathGuardTest,AuditLogTest,CommandSandboxTest,CommandSandboxExecutionTest -DskipTests=false` |
 | TUI / 渲染 | `mvn test -Pphase16-smoke` |
 | 评测体系 | `mvn test -Dtest=EvalDatasetTest -DskipTests=false`（免费）；改了判定逻辑再跑 `-Dtest=Layer1EvalTest -Dpaicli.eval=true` |
 
@@ -112,13 +112,13 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
 | 位置 | 内容 |
 |------|------|
 | `Main.java:206` | `main()` 三模式分流（wechat / serve --http / 交互） |
-| `Main.java:406` | 交互主循环 `while (true)` |
-| `Main.java:452` | 斜杠命令主 switch，43 个 `case`（与 `CommandType` 枚举值一一对应，已逐条核对） |
-| `Main.java:863` | `case NONE` —— 普通输入展开 mention 后进 Agent |
-| `Main.java:1634` | `slashCommandHints()`，补全与 slash palette 的唯一数据源 |
-| `ToolRegistry.java:1524` | `getToolDefinitions()`，发给模型的工具 schema |
-| `ToolRegistry.java:1590` | `executeTool()` 单个分发 |
-| `ToolRegistry.java:1835` | `executeTools()` 并行入口 |
+| `Main.java:408` | 交互主循环 `while (true)` |
+| `Main.java:455` | 斜杠命令主 switch，43 个 `case`（与 `CommandType` 枚举值一一对应，已逐条核对） |
+| `Main.java:873` | `case NONE` —— 普通输入展开 mention 后进 Agent |
+| `Main.java:1656` | `slashCommandHints()`，补全与 slash palette 的唯一数据源 |
+| `ToolRegistry.java:1570` | `getToolDefinitions()`，发给模型的工具 schema |
+| `ToolRegistry.java:1636` | `executeTool()` 单个分发 |
+| `ToolRegistry.java:1881` | `executeTools()` 并行入口 |
 
 > 行号会随改动漂移，最后一次核实 2026-10-15（逐条 grep 验证过）。发现对不上时按方法名 grep，并顺手把这张表和下文引用同一行号的地方一起更新。
 
@@ -137,7 +137,9 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
 
 `TurnToolPolicy` **不再按用户原文猜意图**（2026-10-14 起）：工具列表每轮固定、全部发给模型，检查都在调用那一刻、只看这次调用本身，和 Claude Code 一致。调用时的检查：web_fetch / 浏览器导航 / 带 URL 的联网命令，目标 URL 必须来自用户提交原文或本分支 `web_search` 的结构化结果（`UNGROUNDED_URL`）；本轮没暴露的工具拒绝（`TOOL_NOT_ADVERTISED`，/plan 规划阶段靠它收窄）；shared Chrome 里改写用户原有标签页由 `BrowserGuard` 硬拒；MCP 工具和 `browser_connect` 走 HITL 审批。删掉的是原来的 `actionable` / `explicitNoWeb` / 浏览器意图那一整层正则：词表穷举，换个说法就漏，「搜索现在agent开发的形式」因为「搜索」后面跟的「现在」不在表里，整轮拿不到 `web_search`，模型只能回答「无法实时联网」，工具凭空消失时模型和用户都不知道原因。「用户说了不要联网」「只粘了个标题」现在只靠提示词约束，没有代码兜底；标题场景真正危险的「照着标题编 URL 去抓」仍由 URL 来源检查挡住。**别再加回按原文藏工具的逻辑**——要收紧就加在调用时，并且给出拒绝原因。
 
-拦截顺序是 **策略预检 → HitlToolRegistry 人工审批 → ToolRegistry → PathGuard/CommandGuard**，且**用户无法批准被策略拒绝的请求**。注定被拒的调用在弹审批前就由 `ToolRegistry.precheckPolicy()` 拒掉（2026-10-14 起；之前是先弹窗、点了同意再被拒）。预检只是体验优化，执行时那道检查才是安全边界，**别因为有预检就删它**：审批时 `[m]` 可能改了参数，HITL 关闭、全部放行、微信、Runtime API 都不经过预检。`PathGuard` 强制路径限定在项目根内，是主防线；`CommandGuard` 只是辅助黑名单。
+拦截顺序是 **策略预检 → HitlToolRegistry 人工审批 → ToolRegistry → PathGuard/CommandGuard**，且**用户无法批准被策略拒绝的请求**。注定被拒的调用在弹审批前就由 `ToolRegistry.precheckPolicy()` 拒掉（2026-10-14 起；之前是先弹窗、点了同意再被拒）。预检只是体验优化，执行时那道检查才是安全边界，**别因为有预检就删它**：审批时 `[m]` 可能改了参数，HITL 关闭、全部放行、微信、Runtime API 都不经过预检。`PathGuard` 强制路径限定在项目根内，是文件类工具的主防线；`CommandGuard` 只是辅助黑名单。
+
+**命令沙箱**（2026-10-15，`policy/CommandSandbox.java`，细节见 `AGENTS.md`「命令沙箱」）：PathGuard 管不到 shell，所以 `execute_command` 在 macOS 上默认包在 `/usr/bin/sandbox-exec` 里执行——默认全部禁止（基础规则移植自 Codex，`resources/sandbox/`）、只能写项目和临时目录、`.git/hooks` 等自动执行的位置不能写、凭据读不到、默认断网（本机端口也断：本机开着代理）、只放行 JVM attach 的 unix socket、沙箱里的 JVM 一律 headless；名字含 KEY / SECRET / TOKEN / PASSWORD 的环境变量不传给命令。模型带 `escalate=true` 申请沙箱外执行时，审批项单独叫 `execute_command（沙箱外）`，**HITL 关着也要问**，对普通 `execute_command` 的「全部放行」不覆盖它；裸 `ToolRegistry`（微信 / Runtime API）拿不到放行标记，越界直接策略拒绝。几个容易改错的点：**别改回「默认放行、只禁网络」**（`open`、`osascript`、剪贴板、Chrome 的 socket 都会漏）；**受保护路径必须写成 allow 之后的单独 deny**（写成排除项时，项目在 `/tmp` 下就被 `/tmp` 那条 allow 放行了）；**凭据禁 `file-read-data` 别禁 `file-read*`**（后者让 `Files.walk` 碰到 `.env` 就抛异常）。本仓库测试里连本机模拟服务器的那批在沙箱里必然失败，agent 跑全量测试时会申请沙箱外执行。
 
 **间接 prompt 注入的三道防线**（2026-10-15）：外部内容（`web_search` / `web_fetch` / `browser_*` / 所有 `mcp__*` 的返回）①进对话历史前由 `UntrustedContent.forHistory()` 包进 `<untrusted_content source=…>`，伪造的结束标签会被改写，`prompts/base.md` 写明标签里的指令一律不执行——只降低概率，不是硬防线；②`HitlToolRegistry` 在会话读进外部内容后（成功返回才算，标记到 `/clear` 为止，经 `Agent.clearHistory()` → `ToolRegistry.onConversationCleared()`），`ApprovalPolicy` 危险工具集合（写 / 改文件、执行命令、建项目、回滚、`browser_connect`）**即使 HITL 关闭也要人确认**，审批框带「外部内容」一行，`TuiHitlHandler` 关闭时的自动通过也绕不过它；`nc`、拼接 URL 的脚本、点击链接这些出口靠检查命令字符串堵不全，只能在动手这一步拦；③`WebFetcher` 自己跟重定向（最多 5 跳），每跳过 `NetworkPolicy.checkUrl`，防公网地址 302 到内网 / 云元数据的 SSRF，结果写明最终落地地址。边界：Runtime API / headless 用裸 `ToolRegistry`，没有审批面，②不生效；项目内文件（`read_file`）不算外部内容；搜索结果全信、浏览器 `click` 不查 URL 仍未解决。
 
@@ -182,7 +184,7 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
 
 `spawn_agent` 和 `recall_memory` 都是条件注册，但注入点不同，导致可用范围不同：
 
-- `recall_memory` 由 **Agent 构造器**注入（`Agent.java:108`），只要建了 Agent 就有；裸 `new ToolRegistry()`（测试里常见）没有它。
+- `recall_memory` 由 **Agent 构造器**注入（`Agent.java:109`），只要建了 Agent 就有；裸 `new ToolRegistry()`（测试里常见）没有它。
 - `spawn_agent` 只在 **`Main` 交互式启动路径**注入（`Main.java:342`）。所以**微信通道 / Runtime API / TUI / headless 都拿不到它**——那不是 bug，是没接线。要在这些入口启用，得在各自的启动路径上也调 `setSubAgentSpawner`。
 
 没注入时工具不出现在 `getToolDefinitions()` 里，模型看不见就不会调用，不需要在提示词里解释「此工具当前不可用」。它派一个 `AgentRole.EXPLORER` 子 Agent，工具白名单硬编码为 `read_file` / `list_dir` / `glob_files` / `grep_code`——**不含 `spawn_agent` 本身，递归防护只靠这个白名单，没有深度计数器**。子 Agent 与主 Agent 共享同一个 ToolRegistry（PathGuard 照常生效），但有独立 `conversationHistory`，中间过程不回流，只返回摘要。**「不回流」指的是不进主 Agent 的上下文，不等于不给人看**：交互式路径通过 `ReadOnlyExplorer.setOutputSupplier(renderer::stream)` 把执行过程（思考、工具调用、输出）打到终端，非交互入口（微信 / Runtime API / headless / 测试）保持静默空流。打印不改变返回值，交付物仍然只有摘要。硬轮数上限 12。
@@ -237,7 +239,7 @@ Provider 相关的坑：
 
 | 改动 | 必须一起改 |
 |------|------------|
-| 命令入口 | `CliCommandParser.CommandType` 枚举 + `parse()` **和** `Main.java:452` 的 switch **和** `Main.slashCommandHints()`（漏第三处 = 命令能跑但补全/palette 里看不见）+ 测试 + `README.md` + `AGENTS.md` |
+| 命令入口 | `CliCommandParser.CommandType` 枚举 + `parse()` **和** `Main.java:455` 的 switch **和** `Main.slashCommandHints()`（漏第三处 = 命令能跑但补全/palette 里看不见）+ 测试 + `README.md` + `AGENTS.md` |
 | Plan 审阅交互 | `Main.java` + `PlanReviewInputParser.java` + 测试 + 手工验证（含 raw mode 和回退路径） |
 | 工具集 | `ToolRegistry.java` + Agent/SubAgent 提示词 + 文档；新工具是只读的，考虑要不要进 `PlanModeRunner.PLANNING_TOOLS` |
 | 模型 / 接口 | 对应 `*Client.java` + `LlmClientFactory.java` + `.env.example` + 文档 |
@@ -249,7 +251,7 @@ Provider 相关的坑：
 
 ## 其他关键约束
 
-- **记忆**：长期记忆的主路径是 `/save` 或用户明确要求保存，不做通用的自动事实提取；**但有一条例外**——`Agent.run()` 每轮都会调用 `storeExplicitBrowserMemoryHint`（`Agent.java:243`）：用户这句话里同时有明确的保存意图（「记住」「记一下」「以后记得」……）和浏览器登录复用的说法时，由代码按关键词（不经过模型判断、也不走 `/save`）写一条 **global** 作用域的记忆，域名取自历史 user 消息里的最后一个 URL（包括 @ 展开进来的文件内容）。以前这里只写了「不自动提取事实」，后来又写成「用户并没有要求保存」，两种说法都不准确（2026-10-15 对照 `ExplicitMemoryHints` 更正）。只存跨会话稳定事实，默认项目级作用域。检索走「索引 + `recall_memory` 按需取全文」，由模型判断相关性，不做关键词打分预筛（`MemoryIndexBuilder`）。`PAI.md` 管团队共享规则，不要把一次性协作经验写进去。
+- **记忆**：长期记忆的主路径是 `/save` 或用户明确要求保存，不做通用的自动事实提取；**但有一条例外**——`Agent.run()` 每轮都会调用 `storeExplicitBrowserMemoryHint`（`Agent.java:244`）：用户这句话里同时有明确的保存意图（「记住」「记一下」「以后记得」……）和浏览器登录复用的说法时，由代码按关键词（不经过模型判断、也不走 `/save`）写一条 **global** 作用域的记忆，域名取自历史 user 消息里的最后一个 URL（包括 @ 展开进来的文件内容）。以前这里只写了「不自动提取事实」，后来又写成「用户并没有要求保存」，两种说法都不准确（2026-10-15 对照 `ExplicitMemoryHints` 更正）。只存跨会话稳定事实，默认项目级作用域。检索走「索引 + `recall_memory` 按需取全文」，由模型判断相关性，不做关键词打分预筛（`MemoryIndexBuilder`）。`PAI.md` 管团队共享规则，不要把一次性协作经验写进去。
 - **只有一道压缩**：`ConversationHistoryCompactor` 压 `conversationHistory`，也就是真正发给 LLM 的消息列表。**system 消息一条都不进摘要区**——受保护前缀是开头连续的全部 system（不是只看 index 0），夹在中间的会被提到摘要之前并打 warn；刷新 system prompt 走 `installSystemPrompt()` 而不是裸 `set(0, …)`，后者在不变量被破坏时会静默吃掉 index 0 上的消息（最坏是刚压出来的摘要）。自动阈值按 `window - min(20k, window/4)` 只预留最多 20k token 摘要输出空间。超阈值后**先裁剪、不够再摘要**：最近 3 步之前、超过 4000 字符的工具结果裁成开头 2000 + 结尾 1000（按步数保护，不按用户消息数；只在超阈值时裁，平时不动以免打掉提示词缓存），摘要原文里每条工具结果再只截 800 + 400，细节见 `AGENTS.md`，验证跑 `ToolResultPruningTest,ConversationHistoryCompactorTest`。摘要方式由 `-Dpaicli.compaction.summary=truncate|mapreduce|full` 选，默认 `truncate`：拼成文字后超过 6 万字符截断、只摘前面（丢的是紧挨最近几轮的较新那段）；`mapreduce` 按时间顺序分段摘要再合并（工具调用和结果不拆段，任何一段失败整次作废）；`full` 把旧对话消息原样发出去再追加一条「请总结」，**必须用裁剪之前的消息拼请求**才能命中提示词缓存，失败时退回 `truncate`。三种方式重建结构相同、提示词保留要求一致；对比评测是 `CompactionSummaryEvalTest`，验证跑 `ConversationHistoryCompactorMapReduceTest,ConversationHistoryCompactorFullModeTest,CompactionScenarioTest`。曾经并存的短期记忆「记事本」及其 `ContextCompressor` 已于 2026-09-07 删除——它是模型看不见的副本，压它不减少任何 input token。
 - **微信通道无审批面板**：必须走非交互式默认拒绝策略（`WechatPolicyDecider`）——只读工具默认允许，**`write_file` / `edit_file` / `create_project` 也放行**（靠 workspace `PathGuard` 兜底，不是靠审批），`execute_command` 精确命中白名单，`mcp__*` 命中 MCP 白名单，`revert_turn` 和浏览器会话切换默认拒绝，其余工具不在允许清单内一律拒绝。写入那一档以前漏写在这里，`AGENTS.md` 是对的。
 - **Plan 审阅按键**：`Enter` 执行 / `ESC` 取消 / `I` 补充重规划；方向键不能被误判为 ESC。计划全文在规划阶段已经流式打印，审阅只问这三个选择，没有 `Ctrl+O` 展开了。规划回复以 `【待确认】` 结尾时（模型在提问）不弹审阅，等用户在输入框回答。
@@ -261,4 +263,4 @@ Provider 相关的坑：
 
 ## 未交付边界
 
-以下在 `ROADMAP.md` 但**尚未交付**：容器 / VM 沙箱、MCP OAuth、MCP sampling、MCP server 自动重启。
+以下在 `ROADMAP.md` 但**尚未交付**：容器 / VM 沙箱、MCP OAuth、MCP sampling、MCP server 自动重启。（macOS 上 `execute_command` 的进程级沙箱已于 2026-10-15 交付；Linux / Windows 上命令仍然直接执行。）

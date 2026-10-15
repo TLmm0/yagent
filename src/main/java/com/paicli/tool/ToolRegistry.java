@@ -14,6 +14,7 @@ import com.paicli.lsp.LspManager;
 import com.paicli.mcp.protocol.McpToolDescriptor;
 import com.paicli.policy.AuditLog;
 import com.paicli.policy.CommandGuard;
+import com.paicli.policy.CommandSandbox;
 import com.paicli.policy.PathGuard;
 import com.paicli.policy.PolicyException;
 import com.paicli.runtime.CancellationContext;
@@ -48,6 +49,7 @@ import java.util.concurrent.*;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.Locale;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
@@ -128,6 +130,12 @@ public class ToolRegistry {
     private static final int DEFAULT_FETCH_MAX_CHARS = 8_000;
     private String projectPath = System.getProperty("user.dir");
     private PathGuard pathGuard = new PathGuard(projectPath);
+    private CommandSandbox commandSandbox = CommandSandbox.fromEnvironment();
+    /**
+     * 这次 execute_command 已经由用户批准在沙箱外执行。只有 HitlToolRegistry 在人点了同意之后能设，
+     * 见 {@link #runWithSandboxEscalationApproved}；没有审批面的入口（微信、Runtime API）永远拿不到。
+     */
+    private static final ThreadLocal<Boolean> SANDBOX_ESCALATION_APPROVED = ThreadLocal.withInitial(() -> false);
     private final AuditLog auditLog = new AuditLog();
     private SearchProvider searchProvider;
     private WebFetcher webFetcher;
@@ -927,10 +935,39 @@ public class ToolRegistry {
     private void registerShellTools() {
         tools.put("execute_command", new Tool(
                 "execute_command",
-                "在当前项目目录中执行短时 Shell 命令（默认 60 秒超时，不允许全盘扫描）",
-                createParameters(new Param("command", "string", "要执行的命令", true)),
-                args -> executeCommand(args.get("command"))
+                "在当前项目目录中执行短时 Shell 命令（默认 60 秒超时，不允许全盘扫描）。" + commandSandbox.toolDescription(),
+                createParameters(
+                        new Param("command", "string", "要执行的命令", true),
+                        new Param("escalate", "boolean",
+                                "为 true 时申请在沙箱外执行（可以联网、可以写项目外的文件），每次都要用户批准；"
+                                        + "只在命令因沙箱限制失败后使用", false),
+                        new Param("reason", "string", "申请在沙箱外执行的理由，会原样展示给用户", false)
+                ),
+                this::executeCommand
         ));
+    }
+
+    public CommandSandbox getCommandSandbox() {
+        return commandSandbox;
+    }
+
+    /** 换一个沙箱配置（测试用），execute_command 的工具说明跟着重新生成。 */
+    public void setCommandSandbox(CommandSandbox commandSandbox) {
+        this.commandSandbox = Objects.requireNonNull(commandSandbox, "commandSandbox");
+        registerShellTools();
+    }
+
+    /**
+     * 在「用户已批准这次在沙箱外执行」的状态下跑一次工具调用。只给审批层用：
+     * {@code HitlToolRegistry} 在人点了同意之后，把对父类 executeToolOutput 的调用包在这里。
+     */
+    protected static <T> T runWithSandboxEscalationApproved(Supplier<T> action) {
+        SANDBOX_ESCALATION_APPROVED.set(true);
+        try {
+            return action.get();
+        } finally {
+            SANDBOX_ESCALATION_APPROVED.remove();
+        }
     }
 
     /**
@@ -1949,12 +1986,26 @@ public class ToolRegistry {
         return base + " (MCP server: " + descriptor.serverName() + ", tool: " + descriptor.name() + ")";
     }
 
-    private String executeCommand(String command) {
+    private String executeCommand(Map<String, String> args) {
+        String command = args.get("command");
         String normalized = command == null ? "" : command.trim();
         if (normalized.isEmpty()) {
             return "执行命令失败: 命令不能为空";
         }
         checkCommandPolicy(normalized);
+
+        // 申请沙箱外执行：只有审批层在用户点了同意之后才放行，没有审批面的入口一律拒绝。
+        // 拒绝时不退回沙箱里跑——模型明确说了要越界，悄悄换成沙箱里执行只会让它看不懂结果。
+        boolean sandboxed = commandSandbox.active();
+        String escalationNote = "";
+        if (sandboxed && CommandSandbox.requestsEscalation(args)) {
+            if (!SANDBOX_ESCALATION_APPROVED.get()) {
+                throw new PolicyException("申请在沙箱外执行需要用户批准，但当前入口没有审批面板（微信 / Runtime API / 无交互运行），"
+                        + "没有执行。请改用沙箱内能完成的做法，或者请用户在交互式终端里操作");
+            }
+            sandboxed = false;
+            escalationNote = "\n（已获用户批准，这条命令在沙箱外执行）";
+        }
 
         ExecutorService outputReaderExecutor = Executors.newSingleThreadExecutor(r -> {
             Thread thread = new Thread(r, "paicli-command-output");
@@ -1964,9 +2015,10 @@ public class ToolRegistry {
 
         Process process = null;
         try {
-            ProcessBuilder pb = new ProcessBuilder("bash", "-c", normalized);
+            ProcessBuilder pb = new ProcessBuilder(commandSandbox.command(normalized, Path.of(projectPath), sandboxed));
             pb.directory(new File(projectPath));
             pb.redirectErrorStream(true);
+            commandSandbox.prepareEnvironment(pb.environment(), sandboxed);
             process = pb.start();
 
             Process runningProcess = process;
@@ -1982,7 +2034,14 @@ public class ToolRegistry {
 
             String output = getCommandOutput(outputFuture);
             int exitCode = process.exitValue();
-            return String.format("命令执行完成 (exit code: %d)\n%s", exitCode, output);
+            String result = String.format("命令执行完成 (exit code: %d)\n%s", exitCode, output);
+            if (sandboxed && exitCode != 0) {
+                String hint = commandSandbox.failureHint(output);
+                if (hint != null) {
+                    result += hint;
+                }
+            }
+            return result + escalationNote;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             if (process != null) {

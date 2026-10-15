@@ -247,9 +247,25 @@ src/main/java/com/paicli/
 - 拦截顺序：策略预检 → HitlToolRegistry 人工审批 → ToolRegistry → PathGuard/CommandGuard（执行时再查一次）
 - 用户无法批准策略拒绝的请求，也不会被要求去批准：弹审批前 `HitlToolRegistry` 先调 `ToolRegistry.precheckPolicy()`，用和执行时同一套规则（CommandGuard、PathGuard、write_file 5MB 上限）检查 `execute_command` / `write_file` / `edit_file` / `create_project`，注定被拒的直接返回 `🛡️ 策略拒绝`，审计记 approver=policy。2026-10-14 之前是先弹窗，用户点了同意再被拒。
 - 预检是体验优化，不是安全边界。**执行时那道检查不能因为有了预检就删**：审批时 `[m]` 可能改了参数，HITL 关闭、全部放行、微信、Runtime API 也都不经过预检。预检拒绝时直接返回、不碰执行器，所以两边规则哪天对不上，后果只是多弹一次窗或多拒一次，不会没审批就执行。
-- PathGuard 强制路径限定在项目根内
+- PathGuard 强制路径限定在项目根内（只管文件类工具，管不到 shell）
 - CommandGuard 是辅助黑名单，不是主防线
 - 微信 iLink 通道没有人工审批面板，必须走非交互式默认拒绝策略：只读工具默认允许，`execute_command` 必须精确命中命令白名单，`mcp__*` 必须命中 MCP 白名单，`revert_turn` 和浏览器会话切换默认拒绝，文件写入仍由 PathGuard 限定在绑定 workspace 内。
+
+### 命令沙箱（`policy/CommandSandbox.java`，2026-10-15）
+
+`execute_command` 在 macOS 上默认包在 `/usr/bin/sandbox-exec` 里执行（只认这个路径，不从 PATH 找）。策略文件在 `src/main/resources/sandbox/`：基础规则和联网规则原样移植自 OpenAI Codex（Apache-2.0，文件头写明出处和提交号），写入目录、受保护路径、凭据、已有 JVM 的 socket 由 `CommandSandbox.policyFor()` 每条命令现生成，路径一律用 `-D` 参数传，不拼进策略文本。
+
+- **默认全部禁止**（`deny default`）。曾试过「默认放行、只禁写和网络」，实测漏得很多：`open` 让浏览器打开网址、`osascript` 控制其他应用、剪贴板、钥匙串都走进程间通信，不经过网络；临时目录里还有 Chrome 的 SingletonSocket，连上就能让它打开任意网址。
+- **写**：项目目录 + `/tmp` + `java.io.tmpdir` 所在的那块（macOS 是 `/private/var/folders/xx/yyyy`，绝不能退到 `/`）+ `PAICLI_SANDBOX_WRITABLE`。受保护路径（`.git/hooks`、`.git/config`、`.paicli`、`.vscode`、`PAI.md`、`PAI.local.md`、`.env`，以及可写目录覆盖到主目录时的 shell 启动脚本、`.m2/settings.xml`、`.gradle/init.d`、`Library/LaunchAgents`、`.local/bin`）用**单独的 deny 规则写在 allow 之后**——写成 allow 里的排除项不行：实测项目在 `/tmp` 下时，`/tmp` 那条 allow 照样放行。受保护路径的上级目录和可写目录本身不能删、不能改名（照搬 Codex），否则「把 .git 改名、写 hooks、再改回来」就绕过了。硬链接、符号链接实测也绕不过。
+- **读**：全盘可读；`~/.ssh`、`~/.aws` 等常见凭据、项目 `.env`、`~/.paicli`（`skills`、`skills-cache` 除外）禁的是 `file-read-data` 不是 `file-read*`——后者连文件属性也禁，`Files.walk` 碰到 `.env` 就抛异常，`EvalDatasetTest` 曾因此失败。
+- **网络**：默认断网，**本机端口也不放**：本机开着 Clash 之类的代理（`HTTPS_PROXY=127.0.0.1:7897`），放行本机端口就等于放行外网，实测 `curl https://...` 照样 200。macOS 的网络规则做不到「放行本机、单独禁代理端口」（写在后面的 deny 不生效，只有「只放行指定端口」有效），所以没做「仅本机」这一档。`PAICLI_SANDBOX_NETWORK=on` 时放行 TCP/UDP 和 DNS（mDNSResponder 的 socket），unix socket 仍然收紧。
+- **unix socket 只放行 JVM attach**（`.java_pid<pid>`，绑定时先用 `.java_pid<pid>.tmp` 再改名，正则两个都要认）：Mockito 内联 mock、jcmd 靠它。沙箱外已有的 JVM 的 socket 每条命令都列一遍逐个禁掉，PaiCLI 自己的那个不管存不存在都禁——实测外面的 JVM 只要 attach 通道开过，沙箱里就能 `jcmd` 连进去，等于在沙箱外执行代码。信号只能发给同一沙箱里的进程，沙箱里叫不醒外面 JVM 的 attach 通道。
+- **JVM 一律 headless**：`prepareEnvironment()` 给沙箱里的命令设 `JAVA_TOOL_OPTIONS=-Djava.awt.headless=true`（追加到已有值后面）。图形库要连窗口服务器，沙箱不放行（放行就可能截屏），非 headless 的 JVM 会直接中止（退出码 134）。副作用是每个 JVM 启动时 stderr 多一行 `Picked up JAVA_TOOL_OPTIONS`。
+- **环境变量**：不管有没有沙箱、是不是越界执行，名字含 KEY / SECRET / TOKEN / PASSWORD 的都不传给命令（`PAICLI_COMMAND_ENV_ALLOW` 放行个别名字，`*` 全放）。
+- **失败说明**：沙箱生效、退出码非 0、输出像是沙箱拦的（逐行判断：联网失败的行算网络，其余 `Operation not permitted` 算读写），结果末尾追加 `[沙箱]` 说明拦的是哪条、可以怎么申请。Cursor 实测过：不说清楚的话模型会原样重试同一条命令。
+- **申请越界**：`execute_command` 带 `escalate=true`（和 `reason`）。只有 `HitlToolRegistry` 能在用户批准后经 `runWithSandboxEscalationApproved()` 设线程级的放行标记；裸 `ToolRegistry`（微信、Runtime API、headless）拿不到，直接 `🛡️ 策略拒绝` 且命令不执行，不退回沙箱里悄悄跑。审批项单独叫 `ApprovalPolicy.UNSANDBOXED_COMMAND`（`execute_command（沙箱外）`）：HITL 关着也要问（`ApprovalRequest.mustAskEvenIfHitlDisabled()`，TUI 的自动通过也绕不过）；对沙箱里的 `execute_command` 选过「全部放行」不算数，只有在这一项上选全部放行才覆盖本会话后面的申请。审批框的「执行理由」就是模型写的 `reason`。
+- **不可用时**：非 macOS、找不到 `sandbox-exec`、或者拿真实基础策略探测失败（比如 PaiCLI 本身跑在别的沙箱里），整个进程退回无沙箱执行，工具说明和 `/policy` 写明原因。探测全进程只做一次。
+- **边界**：挡不住「改项目里的普通文件、等以后在沙箱外运行」（构建脚本、husky 钩子脚本）；凭据清单是常见位置不是穷举；本仓库测试里连本机模拟服务器的那批（LLM 客户端、Runtime API、搜索）在沙箱里必然失败；Linux / Windows 没有沙箱；容器 / VM 隔离仍未交付。验证跑 `CommandSandboxTest,CommandSandboxExecutionTest`（后者只在 macOS 上执行）。
 
 ### Plan 审阅交互
 
