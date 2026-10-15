@@ -4,8 +4,10 @@ import com.paicli.browser.BrowserCheckResult;
 import com.paicli.policy.AuditLog;
 import com.paicli.tool.ToolOutput;
 import com.paicli.tool.ToolRegistry;
+import com.paicli.tool.UntrustedContent;
 
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * HITL 工具注册表 - 在危险工具调用前插入人工审批
@@ -17,10 +19,21 @@ import java.util.concurrent.TimeUnit;
  *
  * HITL 拒绝 / 跳过路径会写一行 audit（approver=hitl），HITL 通过后由父类 ToolRegistry 写
  * allow / policy-deny / error，HITL 审批与策略拦截共用同一份 ~/.paicli/audit/ 文件。
+ *
+ * 弹审批前先做策略预检（{@link ToolRegistry#precheckPolicy}）：PathGuard / CommandGuard 注定会拒的调用
+ * 直接返回策略拒绝（approver=policy），不让用户白点一次「同意」。
+ *
+ * <p>外部内容升级审批：HITL 默认关闭，但会话一旦读进了外部内容（联网搜索、网页抓取、浏览器、MCP 返回），
+ * 之后的写文件 / 执行命令 / 回滚 / 连接已登录浏览器即使 HITL 关着也要人确认。间接 prompt 注入的载体
+ * 就是这些内容，最常见的后果是让模型写文件或跑命令；而 nc、拆开拼 URL 的脚本、点击链接这些出口
+ * 靠检查命令字符串堵不全，只能在「动手」这一步让人看一眼。平时纯本地工作不受影响。
+ * 外部内容进了对话历史就一直在，所以标记持续到 /clear（{@link #onConversationCleared()}）。</p>
  */
 public class HitlToolRegistry extends ToolRegistry {
 
     private final HitlHandler hitlHandler;
+    /** 第一次读进外部内容的工具名；null 表示本会话还没有外部内容。 */
+    private final AtomicReference<String> externalContentSource = new AtomicReference<>();
 
     public HitlToolRegistry(HitlHandler hitlHandler) {
         super();
@@ -29,6 +42,22 @@ public class HitlToolRegistry extends ToolRegistry {
 
     @Override
     public ToolOutput executeToolOutput(String name, String argumentsJson) {
+        ToolOutput output = executeWithApproval(name, argumentsJson);
+        if (output != null && output.successful() && UntrustedContent.isExternal(name)) {
+            externalContentSource.compareAndSet(null, name);
+        }
+        return output;
+    }
+
+    private ToolOutput executeWithApproval(String name, String argumentsJson) {
+        String taint = externalContentSource.get();
+        if (!hitlHandler.isEnabled() && taint != null && ApprovalPolicy.getDangerousTools().contains(name)) {
+            if (hitlHandler.isApprovedAllByTool(name)) {
+                return super.executeToolOutput(name, argumentsJson);
+            }
+            return executeAfterExplicitApproval(name, argumentsJson, null,
+                    "本会话已读入外部内容（" + taint + "），其中可能夹带指令；HITL 关闭时这类操作仍需确认");
+        }
         // HITL 未启用或该工具不需要审批，直接执行
         if (!hitlHandler.isEnabled() || !ApprovalPolicy.requiresApproval(name)) {
             return super.executeToolOutput(name, argumentsJson);
@@ -38,19 +67,26 @@ public class HitlToolRegistry extends ToolRegistry {
             return super.executeToolOutput(name, argumentsJson);
         }
         if (browserCheck.requiresPerCallApproval()) {
-            return executeAfterExplicitApproval(name, argumentsJson, browserCheck.sensitiveNotice());
+            return executeAfterExplicitApproval(name, argumentsJson, browserCheck.sensitiveNotice(), null);
         }
         String mcpServer = ApprovalPolicy.mcpServerName(name);
         if (hitlHandler.isApprovedAllByTool(name) || hitlHandler.isApprovedAllByServer(mcpServer)) {
             return super.executeToolOutput(name, argumentsJson);
         }
 
-        return executeAfterExplicitApproval(name, argumentsJson, null);
+        return executeAfterExplicitApproval(name, argumentsJson, null, null);
     }
 
-    private ToolOutput executeAfterExplicitApproval(String name, String argumentsJson, String sensitiveNotice) {
+    private ToolOutput executeAfterExplicitApproval(String name, String argumentsJson, String sensitiveNotice,
+                                                    String externalContentNotice) {
+        // 注定会被策略拒绝的调用不弹审批框。执行时父类还会再查一次，查的是审批后（可能被 [m] 改过）的最终参数。
+        ToolOutput policyDenied = precheckPolicy(name, argumentsJson);
+        if (policyDenied != null) {
+            return policyDenied;
+        }
         long start = System.nanoTime();
-        ApprovalRequest request = ApprovalRequest.of(name, argumentsJson, null, null, sensitiveNotice);
+        ApprovalRequest request = ApprovalRequest.of(
+                name, argumentsJson, null, null, sensitiveNotice, externalContentNotice);
         ApprovalResult result = hitlHandler.requestApproval(request);
 
         if (result.isRejected()) {
@@ -79,5 +115,16 @@ public class HitlToolRegistry extends ToolRegistry {
 
     public HitlHandler getHitlHandler() {
         return hitlHandler;
+    }
+
+    /** 本会话读进外部内容的第一个工具名；没有则为 null。 */
+    public String externalContentSource() {
+        return externalContentSource.get();
+    }
+
+    /** /clear 清空对话历史时一起清掉：外部内容已经不在上下文里了。CLI 和 TUI 都经 Agent.clearHistory() 走到这里。 */
+    @Override
+    public void onConversationCleared() {
+        externalContentSource.set(null);
     }
 }

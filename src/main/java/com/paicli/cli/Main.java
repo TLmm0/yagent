@@ -369,6 +369,8 @@ public class Main {
                 printStartupScreen(ui, startupScreenInfo);
             }
             boolean nextTaskUsePlanMode = false;
+            // /plan 的规划停在提问上时非空：下一条输入是回答，接着规划，而不是从头再来
+            PlanModeRunner.PendingClarification pendingPlan = null;
 
             // === TUI / CLI 分支判断 ===
             // 旧 PAICLI_TUI=true 路径仍走 Lanterna 全屏 TUI（Day 5 后由 LanternaRenderer 接管）。
@@ -431,6 +433,7 @@ public class Main {
                 if (promptInput.canceled()) {
                     if (nextTaskUsePlanMode) {
                         nextTaskUsePlanMode = false;
+                        pendingPlan = null;
                         ui.println("↩️ 已取消计划模式，下一条任务直接执行。\n");
                     }
                     continue;
@@ -468,6 +471,11 @@ public class Main {
                     case CLEAR -> {
                         reactAgent.clearHistory();
                         hitlHandler.clearApprovedAll();
+                        // 规划停在提问上时，问题已经随历史清掉，回答接不上了
+                        if (pendingPlan != null) {
+                            pendingPlan = null;
+                            nextTaskUsePlanMode = false;
+                        }
                         renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, "idle"));
                         ui.println("🗑️ 当前对话历史已清空，长期记忆保持不变\n");
                         continue;
@@ -591,6 +599,8 @@ public class Main {
                         continue;
                     }
                     case SWITCH_PLAN -> {
+                        // 重新敲 /plan 就是换个任务从头规划，之前停在提问上的那份不再接
+                        pendingPlan = null;
                         if (command.payload() == null || command.payload().isEmpty()) {
                             nextTaskUsePlanMode = true;
                             ui.println("📋 下一条任务将使用计划模式：先只读探索出计划，你批准后再执行。输入任务前按 ESC 可取消，这条任务结束后自动恢复直接执行。\n");
@@ -652,7 +662,7 @@ public class Main {
                         String payload = command.payload();
                         if ("on".equals(payload)) {
                             hitlHandler.setEnabled(true);
-                            ui.println("🔒 HITL 审批已启用：write_file / execute_command / create_project 执行前将请求人工确认\n");
+                            ui.println("🔒 HITL 审批已启用：write_file / edit_file / execute_command / create_project 执行前将请求人工确认\n");
                         } else if ("off".equals(payload)) {
                             hitlHandler.setEnabled(false);
                             hitlHandler.clearApprovedAll();
@@ -881,15 +891,22 @@ public class Main {
                 final String taskInput = input;
                 Callable<String> runTask;
                 String snapshotMode;
+                PlanModeRunner planRunner;
                 if (nextTaskUsePlanMode || command.type() == CliCommandParser.CommandType.SWITCH_PLAN) {
                     snapshotMode = "plan";
                     // 规划和执行都跑在 reactAgent 上：同一段对话、同一套安全阀，ESC 作废也是同一个 abandonInterruptedRun
-                    runTask = () -> new PlanModeRunner(
-                            reactAgent, createPlanReviewHandler(terminal, lineReader, ui), ui)
-                            .run(ExpandedInput.of(taskInput), submittedTurnInput);
+                    PlanModeRunner runner = new PlanModeRunner(
+                            reactAgent, createPlanReviewHandler(terminal, lineReader, ui), ui);
+                    // 上一次规划停在提问上：这条输入是回答，接着规划
+                    PlanModeRunner.PendingClarification resumeFrom = pendingPlan;
+                    runTask = () -> resumeFrom == null
+                            ? runner.run(ExpandedInput.of(taskInput), submittedTurnInput)
+                            : runner.resume(resumeFrom, ExpandedInput.of(taskInput), submittedTurnInput);
+                    planRunner = runner;
                 } else {
                     snapshotMode = "react";
                     runTask = () -> reactAgent.run(ExpandedInput.of(taskInput), submittedTurnInput);
+                    planRunner = null;
                 }
                 SnapshotService snapshotService = reactAgent.getToolRegistry().getSnapshotService();
                 renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, snapshotMode));
@@ -900,9 +917,14 @@ public class Main {
                 if (!"react".equals(snapshotMode)) {
                     renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, "idle"));
                 }
-                nextTaskUsePlanMode = false;
+                // 规划停在提问上时保持计划模式，等用户回答；其余情况这条任务结束就恢复直接执行
+                pendingPlan = planRunner == null ? null : planRunner.pendingClarification();
+                nextTaskUsePlanMode = pendingPlan != null;
                 if (response != null && !response.isBlank()) {
                     ui.println(response);
+                    if (pendingPlan != null) {
+                        ui.println(AnsiStyle.subtle("   直接输入回答；不想继续了就在输入前按 ESC 退出计划模式。"));
+                    }
                     ui.println();
                 }
                 printRemainingQuota(ui, llmClientRef.get());
@@ -1456,7 +1478,7 @@ public class Main {
             out.println("📝 计划已生成。");
             out.println("   - 回车：按这份计划执行");
             out.println("   - ESC：取消本次计划");
-            out.println("   - I：输入补充要求后重新规划\n");
+            out.println("   - I：输入补充要求（或回答计划里的问题）后重新规划\n");
 
             while (true) {
                 KeyReadResult keyReadResult = readSingleKeyFromTerminal(terminal);
@@ -1740,6 +1762,10 @@ public class Main {
         }
         lineReader.getWidgets().put("paicli-slash-command-hint", () -> {
             lineReader.getBuffer().write("/");
+            // 行首敲 / 就把命令列出来，不用再按 Tab；路径里的 / 不触发
+            if ("/".equals(lineReader.getBuffer().toString())) {
+                lineReader.callWidget(LineReader.LIST_CHOICES);
+            }
             return true;
         });
         Reference slashHint = new Reference("paicli-slash-command-hint");
@@ -2725,7 +2751,7 @@ public class Main {
         out.println("🛡️ 安全策略状态：");
         out.println("   项目根: " + reactAgent.getToolRegistry().getProjectPath());
         out.println("   危险工具: " + String.join(", ", ApprovalPolicy.getDangerousTools()) + "，以及所有 mcp__ 前缀工具");
-        out.println("   路径围栏: 强制限定在项目根之内（read_file / write_file / list_dir / create_project）");
+        out.println("   路径围栏: 强制限定在项目根之内（read_file / write_file / edit_file / list_dir / create_project）");
         out.println("   命令黑名单: sudo / rm -rf 全盘 / mkfs / dd of=/dev / fork bomb / curl|sh / find / / chmod 777 / / shutdown");
         out.println("   写入文件上限: 5MB");
         out.println("   命令执行上限: 60 秒，输出 8KB（截断）");

@@ -31,7 +31,7 @@ class ReadOnlyExplorerTest {
     void readOnlyToolsetExcludesSpawnAgentAndEveryWriteTool() {
         assertFalse(ReadOnlyExplorer.READ_ONLY_TOOLS.contains(ToolRegistry.SPAWN_AGENT_TOOL),
                 "子 Agent 拿到 spawn_agent 就能派生孙 Agent");
-        for (String forbidden : List.of("write_file", "execute_command", "create_project",
+        for (String forbidden : List.of("write_file", "edit_file", "execute_command", "create_project",
                 "web_search", "web_fetch", "revert_turn", "save_memory")) {
             assertFalse(ReadOnlyExplorer.READ_ONLY_TOOLS.contains(forbidden),
                     "只读子 Agent 不应拿到 " + forbidden);

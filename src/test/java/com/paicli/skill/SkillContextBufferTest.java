@@ -54,23 +54,23 @@ class SkillContextBufferTest {
     }
 
     /**
-     * 最多同时缓存三个 skill。
-     * 上限保护：skill 正文很长，不设限会挤爆上下文。
+     * 同一轮并行加载多个 skill 时一个都不能丢。
+     * 场景：模型一轮里调了 4 次 load_skill，每次都收到「已加载」；以前的 3 个上限会把第一个悄悄淘汰，
+     * 模型以为读过说明书，实际从没看到正文。
      */
     @Test
-    void capsAtThreeSkills() {
+    void keepsEverySkillLoadedInOneTurn() {
         SkillContextBuffer buffer = new SkillContextBuffer();
-        buffer.push("a", "A");
-        buffer.push("b", "B");
-        buffer.push("c", "C");
-        buffer.push("d", "D");
+        buffer.push("a", "body-a");
+        buffer.push("b", "body-b");
+        buffer.push("c", "body-c");
+        buffer.push("d", "body-d");
 
-        assertEquals(3, buffer.size());
+        assertEquals(4, buffer.size());
         String drained = buffer.drain();
-        assertFalse(drained.contains("# a"), "最旧的 skill 应被淘汰");
-        assertTrue(drained.contains("b"));
-        assertTrue(drained.contains("c"));
-        assertTrue(drained.contains("d"));
+        for (String body : new String[]{"body-a", "body-b", "body-c", "body-d"}) {
+            assertTrue(drained.contains(body), "缺少 " + body);
+        }
     }
 
     /**

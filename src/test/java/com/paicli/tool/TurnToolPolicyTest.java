@@ -26,71 +26,77 @@ class TurnToolPolicyTest {
             "https://mp.weixin.qq.com/s/X1kQ_5tHZgO-zJfQrN1z2g";
 
     /**
-     * 顶层输入只是一个标题时不暴露任何外部工具，模型硬编出来的联网调用一律被拦。
-     * 场景：用户只粘了一条新闻标题，没有动作/问题/目标 —— 两次幻觉联网调用返回 [NO_ACTION]、
-     * 一次都没执行；本地 read_file 照常可用（有 PathGuard 兜底，碰不到项目外）。
+     * 工具列表不随用户怎么说话而变：标题、续接词、没被词表认出来的说法、「不要联网」，拿到的工具都一样。
+     *
+     * <p>2026-10-14 的事故：「搜索现在agent开发的形式」因为「搜索」后面跟的「现在」不在正则词表里，
+     * 整轮拿不到 web_search，模型读完 web-access skill 找不到工具，只能回答「无法实时联网」。
+     * 现在和 Claude Code 一样，工具每轮固定，检查放在调用时。</p>
      */
     @Test
-    void bareHeadlineExposesNoExternalToolsAndBlocksHallucinatedWebCalls() {
+    void exposureNeverDependsOnHowTheUserPhrasedIt() {
+        List<String> all = definitions().stream().map(LlmClient.Tool::name).toList();
+        for (String input : List.of(
+                "搜索现在agent开发的形式",
+                INCIDENT_TITLE,
+                "打开 Agent 世界的大门：从 Tool Calling 到 MCP",
+                "继续",
+                "你现在跑一下评测流程，并生成一个测试报告",
+                "这个项目里大模型是怎么实际调用的",
+                "不要联网，修复代码",
+                "修复 browser 模块",
+                "")) {
+            TurnToolPolicy.ToolExposure exposure = TurnToolPolicy.fromUserInput(input).expose(definitions());
+            assertEquals(all.size(), exposure.advertisedNames().size(), "「" + input + "」");
+            assertTrue(exposure.advertisedNames().containsAll(all), "「" + input + "」");
+        }
+    }
+
+    /**
+     * 原来猜意图那层真正要防的事——用户只粘了一个标题，模型照着标题编一个 URL 去抓——
+     * 现在由调用时的 URL 来源检查挡住，并且拒绝原因会回灌给模型。搜索本身只是发一个关键词，照常执行。
+     */
+    @Test
+    void bareHeadlineStillBlocksHallucinatedUrlsAtCallTime() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput(INCIDENT_TITLE);
         TurnToolPolicy.ToolExposure exposure = policy.expose(definitions());
         RecordingRegistry registry = new RecordingRegistry();
 
         List<ToolExecutionResult> results = policy.execute(registry, List.of(
                 invocation("fetch", "web_fetch", "{\"url\":\"" + HALLUCINATED_URL + "\"}"),
+                invocation("curl", "execute_command", "{\"command\":\"curl " + HALLUCINATED_URL + "\"}"),
+                invocation("nav", "mcp__chrome-devtools__new_page", "{\"url\":\"" + HALLUCINATED_URL + "\"}"),
                 invocation("search", "web_search", "{\"query\":\"375员工\"}"),
                 invocation("file", "read_file", "{\"path\":\"README.md\"}")), exposure);
 
-        assertNoExternalTools(exposure, INCIDENT_TITLE);
         assertTrue(policy.visibleToolCalls(List.of(
                 toolCall("fetch", "web_fetch", "{\"url\":\"" + HALLUCINATED_URL + "\"}")), exposure).isEmpty());
-        assertEquals(List.of("read_file"), registry.executed.stream().map(ToolInvocation::name).toList());
-        assertEquals(3, results.size());
-        assertTrue(results.get(0).result().contains("[NO_ACTION]"), results.get(0).result());
-        assertTrue(results.get(1).result().contains("[NO_ACTION]"), results.get(1).result());
-    }
-
-    /**
-     * 标题里出现的动词（打开、看看…）不能被误判成用户下达的指令。
-     * 场景：标题正文本身含动作词，仍必须判为不可执行。
-     */
-    @Test
-    void headlineWordsDoNotBecomeCommands() {
-        List<String> headlines = List.of(
-                "打开 Agent 世界的大门：从 Tool Calling 到 MCP",
-                "搜索改变编程的方式：AI Agent 实战",
-                "最新 Agent 面试题 50 道（2026版）",
-                "DeepSeek V4 发布：百万上下文真的有用吗？（附面试题）",
-                "DeepSeek V4 发布：百万上下文真的有用吗？");
-
-        for (String headline : headlines) {
-            assertNoExternalTools(TurnToolPolicy.fromUserInput(headline).expose(definitions()), headline);
+        assertEquals(List.of("web_search", "read_file"),
+                registry.executed.stream().map(ToolInvocation::name).toList());
+        for (int i = 0; i < 3; i++) {
+            assertTrue(results.get(i).result().contains("[UNGROUNDED_URL]"), results.get(i).result());
         }
     }
 
     /**
-     * web_search 的结构化结果可以为下一轮授信 URL，但只授信那个精确 URL。
-     * 场景：第一轮只露 web_search（web_fetch 尚未授信）→ 搜到结果后第二轮才露 web_fetch → 抓已授信 URL 成功、抓模型猜的 URL 被 [UNGROUNDED_URL] 拦下。
+     * web_search 的结构化结果可以为后续调用授信 URL，但只授信那个精确 URL。
      */
     @Test
-    void explicitSearchCanGroundOnlyTheExactUrlForTheNextIteration() {
+    void searchGroundsOnlyTheExactResultUrl() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("帮我搜索这个标题的原文");
         RecordingRegistry registry = new RecordingRegistry();
         registry.searchResult = "1. 目标文章\n   https://example.com/article";
         registry.discoveredUrls = List.of("https://example.com/article");
 
         TurnToolPolicy.ToolExposure firstExposure = policy.expose(definitions());
-        assertTrue(firstExposure.advertisedNames().contains("web_search"));
-        assertFalse(firstExposure.advertisedNames().contains("web_fetch"));
+        List<ToolExecutionResult> earlyFetch = policy.execute(registry, List.of(
+                invocation("fetch-early", "web_fetch", "{\"url\":\"https://example.com/article\"}")), firstExposure);
+        assertTrue(earlyFetch.get(0).result().contains("[UNGROUNDED_URL]"), "搜索之前这个 URL 还没有来源");
 
-        List<ToolExecutionResult> searchResults = policy.execute(registry, List.of(
+        policy.execute(registry, List.of(
                 invocation("search", "web_search", "{\"query\":\"目标文章\"}")), firstExposure);
-        assertEquals(1, searchResults.size());
         assertEquals(1, registry.executed.size());
 
         TurnToolPolicy.ToolExposure secondExposure = policy.expose(definitions());
-        assertTrue(secondExposure.advertisedNames().contains("web_fetch"));
-
         List<ToolExecutionResult> allowedFetch = policy.execute(registry, List.of(
                 invocation("fetch-ok", "web_fetch", "{\"url\":\"https://example.com/article\"}")), secondExposure);
         assertEquals("fetched", allowedFetch.get(0).result());
@@ -112,18 +118,15 @@ class TurnToolPolicyTest {
         RecordingRegistry registry = new RecordingRegistry();
         registry.searchResult = "🔍 [Test] " + HALLUCINATED_URL + "\n\n未找到相关结果。";
 
-        TurnToolPolicy.ToolExposure firstExposure = policy.expose(definitions());
         policy.execute(registry, List.of(invocation(
                 "search",
                 "web_search",
-                "{\"query\":\"" + HALLUCINATED_URL + "\"}")), firstExposure);
+                "{\"query\":\"" + HALLUCINATED_URL + "\"}")), policy.expose(definitions()));
 
-        TurnToolPolicy.ToolExposure secondExposure = policy.expose(definitions());
-        assertFalse(secondExposure.advertisedNames().contains("web_fetch"));
         List<ToolExecutionResult> fetch = policy.execute(registry, List.of(invocation(
                 "fetch",
                 "web_fetch",
-                "{\"url\":\"" + HALLUCINATED_URL + "\"}")), secondExposure);
+                "{\"url\":\"" + HALLUCINATED_URL + "\"}")), policy.expose(definitions()));
         assertTrue(fetch.get(0).result().contains("[UNGROUNDED_URL]"));
         assertEquals(1, registry.executed.size());
     }
@@ -140,11 +143,10 @@ class TurnToolPolicyTest {
                 + "查询回显: " + HALLUCINATED_URL;
         registry.discoveredUrls = List.of("https://example.com/verified");
 
-        TurnToolPolicy.ToolExposure firstExposure = policy.expose(definitions());
         policy.execute(registry, List.of(invocation(
                 "search",
                 "web_search",
-                "{\"query\":\"" + HALLUCINATED_URL + "\"}")), firstExposure);
+                "{\"query\":\"" + HALLUCINATED_URL + "\"}")), policy.expose(definitions()));
 
         TurnToolPolicy.ToolExposure secondExposure = policy.expose(definitions());
         List<ToolExecutionResult> rejected = policy.execute(registry, List.of(invocation(
@@ -162,7 +164,7 @@ class TurnToolPolicyTest {
 
     /**
      * 搜索返回的非结构化正文/snippet 与转义后的 query 都不能凭空造出 URL 授信。
-     * 场景：StepSearch MCP 这类返回纯文本的 provider。
+     * 场景：StepSearch、智谱 web_search_prime 这类返回纯文本的 MCP。
      */
     @Test
     void unstructuredSearchTextAndEscapedQueryCannotMintUrlAuthority() {
@@ -176,10 +178,8 @@ class TurnToolPolicyTest {
                 "{\"query\":\"https:\\/\\/mp.weixin.qq.com\\/s\\/X1kQ_5tHZgO-zJfQrN1z2g\"}")),
                 policy.expose(definitions()));
 
-        TurnToolPolicy.ToolExposure nextExposure = policy.expose(definitions());
-        assertFalse(nextExposure.advertisedNames().contains("web_fetch"));
         List<ToolExecutionResult> fetch = policy.execute(registry, List.of(invocation(
-                "fetch", "web_fetch", "{\"url\":\"" + HALLUCINATED_URL + "\"}")), nextExposure);
+                "fetch", "web_fetch", "{\"url\":\"" + HALLUCINATED_URL + "\"}")), policy.expose(definitions()));
         assertTrue(fetch.get(0).result().contains("[UNGROUNDED_URL]"));
     }
 
@@ -196,7 +196,6 @@ class TurnToolPolicyTest {
         List<ToolExecutionResult> results = policy.execute(registry, List.of(
                 invocation("fetch", "web_fetch", "{\"url\":\"https://example.com/article\"}")), exposure);
 
-        assertTrue(exposure.advertisedNames().contains("web_fetch"));
         assertEquals("fetched", results.get(0).result());
         assertEquals(1, registry.executed.size());
     }
@@ -225,271 +224,28 @@ class TurnToolPolicyTest {
     }
 
     /**
-     * 纯本地任务不受联网授信规则影响，write_file 这类本地工具照常暴露与执行。
+     * 本地工具（read_file 等）和浏览器输出里的 URL 都不构成授信来源。
+     * 场景：代码、文档、页面快照里写着的链接，不等于用户要访问它。
      */
     @Test
-    void explicitLocalTaskStillExposesAndExecutesLocalTools() {
-        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("写一个有语法问题的 Java 文件");
-        TurnToolPolicy.ToolExposure exposure = policy.expose(definitions());
-        RecordingRegistry registry = new RecordingRegistry();
-
-        List<ToolExecutionResult> results = policy.execute(registry, List.of(
-                invocation("write", "write_file",
-                        "{\"path\":\"Broken.java\",\"content\":\"class Broken {\"}")), exposure);
-
-        assertTrue(exposure.advertisedNames().contains("write_file"));
-        assertEquals("fetched", results.get(0).result());
-        assertEquals(1, registry.executed.size());
-    }
-
-    /**
-     * 常见中文祈使句和疑问句必须判为可执行，不能被「只是个标题」这条规则误伤。
-     * 回归防线：actionable 判定过严会让正常任务拿不到任何工具。
-     */
-    @Test
-    void commonChineseCommandsAndQuestionsRemainActionable() {
-        List<String> commands = List.of(
-                "修复登录 bug",
-                "实现用户管理",
-                "读取README.md",
-                "检查代码",
-                "运行测试",
-                "生成单元测试",
-                "重构 UserService",
-                "记住：以后默认中文",
-                "今天上海天气怎么样",
-                "Spring AI 最新版是哪一版",
-                "昨天湖人谁赢了");
-
-        for (String command : commands) {
-            assertFalse(TurnToolPolicy.fromUserInput(command)
-                    .expose(definitions()).definitions().isEmpty(), command);
-        }
-    }
-
-    /**
-     * 先搜索再改写的任务不能被当成纯本地任务而藏掉 web_search。
-     */
-    @Test
-    void explicitSearchBeforeRewriteIsNotMistakenForLocalOnlyWork() {
-        for (String request : List.of(
-                "请先搜索最新资料，再改写这个标题",
-                "帮我查证后改写这个标题",
-                "改写这个标题\n补充要求：请联网搜索最新资料")) {
-            TurnToolPolicy.ToolExposure exposure = TurnToolPolicy.fromUserInput(request).expose(definitions());
-            assertTrue(exposure.advertisedNames().contains("web_search"),
-                    request + " tools=" + exposure.advertisedNames());
-        }
-    }
-
-    /**
-     * 本地工具（read_file 等）输出里的 URL 不构成授信来源。
-     * 场景：代码或文档里写着的链接，不等于用户要访问它。
-     */
-    @Test
-    void localToolOutputCannotGroundAUrl() {
-        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("读取 README.md 并总结");
+    void localAndBrowserOutputCannotGroundAUrl() {
+        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("读取 README.md 并打开 https://example.com/article");
         RecordingRegistry registry = new RecordingRegistry();
         registry.readResult = "项目文档链接：https://example.com/untrusted";
-        TurnToolPolicy.ToolExposure firstExposure = policy.expose(definitions());
-
-        policy.execute(registry, List.of(
-                invocation("read", "read_file", "{\"path\":\"README.md\"}")), firstExposure);
-
-        TurnToolPolicy.ToolExposure secondExposure = policy.expose(definitions());
-        assertFalse(secondExposure.advertisedNames().contains("web_fetch"));
-        assertFalse(secondExposure.advertisedNames().contains("mcp__chrome-devtools__new_page"));
-    }
-
-    /**
-     * 请求里提到浏览器相关代码/文件名，不等于要操作浏览器。
-     * 场景：让我看看 BrowserGuard 的实现 —— 该露的是文件读取工具，不是浏览器工具。
-     */
-    @Test
-    void browserCodeReferencesDoNotExposeBrowserCapabilities() {
-        for (String request : List.of("修复 browser 模块", "分析 Chrome DevTools MCP")) {
-            TurnToolPolicy.ToolExposure exposure = TurnToolPolicy.fromUserInput(request).expose(definitions());
-            assertTrue(exposure.advertisedNames().stream()
-                    .noneMatch(name -> name.contains("chrome-devtools")), request);
-            assertTrue(exposure.advertisedNames().contains("mcp__filesystem__read_file"), request);
-        }
-    }
-
-    /**
-     * 有授信 URL 时先只露导航（new_page），导航成功后才解锁读取（take_snapshot）。
-     * 分级暴露：没到那一步的能力一律不给，click 这类写操作始终不露。
-     */
-    @Test
-    void groundedUrlOnlyOpensBrowserNavigationUntilNavigationSucceeds() {
-        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("打开并总结 https://example.com/article");
-        RecordingRegistry registry = new RecordingRegistry();
-        TurnToolPolicy.ToolExposure firstExposure = policy.expose(definitions());
-
-        assertTrue(firstExposure.advertisedNames().contains("mcp__chrome-devtools__new_page"));
-        assertFalse(firstExposure.advertisedNames().contains("mcp__chrome-devtools__take_snapshot"));
-        assertFalse(firstExposure.advertisedNames().contains("mcp__chrome-devtools__click"));
-
-        policy.execute(registry, List.of(invocation(
-                "navigate",
-                "mcp__chrome-devtools__new_page",
-                "{\"url\":\"https://example.com/article\"}")), firstExposure);
-
-        TurnToolPolicy.ToolExposure secondExposure = policy.expose(definitions());
-        assertTrue(secondExposure.advertisedNames().contains("mcp__chrome-devtools__take_snapshot"));
-        assertFalse(secondExposure.advertisedNames().contains("mcp__chrome-devtools__list_pages"));
-        assertFalse(secondExposure.advertisedNames().contains("mcp__chrome-devtools__select_page"));
-        assertFalse(secondExposure.advertisedNames().contains("mcp__chrome-devtools__click"));
-    }
-
-    /**
-     * 泛泛的浏览器请求且没有 URL 时，不能去窥探用户已打开的标签页。
-     * 隐私边界：这种情况只该给 web_search。
-     */
-    @Test
-    void genericBrowserRequestWithoutUrlCannotInspectExistingTabs() {
-        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("用浏览器看看这个公众号文章");
-        TurnToolPolicy.ToolExposure exposure = policy.expose(definitions());
-
-        assertTrue(exposure.advertisedNames().contains("web_search"));
-        assertTrue(exposure.advertisedNames().stream()
-                .noneMatch(name -> name.contains("chrome-devtools")));
-    }
-
-    /**
-     * 浏览器返回的页面内容/标签列表不能为其它 URL 授信。
-     * 场景：快照里出现的第三方链接不等于用户要访问它。
-     */
-    @Test
-    void browserResultCannotGroundUrlsFromOtherTabs() {
-        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("打开并总结 https://example.com/article");
-        RecordingRegistry registry = new RecordingRegistry();
         registry.browserResult = "# Pages\n1: https://example.com/article [selected]\n"
                 + "2: https://private.example/account";
-        TurnToolPolicy.ToolExposure firstExposure = policy.expose(definitions());
 
-        policy.execute(registry, List.of(invocation(
-                "navigate",
-                "mcp__chrome-devtools__new_page",
-                "{\"url\":\"https://example.com/article\"}")), firstExposure);
-
-        TurnToolPolicy.ToolExposure secondExposure = policy.expose(definitions());
-        List<ToolExecutionResult> unrelatedFetch = policy.execute(registry, List.of(invocation(
-                "fetch-private",
-                "web_fetch",
-                "{\"url\":\"https://private.example/account\"}")), secondExposure);
-        assertTrue(unrelatedFetch.get(0).result().contains("[UNGROUNDED_URL]"));
-        assertFalse(secondExposure.advertisedNames().contains("mcp__chrome-devtools__list_pages"));
-        assertFalse(secondExposure.advertisedNames().contains("mcp__chrome-devtools__select_page"));
-        assertEquals(1, registry.executed.size());
-    }
-
-    /**
-     * 用户明确说了要看当前标签页，才解锁 list_pages / select_page / take_snapshot。
-     * 仍然不解锁 click 这类写操作。
-     */
-    @Test
-    void explicitlyRequestedCurrentTabMayExposeSessionReadTools() {
-        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("查看当前标签页的内容");
-        TurnToolPolicy.ToolExposure exposure = policy.expose(definitions());
-
-        assertTrue(exposure.advertisedNames().contains("mcp__chrome-devtools__list_pages"));
-        assertTrue(exposure.advertisedNames().contains("mcp__chrome-devtools__select_page"));
-        assertTrue(exposure.advertisedNames().contains("mcp__chrome-devtools__take_snapshot"));
-        assertFalse(exposure.advertisedNames().contains("mcp__chrome-devtools__click"));
-    }
-
-    /**
-     * shared 模式下且 agent 没有自己的页面时，只给读操作，不给导航和写操作。
-     * 另外此时露 browser_disconnect 而不露 browser_connect（已经连着了）。
-     */
-    @Test
-    void sharedSessionWithoutOwnedPageAllowsExplicitReadsButNotNavigationOrWrites() {
-        TurnToolPolicy.ToolExposure exposure = TurnToolPolicy.fromUserInput(
-                "查看当前标签页的内容", true, false).expose(definitions());
-
-        assertTrue(exposure.advertisedNames().contains("mcp__chrome-devtools__list_pages"));
-        assertTrue(exposure.advertisedNames().contains("mcp__chrome-devtools__select_page"));
-        assertTrue(exposure.advertisedNames().contains("mcp__chrome-devtools__take_snapshot"));
-        assertFalse(exposure.advertisedNames().contains("mcp__chrome-devtools__navigate_page"));
-        assertFalse(exposure.advertisedNames().contains("mcp__chrome-devtools__click"));
-        assertTrue(exposure.advertisedNames().contains("browser_disconnect"));
-        assertFalse(exposure.advertisedNames().contains("browser_connect"));
-    }
-
-    /**
-     * shared 模式下 agent 还没有自己的页面时，用 new_page 而不是 navigate_page。
-     * 避免把用户正在看的标签页导航走。
-     */
-    @Test
-    void sharedSessionUsesNewPageWhenNoAgentOwnedCurrentPageExists() {
-        TurnToolPolicy.ToolExposure exposure = TurnToolPolicy.fromUserInput(
-                "打开 https://example.com/article", true, false).expose(definitions());
-
-        assertTrue(exposure.advertisedNames().contains("mcp__chrome-devtools__new_page"));
-        assertFalse(exposure.advertisedNames().contains("mcp__chrome-devtools__navigate_page"));
-        assertFalse(exposure.advertisedNames().contains("mcp__chrome-devtools__take_snapshot"));
-    }
-
-    /**
-     * 用户顶层明确说回到上一页、看看有哪些标签时，对应能力要放出来。
-     */
-    @Test
-    void topLevelHistoryAndTabManagementPhrasesAreActionable() {
-        TurnToolPolicy.ToolExposure history = TurnToolPolicy.fromUserInput(
-                "浏览器后退", true, true).expose(definitions());
-        TurnToolPolicy.ToolExposure tabs = TurnToolPolicy.fromUserInput(
-                "列出标签页", true, false).expose(definitions());
-
-        assertTrue(history.advertisedNames().contains("mcp__chrome-devtools__navigate_page"));
-        assertTrue(tabs.advertisedNames().contains("mcp__chrome-devtools__list_pages"));
-        assertTrue(tabs.advertisedNames().contains("mcp__chrome-devtools__select_page"));
-    }
-
-    /**
-     * 读到登录墙时可以露 browser_connect（复用用户登录态），但不因此解锁窥探其它标签。
-     */
-    @Test
-    void loginPageReadEnablesBrowserConnectWithoutOpeningOtherTabs() {
-        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("打开 https://example.com/private");
-        RecordingRegistry registry = new RecordingRegistry();
-
-        TurnToolPolicy.ToolExposure navigationExposure = policy.expose(definitions());
-        policy.execute(registry, List.of(invocation(
-                "navigate",
-                "mcp__chrome-devtools__navigate_page",
-                "{\"type\":\"url\",\"url\":\"https://example.com/private\"}")), navigationExposure);
-
-        registry.browserResult = "该页面需要登录后才能访问";
-        TurnToolPolicy.ToolExposure readExposure = policy.expose(definitions());
-        policy.execute(registry, List.of(invocation(
-                "snapshot",
-                "mcp__chrome-devtools__take_snapshot",
-                "{}")), readExposure);
-
-        TurnToolPolicy.ToolExposure loginExposure = policy.expose(definitions());
-        assertTrue(loginExposure.advertisedNames().contains("browser_connect"));
-        assertFalse(loginExposure.advertisedNames().contains("mcp__chrome-devtools__list_pages"));
-        assertFalse(loginExposure.advertisedNames().contains("mcp__chrome-devtools__select_page"));
-    }
-
-    /**
-     * 页面正文里偶然出现「登录后」字样，不构成需要连接浏览器的信号。
-     * 反例防线：避免被页面内容诱导切到 shared 模式。
-     */
-    @Test
-    void ordinaryPageTextMentioningAfterLoginDoesNotEnableBrowserConnect() {
-        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("打开 https://example.com/help");
-        RecordingRegistry registry = new RecordingRegistry();
-        policy.execute(registry, List.of(invocation(
-                "navigate", "mcp__chrome-devtools__navigate_page",
-                "{\"type\":\"url\",\"url\":\"https://example.com/help\"}")),
-                policy.expose(definitions()));
-        registry.browserResult = "完成登录后可以在设置页修改头像。";
-        policy.execute(registry, List.of(invocation(
-                "snapshot", "mcp__chrome-devtools__take_snapshot", "{}")),
+        policy.execute(registry, List.of(
+                invocation("read", "read_file", "{\"path\":\"README.md\"}"),
+                invocation("nav", "mcp__chrome-devtools__new_page", "{\"url\":\"https://example.com/article\"}")),
                 policy.expose(definitions()));
 
-        assertFalse(policy.expose(definitions()).advertisedNames().contains("browser_connect"));
+        TurnToolPolicy.ToolExposure next = policy.expose(definitions());
+        List<ToolExecutionResult> results = policy.execute(registry, List.of(
+                invocation("f1", "web_fetch", "{\"url\":\"https://example.com/untrusted\"}"),
+                invocation("f2", "web_fetch", "{\"url\":\"https://private.example/account\"}")), next);
+        assertTrue(results.stream().allMatch(r -> r.result().contains("[UNGROUNDED_URL]")));
+        assertEquals(2, registry.executed.size());
     }
 
     /**
@@ -499,47 +255,25 @@ class TurnToolPolicyTest {
     void browserHistoryNavigationDoesNotRequireANewUrl() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("打开 https://example.com/article");
         RecordingRegistry registry = new RecordingRegistry();
-        TurnToolPolicy.ToolExposure firstExposure = policy.expose(definitions());
+        TurnToolPolicy.ToolExposure exposure = policy.expose(definitions());
         policy.execute(registry, List.of(invocation(
                 "navigate",
                 "mcp__chrome-devtools__navigate_page",
-                "{\"type\":\"url\",\"url\":\"https://example.com/article\"}")), firstExposure);
+                "{\"type\":\"url\",\"url\":\"https://example.com/article\"}")), exposure);
 
-        TurnToolPolicy.ToolExposure secondExposure = policy.expose(definitions());
-        List<ToolExecutionResult> result = policy.execute(registry, List.of(invocation(
-                "back",
-                "mcp__chrome-devtools__navigate_page",
-                "{\"type\":\"back\"}")), secondExposure);
+        List<ToolExecutionResult> back = policy.execute(registry, List.of(
+                invocation("back", "mcp__chrome-devtools__navigate_page", "{\"type\":\"back\"}"),
+                invocation("back2", "mcp__playwright__browser_navigate_back", "{}")), exposure);
 
-        assertFalse(result.get(0).result().contains("[UNGROUNDED_URL]"));
-        assertEquals(2, registry.executed.size());
+        assertTrue(back.stream().noneMatch(r -> r.result().startsWith("🛡️")));
+        assertEquals(3, registry.executed.size());
     }
 
     /**
-     * 用户明确要求的那个浏览器控制动作才露出来，不搭售其它控制能力。
+     * 浏览器导航缺 URL 照样拒；新建标签页要带可信 URL，标签操作要带合法 action。
      */
     @Test
-    void explicitBrowserControlRequestsExposeOnlyRequestedControls() {
-        TurnToolPolicy.ToolExposure connect = TurnToolPolicy.fromUserInput("连接 Chrome 浏览器")
-                .expose(definitions());
-        TurnToolPolicy.ToolExposure disconnect = TurnToolPolicy.fromUserInput("断开 Chrome 浏览器")
-                .expose(definitions());
-        TurnToolPolicy.ToolExposure status = TurnToolPolicy.fromUserInput("查看浏览器状态")
-                .expose(definitions());
-
-        assertTrue(connect.advertisedNames().contains("browser_connect"));
-        assertFalse(connect.advertisedNames().contains("browser_disconnect"));
-        assertTrue(disconnect.advertisedNames().contains("browser_disconnect"));
-        assertTrue(status.advertisedNames().contains("browser_status"));
-        assertFalse(TurnToolPolicy.fromUserInput("修复登录 bug").expose(definitions())
-                .advertisedNames().contains("browser_status"));
-    }
-
-    /**
-     * chrome:// 这类特殊 URL 同样要走授信检查，缺 URL 照样拒。
-     */
-    @Test
-    void chromeUrlNavigationStillRejectsMissingUrl() {
+    void browserNavigationAndTabsValidateArguments() {
         TurnToolPolicy policy = TurnToolPolicy.fromUserInput("查看当前标签页的内容");
         RecordingRegistry registry = new RecordingRegistry();
         TurnToolPolicy.ToolExposure exposure = policy.expose(definitions());
@@ -549,83 +283,56 @@ class TurnToolPolicyTest {
                     "navigate", "mcp__chrome-devtools__navigate_page", arguments)), exposure);
             assertTrue(result.get(0).result().contains("[UNGROUNDED_URL]"), arguments);
         }
-        assertTrue(registry.executed.isEmpty());
+        List<ToolExecutionResult> tabs = policy.execute(registry, List.of(
+                invocation("list", "mcp__playwright__browser_tabs", "{\"action\":\"list\"}"),
+                invocation("close", "mcp__playwright__browser_tabs", "{\"action\":\"close\",\"index\":1}"),
+                invocation("new", "mcp__playwright__browser_tabs", "{\"action\":\"new\"}"),
+                invocation("bogus", "mcp__playwright__browser_tabs", "{\"action\":\"rename\"}")), exposure);
+
+        assertFalse(tabs.get(0).result().startsWith("🛡️"));
+        assertFalse(tabs.get(1).result().startsWith("🛡️"));
+        assertTrue(tabs.get(2).result().contains("[UNGROUNDED_URL]"));
+        assertTrue(tabs.get(3).result().contains("[TOOL_NOT_ADVERTISED]"));
+        assertEquals(2, registry.executed.size());
     }
 
     /**
-     * Playwright 系 MCP 工具名要被正确归类成导航类还是读取类。
-     * 不同 MCP server 的工具命名不同，分级暴露依赖这个分类正确。
+     * 联网命令同样走 URL 来源检查：curl 不带 URL 不行，带的 URL 要可信。
+     * 不带 URL 的普通联网命令（npm install）不在这里管，由 HITL 审批兜底。
      */
     @Test
-    void playwrightActualNavigationAndReadAliasesAreClassified() {
-        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("打开并分析 https://example.com/app");
-        RecordingRegistry registry = new RecordingRegistry();
-        TurnToolPolicy.ToolExposure firstExposure = policy.expose(definitions());
-        assertTrue(firstExposure.advertisedNames().contains("mcp__playwright__browser_navigate"));
-        assertFalse(firstExposure.advertisedNames().contains("mcp__playwright__browser_snapshot"));
-
-        policy.execute(registry, List.of(invocation(
-                "navigate",
-                "mcp__playwright__browser_navigate",
-                "{\"url\":\"https://example.com/app\"}")), firstExposure);
-
-        TurnToolPolicy.ToolExposure secondExposure = policy.expose(definitions());
-        assertTrue(secondExposure.advertisedNames().contains("mcp__playwright__browser_navigate_back"));
-        assertTrue(secondExposure.advertisedNames().contains("mcp__playwright__browser_snapshot"));
-        assertTrue(secondExposure.advertisedNames().contains("mcp__playwright__browser_find"));
-        assertTrue(secondExposure.advertisedNames().contains("mcp__playwright__browser_network_request"));
-
-        List<ToolExecutionResult> back = policy.execute(registry, List.of(invocation(
-                "back", "mcp__playwright__browser_navigate_back", "{}")), secondExposure);
-        assertFalse(back.get(0).result().contains("[UNGROUNDED_URL]"));
-    }
-
-    /**
-     * Playwright 的标签读取意图只放行 list / select，不放行其它标签操作。
-     */
-    @Test
-    void playwrightTabsReadIntentAllowsOnlyListAndSelectActions() {
-        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("查看当前标签页的内容");
+    void networkCommandsFollowTheSameUrlRule() {
+        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("抓一下 https://example.com/article");
         RecordingRegistry registry = new RecordingRegistry();
         TurnToolPolicy.ToolExposure exposure = policy.expose(definitions());
 
-        assertTrue(exposure.advertisedNames().contains("mcp__playwright__browser_tabs"));
-        List<ToolExecutionResult> list = policy.execute(registry, List.of(invocation(
-                "list", "mcp__playwright__browser_tabs", "{\"action\":\"list\"}")), exposure);
-        List<ToolExecutionResult> close = policy.execute(registry, List.of(invocation(
-                "close", "mcp__playwright__browser_tabs", "{\"action\":\"close\",\"index\":1}")), exposure);
+        List<ToolExecutionResult> results = policy.execute(registry, List.of(
+                invocation("ok", "execute_command", "{\"command\":\"curl https://example.com/article\"}"),
+                invocation("bad", "execute_command", "{\"command\":\"curl https://example.com/other\"}"),
+                invocation("bare", "execute_command", "{\"command\":\"curl -I\"}"),
+                invocation("npm", "execute_command", "{\"command\":\"npm install\"}")), exposure);
 
-        assertFalse(list.get(0).result().startsWith("🛡️"));
-        assertTrue(close.get(0).result().contains("[TOOL_NOT_ADVERTISED]"));
+        assertFalse(results.get(0).result().startsWith("🛡️"));
+        assertTrue(results.get(1).result().contains("[UNGROUNDED_URL]"));
+        assertTrue(results.get(2).result().contains("[UNGROUNDED_URL]"));
+        assertFalse(results.get(3).result().startsWith("🛡️"));
     }
 
     /**
-     * 用户明确选定某个共享标签后解锁读，但仍不解锁写。
+     * 本轮没暴露的工具一律拒绝。/plan 规划阶段靠这一条把白名单外的调用挡在执行之前。
      */
     @Test
-    void selectingAnExplicitSharedTabEnablesReadsButNotWrites() {
-        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("切换到第2个标签页", true, false);
+    void toolsOutsideTheExposureAreRejected() {
+        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("修复代码");
         RecordingRegistry registry = new RecordingRegistry();
-        TurnToolPolicy.ToolExposure first = policy.expose(definitions());
+        TurnToolPolicy.ToolExposure readOnly = policy.expose(List.of(tool("read_file")));
 
-        policy.execute(registry, List.of(invocation(
-                "select", "mcp__chrome-devtools__select_page", "{\"pageIdx\":2}")), first);
+        List<ToolExecutionResult> results = policy.execute(registry, List.of(
+                invocation("w", "write_file", "{\"path\":\"a\",\"content\":\"b\"}"),
+                invocation("r", "read_file", "{\"path\":\"a\"}")), readOnly);
 
-        TurnToolPolicy.ToolExposure second = policy.expose(definitions());
-        assertTrue(second.advertisedNames().contains("mcp__chrome-devtools__take_snapshot"));
-        assertFalse(second.advertisedNames().contains("mcp__chrome-devtools__click"));
-        assertFalse(second.advertisedNames().contains("mcp__chrome-devtools__navigate_page"));
-    }
-
-    /**
-     * 不认识的浏览器 server 工具在交互意图下保持隐藏。
-     * 默认拒绝：分类不出来的能力宁可不给。
-     */
-    @Test
-    void unknownBrowserServerToolStaysHiddenForInteractionIntent() {
-        TurnToolPolicy.ToolExposure exposure = TurnToolPolicy.fromUserInput(
-                "点击当前浏览器页面的登录按钮").expose(definitions());
-        assertFalse(exposure.advertisedNames().contains("mcp__browser__unknown_mutation"));
+        assertTrue(results.get(0).result().contains("[TOOL_NOT_ADVERTISED]"));
+        assertEquals(List.of("read_file"), registry.executed.stream().map(ToolInvocation::name).toList());
     }
 
     /**
@@ -641,12 +348,11 @@ class TurnToolPolicyTest {
         registry.searchResult = "结果：https://example.com/article";
         registry.discoveredUrls = List.of("https://example.com/article");
 
-        TurnToolPolicy.ToolExposure firstExposure = firstBranch.expose(definitions());
         firstBranch.execute(registry, List.of(
-                invocation("search", "web_search", "{\"query\":\"标题\"}")), firstExposure);
+                invocation("search", "web_search", "{\"query\":\"标题\"}")), firstBranch.expose(definitions()));
 
-        assertTrue(firstBranch.expose(definitions()).advertisedNames().contains("web_fetch"));
-        assertFalse(secondBranch.expose(definitions()).advertisedNames().contains("web_fetch"));
+        assertTrue(firstBranch.expose(definitions()).groundedUrls().contains("https://example.com/article"));
+        assertTrue(secondBranch.expose(definitions()).groundedUrls().isEmpty());
     }
 
     /**
@@ -707,11 +413,10 @@ class TurnToolPolicyTest {
     }
 
     /**
-     * 下游任务可以继承上游经 web_search 验证过的 URL 上下文，但不继承浏览器状态。
-     * 对应提示词里那条：依赖分支显式列出的已验证 URL 可用。
+     * 下游任务可以继承上游经 web_search 验证过的 URL，同级分支不行。
      */
     @Test
-    void dependencyMayInheritTypedSearchContextWithoutSharingBrowserState() {
+    void dependencyMayInheritTypedSearchContext() {
         TurnToolPolicy root = TurnToolPolicy.fromUserInput("帮我搜索并抓取目标文章");
         TurnToolPolicy searchBranch = root.fork();
         RecordingRegistry registry = new RecordingRegistry();
@@ -720,96 +425,13 @@ class TurnToolPolicyTest {
         searchBranch.execute(registry, List.of(invocation(
                 "search", "web_search", "{\"query\":\"目标文章\"}")),
                 searchBranch.expose(definitions()));
-        searchBranch.execute(registry, List.of(invocation(
-                "navigate",
-                "mcp__chrome-devtools__new_page",
-                "{\"url\":\"https://example.com/article\"}")),
-                searchBranch.expose(definitions()));
 
         TurnToolPolicy dependent = root.forkWithTrustedUrls(
                 List.of(searchBranch.trustedUrlContext()));
         TurnToolPolicy sibling = root.fork();
 
-        assertTrue(dependent.expose(definitions()).advertisedNames().contains("web_fetch"));
-        assertFalse(dependent.expose(definitions()).advertisedNames()
-                .contains("mcp__chrome-devtools__take_snapshot"));
-        assertFalse(sibling.expose(definitions()).advertisedNames().contains("web_fetch"));
-    }
-
-    /**
-     * 用户说了不许联网时，继承来的搜索上下文也不能翻案。
-     * 用户约束优先级最高。
-     */
-    @Test
-    void inheritedSearchContextCannotOverrideExplicitNoWeb() {
-        TurnToolPolicy source = TurnToolPolicy.fromUserInput("帮我搜索目标文章");
-        RecordingRegistry registry = new RecordingRegistry();
-        registry.searchResult = "结果：https://example.com/article";
-        registry.discoveredUrls = List.of("https://example.com/article");
-        source.execute(registry, List.of(invocation(
-                "search", "web_search", "{\"query\":\"目标文章\"}")), source.expose(definitions()));
-
-        TurnToolPolicy noWeb = TurnToolPolicy.fromUserInput("不需要联网，只根据已有内容")
-                .forkWithTrustedUrls(List.of(source.trustedUrlContext()));
-
-        assertFalse(noWeb.expose(definitions()).advertisedNames().contains("web_search"));
-        assertFalse(noWeb.expose(definitions()).advertisedNames().contains("web_fetch"));
-    }
-
-    /**
-     * 用户说不许联网时，即便他自己给了 URL、或命令本身要联网，也一律不放行。
-     */
-    @Test
-    void explicitNoWebOverridesAProvidedUrlAndNetworkCommand() {
-        TurnToolPolicy policy = TurnToolPolicy.fromUserInput(
-                "不要联网，打开 https://example.com/article");
-        TurnToolPolicy.ToolExposure exposure = policy.expose(definitions());
-        RecordingRegistry registry = new RecordingRegistry();
-
-        List<ToolExecutionResult> results = policy.execute(registry, List.of(
-                invocation("fetch", "web_fetch", "{\"url\":\"https://example.com/article\"}"),
-                invocation("curl", "execute_command", "{\"command\":\"curl https://example.com/article\"}")), exposure);
-
-        assertFalse(exposure.advertisedNames().contains("web_fetch"));
-        assertTrue(registry.executed.isEmpty());
-        assertTrue(results.stream().allMatch(result -> result.result().contains("[WEB_FORBIDDEN]")));
-    }
-
-    /**
-     * 各种别上网、不要联网的常见说法都要能识别并藏掉全部外部工具。
-     */
-    @Test
-    void commonNoWebPhrasesHideExternalTools() {
-        for (String request : List.of(
-                "请勿联网，修复代码",
-                "不许联网，检查 README",
-                "不需要联网，直接根据已有内容",
-                "不必联网，只分析这段文本",
-                "仅使用本地资料完成分析",
-                "只根据提供的内容改写",
-                "不要再联网，分析这段文本",
-                "不要使用浏览器，修复代码",
-                "请不要再使用浏览器，修复代码",
-                "请别用浏览器，检查 README",
-                "请仅基于我提供的内容改写",
-                "Please don't open the browser; fix the code",
-                "Please do not use the browser; fix the code")) {
-            TurnToolPolicy.ToolExposure exposure = TurnToolPolicy.fromUserInput(request).expose(definitions());
-            assertFalse(exposure.advertisedNames().contains("web_search"), request);
-            assertFalse(exposure.advertisedNames().contains("web_fetch"), request);
-            assertTrue(exposure.advertisedNames().stream()
-                    .noneMatch(name -> name.contains("chrome-devtools")), request);
-        }
-    }
-
-    /**
-     * 只说了不要联网但没给任务时，外部工具一个都不能有；本地工具照常给（和其他不可执行输入一样）。
-     */
-    @Test
-    void aNoWebConstraintWithoutATaskExposesNoExternalTools() {
-        for (String request : List.of("不要联网", "请别用浏览器", "offline only")) {
-            assertNoExternalTools(TurnToolPolicy.fromUserInput(request).expose(definitions()), request);
-        }
+        assertTrue(dependent.expose(definitions()).groundedUrls().contains("https://example.com/article"));
+        assertTrue(sibling.expose(definitions()).groundedUrls().isEmpty());
     }
 
     private static List<LlmClient.Tool> definitions() {
@@ -917,115 +539,5 @@ class TurnToolPolicyTest {
                 active.decrementAndGet();
             }
         }
-    }
-
-    /**
-     * 「继续」这类续接词不含祈使词、不是问句，looksActionable 必然判 false，
-     * 但本地工具必须照给，外部工具不给。
-     */
-    @Test
-    void continuationKeepsLocalToolsButNotExternalOnes() {
-        TurnToolPolicy.ToolExposure exposure = TurnToolPolicy.fromUserInput("继续").expose(definitions());
-
-        assertTrue(exposure.advertisedNames().contains("read_file"), exposure.advertisedNames().toString());
-        assertNoExternalTools(exposure, "继续");
-    }
-
-    /**
-     * 实际踩到的「执行一半就停了」：这几句都是会话第一句，looksActionable 的正则白名单没认出来
-     * （「你现在」不是请求前缀、「跑」不在动词表、光杆「怎么……啊」不在问句表），
-     * 于是一个工具都没给。模型说完「我先看看……」就结束，或把工具调用写进正文。
-     * 现在不管认没认出来，本地工具都要在。
-     */
-    @Test
-    void firstTurnTasksTheRegexMissesStillGetLocalTools() {
-        List<String> asks = List.of(
-                "你现在跑一下评测流程，并生成一个测试报告",
-                "这个想我我怎么切换模型的思考级别啊",
-                "现在的底层模型已经用的是我的订阅了吧",
-                "可以");
-
-        for (String ask : asks) {
-            TurnToolPolicy.ToolExposure exposure = TurnToolPolicy.fromUserInput(ask).expose(definitions());
-            assertTrue(exposure.advertisedNames().contains("read_file"), ask + " → " + exposure.advertisedNames());
-            assertTrue(exposure.advertisedNames().contains("execute_command"), ask + " → " + exposure.advertisedNames());
-        }
-    }
-
-    /**
-     * 有上文也不能放宽联网：执行期的 authorize 必须和 expose 用同一条规则，
-     * 否则会变成「工具看得见但一调就被拒」，模型会反复重试。
-     */
-    @Test
-    void nonActionableInputDoesNotUnlockNetworkAtExecutionTime() {
-        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("继续");
-        TurnToolPolicy.ToolExposure exposure = policy.expose(definitions());
-        RecordingRegistry registry = new RecordingRegistry();
-
-        List<ToolExecutionResult> results = policy.execute(registry, List.of(
-                invocation("s", "web_search", "{\"query\":\"随便\"}"),
-                invocation("f", "read_file", "{\"path\":\"README.md\"}")), exposure);
-
-        assertTrue(results.get(0).result().contains("[NO_ACTION]"), results.get(0).result());
-        List<String> executedNames = registry.executed.stream()
-                .map(ToolInvocation::name).toList();
-        assertTrue(executedNames.contains("read_file"),
-                "本地工具要真的执行到，实际：" + executedNames);
-        assertFalse(executedNames.contains("web_search"), executedNames.toString());
-    }
-
-    /**
-     * 指代当前项目/代码的提问必须拿到工具，哪怕它是会话第一句、不含祈使词。
-     *
-     * <p>这是实际踩到的坑：用户开一个新会话问「这个项目里大模型是怎么实际调用的」，
-     * 拿到 0 个工具。原因是 CHINESE_QUESTION 的词表是穷举的——有「怎么做」「怎么样」
-     * 「怎么办」，却没有光杆的「怎么」。继续往词表加词是打地鼠，
-     * 「有没有指代当前项目」才是结构性判据。</p>
-     */
-    @Test
-    void questionsAboutTheCurrentProjectAreActionableOnTheFirstTurn() {
-        List<String> asks = List.of(
-                "这个项目里大模型是怎么实际调用的",
-                "这段代码有什么问题",
-                "这个项目的MCP客户端是怎么实现的",
-                "当前的工具注册逻辑在哪",
-                "Main.java 的主循环在做什么");
-
-        for (String ask : asks) {
-            List<String> exposed = TurnToolPolicy.fromUserInput(ask)
-                    .expose(definitions()).definitions().stream()
-                    .map(LlmClient.Tool::name).toList();
-            assertTrue(exposed.contains("read_file"),
-                    "「" + ask + "」是对当前项目的提问，第一轮就该有本地工具，实际：" + exposed);
-        }
-    }
-
-    /**
-     * 上一条的反面：标题仍判为不可执行，拿不到任何外部工具。
-     * looksLikeHeadline 排在新判据之前提前返回，所以标题优先级更高。
-     */
-    @Test
-    void pastedHeadlinesStayNonActionableAfterTheLocalContextSignal() {
-        List<String> headlines = List.of(
-                "打开 Agent 世界的大门：从 Tool Calling 到 MCP",
-                "搜索改变编程的方式：AI Agent 实战",
-                "最新 Agent 面试题 50 道（2026版）",
-                "DeepSeek V4 发布：百万上下文真的有用吗？");
-
-        for (String headline : headlines) {
-            assertNoExternalTools(TurnToolPolicy.fromUserInput(headline).expose(definitions()), headline);
-        }
-    }
-
-    /**
-     * 不可执行的输入只许拿到本地工具：联网、浏览器、浏览器类 MCP 一个都不能出现。
-     * {@code mcp__filesystem__*} 不带 url 参数，按本地工具算（见 isPotentialExternalTool）。
-     */
-    private static void assertNoExternalTools(TurnToolPolicy.ToolExposure exposure, String input) {
-        List<String> external = exposure.advertisedNames().stream()
-                .filter(name -> name.startsWith("web_") || name.startsWith("browser_")
-                        || (name.startsWith("mcp__") && !name.startsWith("mcp__filesystem__")))
-                .toList();
-        assertTrue(external.isEmpty(), "「" + input + "」不该拿到外部工具，实际：" + external);
     }
 }

@@ -47,6 +47,8 @@ public final class TuiSessionController implements AutoCloseable {
 
     private volatile Future<?> currentTask;
     private volatile CancellationToken currentToken;
+    /** /plan 的规划停在提问上时非空：下一条输入是回答，接着规划。 */
+    private volatile PlanModeRunner.PendingClarification pendingPlan;
 
     public TuiSessionController(PaiCliConfig config,
                                 LlmClient llmClient,
@@ -90,7 +92,10 @@ public final class TuiSessionController implements AutoCloseable {
         }
 
         appendUser(input);
-        currentTask = executor.submit(() -> runAgentTask(input, RunMode.REACT));
+        // 上一次 /plan 停在提问上：这条输入是回答，接着规划
+        PlanModeRunner.PendingClarification resumeFrom = pendingPlan;
+        RunMode mode = resumeFrom == null ? RunMode.REACT : RunMode.PLAN;
+        currentTask = executor.submit(() -> runAgentTask(input, mode, resumeFrom));
     }
 
     private boolean handleCommand(String input) {
@@ -106,12 +111,17 @@ public final class TuiSessionController implements AutoCloseable {
                 token.cancel();
                 task.cancel(true);
                 appendSystem("已请求取消当前任务。");
+            } else if (pendingPlan != null) {
+                pendingPlan = null;
+                appendSystem("已退出计划模式，下一条输入直接执行。");
             } else {
                 appendSystem("当前没有正在运行的任务。");
             }
             return true;
         }
         if ("/clear".equals(lower) || "clear".equals(lower)) {
+            // 规划停在提问上时，问题已经随历史清掉，回答接不上了
+            pendingPlan = null;
             reactAgent.clearHistory();
             hitlHandler.clearApprovedAll();
             ui(() -> centerPane.clear());
@@ -218,7 +228,9 @@ public final class TuiSessionController implements AutoCloseable {
                 return true;
             }
             appendUser(input);
-            currentTask = executor.submit(() -> runAgentTask(task, RunMode.PLAN));
+            // 重新 /plan 就是换个任务从头规划
+            pendingPlan = null;
+            currentTask = executor.submit(() -> runAgentTask(task, RunMode.PLAN, null));
             return true;
         }
         if (input.startsWith("/")) {
@@ -235,7 +247,10 @@ public final class TuiSessionController implements AutoCloseable {
         return false;
     }
 
-    private void runAgentTask(String input, RunMode mode) {
+    /**
+     * @param resumeFrom 非空表示上一次规划停在提问上，{@code input} 是用户的回答
+     */
+    private void runAgentTask(String input, RunMode mode, PlanModeRunner.PendingClarification resumeFrom) {
         CancellationToken token = CancellationContext.startRun();
         currentToken = token;
         statusPane.startTimer();
@@ -246,10 +261,15 @@ public final class TuiSessionController implements AutoCloseable {
             SnapshotService snapshots = reactAgent.getToolRegistry().getSnapshotService();
             output = captureStdout(() -> snapshots.runTurn(mode.name().toLowerCase(), input, () -> switch (mode) {
                     case REACT -> reactAgent.run(input);
-                    // TUI 没有审阅面板，计划出来直接批准；规划阶段仍然只读
-                    case PLAN -> new PlanModeRunner(
-                            reactAgent, (goal, plan) -> PlanModeRunner.ReviewDecision.execute(), null)
-                            .run(input);
+                    // TUI 没有审阅面板，计划出来直接批准；规划阶段仍然只读。
+                    // 规划停在提问上时不会走到批准这一步，等下一条输入回答
+                    case PLAN -> {
+                        PlanModeRunner runner = new PlanModeRunner(
+                                reactAgent, (goal, plan) -> PlanModeRunner.ReviewDecision.execute(), null);
+                        String result = resumeFrom == null ? runner.run(input) : runner.resume(resumeFrom, input);
+                        pendingPlan = runner.pendingClarification();
+                        yield result;
+                    }
                 }));
         } catch (Exception e) {
             output = "执行失败: " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
@@ -258,10 +278,13 @@ public final class TuiSessionController implements AutoCloseable {
             currentToken = null;
             ui(() -> {
                 statusPane.stopTimer();
-                statusPane.updateMode("ReAct");
+                statusPane.updateMode(pendingPlan != null ? RunMode.PLAN.label : "ReAct");
             });
         }
         appendAssistant(cleanOutput(output));
+        if (pendingPlan != null) {
+            appendSystem("直接输入回答接着规划；输入 /cancel 退出计划模式。");
+        }
     }
 
     private String formatSnapshots() {

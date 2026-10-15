@@ -13,8 +13,9 @@ import java.util.Map;
  * run 结束前没来得及取的（比如刚加载完就被取消），由 {@link #prependTo} 拼到下一条输入前面。
  *
  * 关键约束：
- * - drain 是一次性消费（防止跨轮重复注入）
- * - 同一会话内最多保留 3 个 skill body（上限 3 个，超出 LRU 淘汰最旧）
+ * - drain 是一次性消费（防止跨轮重复注入）；它只在两次调模型之间暂存，正文取出后留在对话历史里，
+ *   占用多少上下文由压缩管，不在这里设上限——以前的「最多 3 个、LRU 淘汰」挡不住历史里的正文，
+ *   唯一生效的场景是模型同一轮并行加载 4 个以上 skill，结果是最早那个已回复「已加载」却被悄悄丢掉
  * - 同一 skill 重复 push 会替换旧 body 并刷新到末尾，避免重复
  * - /clear 命令调 clear() 复位
  *
@@ -22,8 +23,6 @@ import java.util.Map;
  * ReAct Agent 和 Plan Agent（从里面取）。只读探索子 Agent 不接 buffer，它的工具白名单里也没有 load_skill。
  */
 public final class SkillContextBuffer {
-
-    private static final int MAX_SKILLS = 3;
 
     private final Map<String, String> entries = new LinkedHashMap<>();
 
@@ -33,10 +32,6 @@ public final class SkillContextBuffer {
         }
         entries.remove(skillName);
         entries.put(skillName, body);
-        while (entries.size() > MAX_SKILLS) {
-            String oldest = entries.keySet().iterator().next();
-            entries.remove(oldest);
-        }
     }
 
     /**

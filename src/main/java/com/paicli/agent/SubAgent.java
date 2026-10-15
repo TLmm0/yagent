@@ -20,6 +20,7 @@ import com.paicli.tool.ToolRegistry;
 import com.paicli.tool.ToolRegistry.ToolExecutionResult;
 import com.paicli.tool.ToolRegistry.ToolInvocation;
 import com.paicli.tool.TurnToolPolicy;
+import com.paicli.tool.UntrustedContent;
 import com.paicli.util.AnsiStyle;
 import com.paicli.util.TerminalMarkdownRenderer;
 import com.paicli.image.ImageReferenceParser;
@@ -246,10 +247,7 @@ public class SubAgent {
      */
     public AgentMessage execute(AgentMessage task, PrintStream out) {
         TurnToolPolicy activeToolPolicy = turnToolPolicy == null
-                ? TurnToolPolicy.forExplicitTask(
-                        task.content(),
-                        toolRegistry.isSharedBrowserSession(),
-                        toolRegistry.hasAgentOwnedCurrentBrowserPage())
+                ? TurnToolPolicy.forExplicitTask(task.content())
                 : turnToolPolicy.fork();
         try {
             return executeWithPolicy(task, out, activeToolPolicy);
@@ -353,7 +351,8 @@ public class SubAgent {
                             response.toolCalls(), activeToolPolicy, toolExposure);
                     for (ToolExecutionResult toolResult : toolResults) {
                         appendConversationMessage(
-                                LlmClient.Message.tool(toolResult.id(), toolResult.result()),
+                                LlmClient.Message.tool(toolResult.id(),
+                                        UntrustedContent.forHistory(toolResult.name(), toolResult.result())),
                                 "tool_execution");
                     }
                     appendImageToolMessages(toolResults);
@@ -375,8 +374,8 @@ public class SubAgent {
                         CompletionGate.Facts.of(
                                 response.content(),
                                 budget.invokedToolNames(),
-                                // 用全量注册表而不是本轮曝光：TurnToolPolicy 判定输入不 actionable 时
-                                // 曝光是 0 个工具，而模型看不见工具却仍然把调用写成正文，恰恰是最该拦的情形。
+                                // 用全量注册表而不是本轮曝光：子 Agent 只曝光只读白名单，
+                                // 模型把白名单外的工具调用写成正文时同样该拦。
                                 toolRegistry.getToolDefinitions()));
                 if (!gateDecision.accepted()) {
                     log.info("[{}] completion gate rejected finish: rule={}, interventions={}/{}",
@@ -478,10 +477,7 @@ public class SubAgent {
 
     public AgentMessage executeWithContext(AgentMessage task, String context, PrintStream out) {
         TurnToolPolicy activeToolPolicy = turnToolPolicy == null
-                ? TurnToolPolicy.forExplicitTask(
-                        task.content(),
-                        toolRegistry.isSharedBrowserSession(),
-                        toolRegistry.hasAgentOwnedCurrentBrowserPage())
+                ? TurnToolPolicy.forExplicitTask(task.content())
                 : turnToolPolicy.fork();
         try {
             return executeWithContext(task, context, out, activeToolPolicy);
@@ -695,6 +691,7 @@ public class SubAgent {
         return switch (toolName) {
             case "read_file" -> "📖 读取 " + count + " 个文件";
             case "write_file" -> "✏️ 写入 " + count + " 个文件";
+            case "edit_file" -> "✏️ 修改 " + count + " 个文件";
             case "list_dir" -> "📂 列出 " + count + " 个目录";
             case "execute_command" -> "⚡ 执行 " + count + " 条命令";
             case "create_project" -> "🏗️ 创建 " + count + " 个项目";
@@ -719,7 +716,7 @@ public class SubAgent {
         try {
             JsonNode node = JSON_MAPPER.readTree(argsJson);
             String key = switch (toolName) {
-                case "read_file", "write_file", "list_dir" -> "path";
+                case "read_file", "write_file", "edit_file", "list_dir" -> "path";
                 case "execute_command" -> "command";
                 case "create_project" -> "name";
                 case "web_search" -> "query";

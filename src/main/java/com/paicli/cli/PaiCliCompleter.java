@@ -63,6 +63,10 @@ final class PaiCliCompleter implements Completer {
         String word = line.word() == null ? "" : line.word();
         int replacementStart = Math.max(0, prefix.length() - word.length());
 
+        if (prefix.equals("/")) {
+            completeTopLevelCommands(candidates);
+            return;
+        }
         for (Main.SlashCommandHint hint : Main.slashCommandHints()) {
             String command = hint.insertText();
             if (!command.startsWith(prefix)) {
@@ -79,6 +83,25 @@ final class PaiCliCompleter implements Completer {
                     true
             ));
         }
+    }
+
+    /**
+     * 只输入了 {@code /} 时每个命令只列一行：全部 86 条（含 /skill on、/memory list 这类子命令）
+     * 比一屏还高，看不到开头。选中或补全 {@code /skill } 之后再按 Tab，才列它的子命令。
+     */
+    private static void completeTopLevelCommands(List<Candidate> candidates) {
+        java.util.LinkedHashMap<String, String> commands = new java.util.LinkedHashMap<>();
+        for (Main.SlashCommandHint hint : Main.slashCommandHints()) {
+            String insert = hint.insertText().trim();
+            int space = insert.indexOf(' ');
+            String command = space < 0 ? insert : insert.substring(0, space);
+            // 有不带参数的那条就用它的说明（「/skill」→「查看 skill 列表」），否则用这组第一条的
+            if (space < 0 || !commands.containsKey(command)) {
+                commands.put(command, hint.description());
+            }
+        }
+        commands.forEach((command, description) -> candidates.add(new Candidate(
+                command, command, "yagent 命令", description, null, null, true)));
     }
 
     private boolean completeModel(String input, List<Candidate> candidates) {

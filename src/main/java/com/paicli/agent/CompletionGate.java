@@ -180,7 +180,7 @@ public final class CompletionGate {
 
     /** 能产生变更的工具。{@code mcp__*} 不在列内，另行放行（见 {@link #hasOpaqueToolUse}）。 */
     private static final Set<String> MUTATION_TOOLS = Set.of(
-            "write_file", "create_project", "execute_command", "revert_turn");
+            "write_file", "edit_file", "create_project", "execute_command", "revert_turn");
 
     /** 能产生验证证据的工具。 */
     private static final Set<String> VERIFICATION_TOOLS = Set.of("execute_command");

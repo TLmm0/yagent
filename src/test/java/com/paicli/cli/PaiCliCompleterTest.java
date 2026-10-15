@@ -15,18 +15,37 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PaiCliCompleterTest {
 
     /**
-     * 输入以 / 开头时给出斜杠命令候选。
+     * 只输入 / 时每个命令只列一行，子命令不展开——全部列出来比一屏还高，看不到开头。
+     * 行首敲 / 会自动弹出这份列表（Main.configureSlashCommandHint）。
      */
     @Test
-    void suggestsSlashCommandsWhenInputStartsWithSlash() {
+    void bareSlashListsEachTopLevelCommandOnce() {
         PaiCliCompleter completer = new PaiCliCompleter(List::of);
         List<Candidate> candidates = new ArrayList<>();
 
         completer.complete(null, parsed("/", "/"), candidates);
 
-        assertTrue(candidates.stream().anyMatch(c -> c.displ().equals("/model")));
-        assertTrue(candidates.stream().anyMatch(c -> c.displ().equals("/browser connect")));
-        assertTrue(candidates.stream().anyMatch(c -> c.displ().equals("/compact")));
+        List<String> values = candidates.stream().map(Candidate::value).toList();
+        assertTrue(values.containsAll(List.of("/model", "/browser", "/compact", "/skill", "/hitl", "/exit")), values.toString());
+        assertTrue(values.stream().noneMatch(v -> v.contains(" ")), values.toString());
+        assertEquals(values.size(), values.stream().distinct().count(), values.toString());
+        assertTrue(values.size() < Main.slashCommandHints().size());
+        Candidate skill = candidates.stream().filter(c -> c.value().equals("/skill")).findFirst().orElseThrow();
+        assertEquals("查看 skill 列表", skill.descr(), "有不带参数的那条时用它的说明");
+    }
+
+    /**
+     * 选中顶层命令后再按 Tab，列出它的子命令。
+     */
+    @Test
+    void tabAfterTopLevelCommandListsItsSubcommands() {
+        PaiCliCompleter completer = new PaiCliCompleter(List::of);
+        List<Candidate> candidates = new ArrayList<>();
+
+        completer.complete(null, parsed("/skill ", ""), candidates);
+
+        assertTrue(candidates.stream().map(Candidate::displ).toList().containsAll(List.of("list", "on", "off")),
+                candidates.stream().map(Candidate::displ).toList().toString());
     }
 
     /**

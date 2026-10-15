@@ -78,17 +78,17 @@ class AgentWebSearchDecisionTest {
                 "裸标题不能把模型臆造的 URL 交给底层 ToolRegistry 执行");
         assertEquals(2, llm.messageSnapshots.size());
         assertNotNull(llm.toolSnapshots.get(0));
-        assertTrue(llm.toolSnapshots.get(0).stream().noneMatch(tool -> tool.name().startsWith("web_")),
-                "NO_ACTION 首轮不应向模型暴露联网工具（本地工具照常给）");
+        assertTrue(llm.toolSnapshots.get(0).stream().anyMatch(tool -> tool.name().equals("web_search")),
+                "工具不按原文猜意图隐藏，裸标题这一轮也看得见联网工具");
         assertTrue(llm.messageSnapshots.get(1).stream()
                         .filter(message -> "tool".equals(message.role()))
                         .map(LlmClient.Message::content)
-                        .anyMatch(content -> content != null && content.contains("NO_ACTION")),
-                "被拒绝的 hallucinated tool call 应以稳定 NO_ACTION code 回灌模型");
+                        .anyMatch(content -> content != null && content.contains("UNGROUNDED_URL")),
+                "臆造的 URL 在调用时被拒，并以稳定 UNGROUNDED_URL code 回灌模型");
     }
 
     /**
-     * @ 引用展开后的内容不能授予工具权限、也不能为 URL 授信。
+     * @ 引用展开后的内容不能为 URL 授信。
      * 展开内容来自文件或 MCP 资源，不等于用户的指令。
      */
     @Test
@@ -113,11 +113,10 @@ class AgentWebSearchDecisionTest {
         agent.run(ExpandedInput.of(expandedInput), SubmittedInput.of(BARE_ARTICLE_TITLE));
 
         assertEquals(0, registry.executedInvocations.size());
-        assertTrue(llm.toolSnapshots.get(0).stream().noneMatch(tool -> tool.name().startsWith("web_")));
         assertTrue(llm.messageSnapshots.get(1).stream()
                 .filter(message -> "tool".equals(message.role()))
                 .map(LlmClient.Message::content)
-                .anyMatch(content -> content != null && content.contains("NO_ACTION")));
+                .anyMatch(content -> content != null && content.contains("UNGROUNDED_URL")));
     }
 
     /**
@@ -158,8 +157,10 @@ class AgentWebSearchDecisionTest {
         assertTrue(llm.messageSnapshots.get(1).stream()
                         .filter(message -> "tool".equals(message.role()))
                         .map(LlmClient.Message::content)
-                        .anyMatch(registry.stubWebSearchResult::equals),
-                "允许的搜索结果应正常回灌给下一轮模型");
+                        .anyMatch(content -> content != null
+                                && content.startsWith("<untrusted_content source=\"web_search\">")
+                                && content.contains(registry.stubWebSearchResult)),
+                "允许的搜索结果应回灌给下一轮模型，并包在外部内容边界里");
     }
 
     private static LlmClient.ToolCall toolCall(String id, String name, String arguments) {

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.paicli.llm.LlmClient;
 import com.paicli.tool.ToolRegistry.ToolExecutionResult;
 import com.paicli.tool.ToolRegistry.ToolInvocation;
+import com.paicli.web.WebSearchPrimeResults;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -15,76 +16,34 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Deterministic, per-top-level-turn tool boundary.
+ * 一次顶层任务内的工具边界：工具全部可见，检查发生在调用那一刻，只看这次调用本身。
  *
- * <p>The policy is built from the text the user actually submitted, never from
- * expanded {@code @path} / MCP resource bodies or planner-generated tasks. A URL
- * may be fetched or navigated only when it came from that submitted text or from
- * a {@code web_search} result completed in the same isolated execution branch.
- * Fetch and browser output never grant authority to visit additional URLs.</p>
+ * <p>2026-10-14 起不再从用户原文猜意图。以前这里用一张正则词表判断「这句话像不像任务」
+ * 「有没有要求别联网」「是不是要操作浏览器」，猜不中就在发给模型之前把联网、浏览器工具藏起来。
+ * 词表是穷举的，换个说法就漏：「搜索现在 agent 开发的形势」因为「搜索」后面跟的「现在」不在表里，
+ * 整轮拿不到 web_search，模型读完 web-access skill 发现工具不在，只能回答「无法实时联网」。
+ * 工具凭空消失时模型和用户都不知道原因，比调用被拒还难排查。</p>
+ *
+ * <p>现在的做法和 Claude Code 一致：工具列表每轮固定，安全靠调用时对动作本身的检查——</p>
+ * <ul>
+ *   <li>URL 来源：web_fetch、浏览器导航、带 URL 的联网命令，目标 URL 只能来自用户实际提交的原文，
+ *       或本执行分支 web_search 结构化结果里的 URL。挡的是「照着标题或记忆编一个 URL 去抓」，
+ *       这才是原来猜意图那层真正想防的事，而它从来不依赖猜意图。</li>
+ *   <li>本轮没暴露过的工具（如 /plan 规划阶段白名单外的）一律拒绝。</li>
+ *   <li>shared 浏览器里改写用户原有标签页、敏感页面单步审批由 {@code BrowserGuard} 管；
+ *       MCP 工具、浏览器切换登录态走 HITL 审批。</li>
+ * </ul>
+ *
+ * <p>被拒绝时模型收到带原因的工具结果，能告诉用户是哪一步不让做，而不是误以为自己没有这个能力。</p>
  */
 public final class TurnToolPolicy {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Pattern URL_PATTERN = Pattern.compile("(?i)https?://[^\\s<>\\\"'`]+");
-    private static final Pattern EXPLICIT_NO_WEB = Pattern.compile(
-            "(?i)(?:请\\s*)?(?:不要|不用|别|禁止|无需|请勿|不许|不需要|不必)"
-                    + "(?:\\s*再)?(?:\\s*(?:使用|调用|用))?\\s*"
-                    + "(?:联网|上网|搜索|搜|查找|访问网页|打开网页|浏览网页|浏览器)"
-                    + "|(?:请\\s*)?(?:仅|只)(?:使用|用|根据|基于)?\\s*"
-                    + "(?:我(?:所)?提供的|本地|已有|现有|提供的)"
-                    + "(?:资料|内容|文本|文件|上下文)"
-                    + "|(?:please\\s+)?(?:do\\s+not|don't)\\s+"
-                    + "(?:browse|search|use\\s+(?:the\\s+)?(?:web|browser)|open\\s+the\\s+browser)"
-                    + "|without\\s+(?:browsing|web\\s+search)|offline\\s+only|no\\s+web");
-    private static final Pattern REQUEST_PREFIX = Pattern.compile(
-            "^(?:请|请你|请帮忙|帮我|帮忙|麻烦|能否|能不能|可以帮我|我想让你|我需要你|给我)" );
-    private static final Pattern STRONG_LOCAL_ACTION = Pattern.compile(
-            "^(?:先|再|然后|接着|顺便|同时|并且?)?(?:读一下|读取|阅读|列出|查看|看看|检查|验证|核对|"
-                    + "分析|总结|概括|解释|介绍|改写|润色|翻译|修改|修复|修正|实现|开发|新增|添加|"
-                    + "删除|去掉|替换|创建|构建|编译|执行|运行|测试|调试|排查|定位|生成|写入|写|"
-                    + "提取|对比|推荐|告诉我|重构|配置|安装|升级|更新|部署|启动|停止|提交|保存|完成|记住|记一下)");
-    private static final Pattern CHINESE_WEB_ACTION = Pattern.compile(
-            "^(?:先|再|然后|接着|顺便|同时|并且?)?(?:"
-                    + "(?:搜索|搜)(?:一下|下|这个|这篇|该|标题|原文|资料|最新|关于|关键词|\\s|：|:|$)"
-                    + "|(?:查一下|查查|查找|查询|查证|检索)(?:一下|下|这个|这篇|该|标题|原文|资料|最新|关于|关键词|后|\\s|：|:|$)"
-                    + "|(?:打开|访问|浏览|阅读)(?:一下)?(?:这个|这篇|该|上面|上述|链接|网页|页面|网站|公众号文章|文章)"
-                    + "|(?:打开|访问|浏览|阅读|fetch|browse)\\s*https?://)" );
-    private static final Pattern CHINESE_QUESTION = Pattern.compile(
-            "(?:为什么|为何|是什么|是谁|怎么做|怎么解决|怎么处理|如何实现|如何|是否|有没有|何时|"
-                    + "什么时候|多少|怎样|怎么样|怎么办|什么意思|哪(?:一|个|些)?|谁|能不能|可不可以|吗|呢)"
-                    + ".*(?:[。！!？?]*)$");
-    private static final Pattern ENGLISH_ACTION = Pattern.compile(
-            "(?i)^(?:please\\b|can\\s+you\\b|could\\s+you\\b|would\\s+you\\b|help\\s+me\\b|"
-                    + "i\\s+(?:want|need)\\s+you\\s+to\\b|read\\b|list\\b|check\\b|verify\\b|"
-                    + "analy[sz]e\\b|summari[sz]e\\b|explain\\b|rewrite\\b|edit\\b|translate\\b|fix\\b|"
-                    + "implement\\b|add\\b|remove\\b|create\\b|run\\b|generate\\b|build\\b|test\\b|debug\\b|"
-                    + "search(?:\\s+the\\s+web)?\\s+for\\b|find\\s+(?:the\\s+)?(?:original|source|article)\\b|"
-                    + "look\\s+up\\b|open\\s+(?:this|the|https?://)|visit\\b|fetch\\s+https?://|browse\\s+https?://|"
-                    + "(?:what|why|how|when|who|where|which)\\s+(?:is|are|do|does|did|has|have|can|should|would)\\b)" );
-    /**
-     * 指向「当前工作上下文」的引用。
-     *
-     * <p>这是把「这个项目里大模型是怎么调用的」和「打开 Agent 世界的大门：从 Tool Calling 到 MCP」
-     * 分开的高精度信号：用户在问眼前这个仓库，而粘进来的标题永远不会指代它。</p>
-     *
-     * <p>加这一条是因为 {@code CHINESE_QUESTION} 的词表是穷举的——它有「怎么做」「怎么样」
-     * 「怎么办」，却没有光杆的「怎么」；有「是什么」「什么意思」，却没有「有什么问题」。
-     * 继续往词表里加词是打地鼠，而「有没有指代当前项目」是个结构性的判据。</p>
-     */
-    private static final Pattern LOCAL_CONTEXT_REFERENCE = Pattern.compile(
-            "(?:这个|这段|这份|这条|这里|该|本|当前|咱们这|我们这)\\s*"
-                    + "(?:项目|仓库|工程|代码|文件|模块|方法|类|函数|接口|实现|配置|目录|包|测试|逻辑|流程|链路)"
-                    + "|(?:项目|仓库|代码库)(?:里|中|内|的)"
-                    + "|(?i)\\b[A-Z][A-Za-z0-9]*\\.java\\b");
-
-    private static final Pattern HEADLINE_SUFFIX = Pattern.compile(
-            "(?i)[（(【\\[].{0,12}(?:附|含).{0,24}(?:面试题|源码|答案|资料|清单|PDF|福利).*[）)】\\]]$");
     private static final Pattern NETWORK_COMMAND = Pattern.compile(
             "(?i)(?:^|[;&|\\s])(?:curl|wget|httpie|lynx|ssh|scp|sftp|telnet|nc)(?:$|\\s)"
                     + "|(?:^|[;&|\\s])git\\s+(?:clone|fetch|pull)(?:$|\\s)"
@@ -93,165 +52,51 @@ public final class TurnToolPolicy {
                     + "|https?://|ssh://|git@");
     private static final Pattern WEB_COMMAND = Pattern.compile(
             "(?i)(?:^|[;&|\\s])(?:curl|wget|httpie|lynx)(?:$|\\s)");
-    private static final Pattern BROWSER_TARGET = Pattern.compile(
-            "(?i)(?:浏览器|当前页面|当前网页|当前标签页|已打开的页面|标签页|页签|chrome|browser|\\btab\\b)");
-    private static final Pattern BROWSER_READ_REQUEST = Pattern.compile(
-            "(?i)^(?:先|再|然后|接着)?(?:用|使用)?(?:浏览器|chrome|browser).{0,20}"
-                    + "(?:打开|访问|浏览|查看|看看|读取|检查|分析|搜索|截图|列出|页面|标签页)"
-                    + "|^(?:先|再|然后|接着)?(?:打开|访问|浏览|查看|看看|读取|检查|截图|搜索|列出).{0,20}"
-                    + "(?:浏览器|当前页面|当前网页|当前标签页|标签页|页签|chrome|browser|\\btab\\b)" );
-    private static final Pattern BROWSER_INTERACT_REQUEST = Pattern.compile(
-            "(?i)^(?:先|再|然后|接着)?(?:用|使用)?(?:浏览器|chrome|browser).{0,20}"
-                    + "(?:点击|填写|填入|提交|上传|操作|登录|关闭|切换|输入|新建|创建)"
-                    + "|^(?:先|再|然后|接着)?(?:点击|填写|填入|提交|上传|操作|登录|关闭|切换|输入|新建|创建).{0,20}"
-                    + "(?:浏览器|当前页面|当前网页|当前标签页|标签页|页签|chrome|browser|\\btab\\b)" );
-    private static final Pattern BROWSER_HISTORY_REQUEST = Pattern.compile(
-            "(?i)(?:浏览器|chrome|browser)?\\s*(?:后退|前进|刷新|重新加载|返回上一页|回到上一页)"
-                    + "|(?:go\\s+back|go\\s+forward|reload|refresh)(?:\\s+(?:the\\s+)?(?:browser|page|tab))?");
-    private static final Pattern BROWSER_TAB_REQUEST = Pattern.compile(
-            "(?i)(?:列出|查看|看看|切换|选择|新建|创建|关闭).{0,16}(?:浏览器)?(?:标签页|页签|tab)"
-                    + "|(?:标签页|页签|tab).{0,16}(?:列表|切换|选择|新建|创建|关闭)");
-    private static final Pattern BROWSER_CODE_REFERENCE = Pattern.compile(
-            "(?i)(?:browser|chrome|浏览器).{0,20}(?:模块|代码|源码|类|测试|MCP|接口|实现)"
-                    + "|(?:模块|代码|源码|类|测试|MCP|接口|实现).{0,20}(?:browser|chrome|浏览器)" );
-    private static final Pattern EXISTING_BROWSER_CONTEXT = Pattern.compile(
-            "(?i)(?:当前|正在|已打开|现有|活动的)(?:的)?(?:浏览器)?(?:页面|网页|标签页|页签)"
-                    + "|(?:current|active|already[ -]open|existing)\\s+(?:page|tab|browser)" );
-    private static final Pattern BROWSER_CONNECT_REQUEST = Pattern.compile(
-            "(?i)(?:连接|接入|复用|切换到).{0,16}(?:浏览器|chrome|shared)"
-                    + "|(?:browser\\s+connect|connect.{0,16}(?:browser|chrome))" );
-    private static final Pattern BROWSER_DISCONNECT_REQUEST = Pattern.compile(
-            "(?i)(?:断开|退出|切回).{0,16}(?:浏览器|chrome|isolated)"
-                    + "|(?:browser\\s+disconnect|disconnect.{0,16}(?:browser|chrome))" );
-    private static final Pattern BROWSER_STATUS_REQUEST = Pattern.compile(
-            "(?i)(?:浏览器|chrome|browser).{0,12}(?:状态|模式|status)"
-                    + "|(?:状态|模式|status).{0,12}(?:浏览器|chrome|browser)" );
-    private static final Pattern BROWSER_AUTH_REQUIRED = Pattern.compile(
-            "(?i)^(?:#\\s*)?(?:(?:当前|该|此)?页面.{0,40}(?:请|需要|必须|尚未|未)(?:登录|登陆)"
-                    + "|(?:请|需要|必须|尚未|未)(?:登录|登陆)(?:后)?(?:才能|以便)?(?:访问|继续)?"
-                    + "|(?:登录|登陆)(?:页面|页)|权限不足|无权访问|未经授权"
-                    + "|authentication required|unauthorized|forbidden|permission denied)" );
     private static final Set<String> BROWSER_NAVIGATION_TOOLS = Set.of(
             "navigate_page", "new_page", "navigate", "navigate_back", "open");
-    private static final Set<String> BROWSER_NEW_PAGE_TOOLS = Set.of("new_page", "open");
-    private static final Set<String> BROWSER_SESSION_TOOLS = Set.of(
-            "list_pages", "select_page", "browser_tabs", "tabs");
-    private static final Set<String> BROWSER_CURRENT_PAGE_READ_TOOLS = Set.of(
-            "wait_for", "take_snapshot", "take_screenshot",
-            "list_console_messages", "get_console_message", "list_network_requests", "get_network_request",
-            "snapshot", "find", "console_messages", "network_requests", "network_request", "screenshot");
-    private static final Set<String> BROWSER_INTERACTION_TOOLS = Set.of(
-            "click", "drag", "fill", "fill_form", "handle_dialog", "hover", "press_key",
-            "resize_page", "resize", "upload_file", "upload_files", "file_upload", "drop",
-            "evaluate_script", "evaluate", "select_option", "type", "type_text", "click_at",
-            "close_page", "close");
 
-    private final boolean actionable;
-    private final boolean explicitNoWeb;
-    private final boolean webForbidden;
-    private final BrowserIntent browserIntent;
-    private final boolean existingBrowserContextRequested;
-    private final boolean browserTabManagementRequested;
-    private final boolean explicitBrowserConnectRequested;
-    private final boolean explicitBrowserDisconnectRequested;
-    private final boolean explicitBrowserStatusRequested;
     private final Set<String> groundedUrls = ConcurrentHashMap.newKeySet();
     private final Set<String> searchResultUrls = ConcurrentHashMap.newKeySet();
-    private final AtomicBoolean browserContextEstablished = new AtomicBoolean(false);
-    private final AtomicBoolean browserAuthenticationRequired = new AtomicBoolean(false);
-    private final AtomicBoolean sharedBrowserConnected = new AtomicBoolean(false);
-    private final AtomicBoolean agentOwnedBrowserPage = new AtomicBoolean(false);
     private final BrowserLeaseCoordinator browserLeaseCoordinator;
     private boolean browserLeaseHeld;
 
-    private TurnToolPolicy(String submittedUserInput, boolean forceActionable,
-                           boolean sharedBrowserSession, boolean agentOwnedCurrentPage) {
+    private TurnToolPolicy(String submittedUserInput) {
         String input = submittedUserInput == null ? "" : submittedUserInput.trim();
-        this.explicitNoWeb = EXPLICIT_NO_WEB.matcher(input).find();
-        String actionableInput = explicitNoWeb ? stripNoWebConstraints(input) : input;
-        this.actionable = forceActionable || looksActionable(actionableInput);
-        this.webForbidden = explicitNoWeb || looksLikeLocalTextTransform(input);
-        this.browserIntent = detectBrowserIntent(input);
-        this.browserTabManagementRequested = BROWSER_TAB_REQUEST.matcher(input).find();
-        this.existingBrowserContextRequested = EXISTING_BROWSER_CONTEXT.matcher(input).find()
-                || BROWSER_HISTORY_REQUEST.matcher(input).find();
-        this.explicitBrowserConnectRequested = BROWSER_CONNECT_REQUEST.matcher(input).find();
-        this.explicitBrowserDisconnectRequested = BROWSER_DISCONNECT_REQUEST.matcher(input).find();
-        this.explicitBrowserStatusRequested = BROWSER_STATUS_REQUEST.matcher(input).find();
         this.browserLeaseCoordinator = new BrowserLeaseCoordinator();
-        this.sharedBrowserConnected.set(sharedBrowserSession);
-        this.agentOwnedBrowserPage.set(sharedBrowserSession && agentOwnedCurrentPage);
         extractUrls(input).stream().map(TurnToolPolicy::normalizeUrl).forEach(groundedUrls::add);
     }
 
     private TurnToolPolicy(TurnToolPolicy source) {
-        this.actionable = source.actionable;
-        this.explicitNoWeb = source.explicitNoWeb;
-        this.webForbidden = source.webForbidden;
-        this.browserIntent = source.browserIntent;
-        this.existingBrowserContextRequested = source.existingBrowserContextRequested;
-        this.browserTabManagementRequested = source.browserTabManagementRequested;
-        this.explicitBrowserConnectRequested = source.explicitBrowserConnectRequested;
-        this.explicitBrowserDisconnectRequested = source.explicitBrowserDisconnectRequested;
-        this.explicitBrowserStatusRequested = source.explicitBrowserStatusRequested;
         this.browserLeaseCoordinator = source.browserLeaseCoordinator;
         this.groundedUrls.addAll(source.groundedUrls);
         this.searchResultUrls.addAll(source.searchResultUrls);
-        this.browserContextEstablished.set(source.browserContextEstablished.get());
-        this.browserAuthenticationRequired.set(source.browserAuthenticationRequired.get());
-        this.sharedBrowserConnected.set(source.sharedBrowserConnected.get());
-        this.agentOwnedBrowserPage.set(source.agentOwnedBrowserPage.get());
     }
 
-    /** Infer whether an ordinary ReAct input contains an actual task. */
+    /**
+     * 参数类型是 {@link SubmittedInput} 而不是 String，是这条信任边界的编译期保障：
+     * 展开后的 {@link ExpandedInput} 传不进来，所以「可信 URL 只来自用户原文」这条不变量
+     * 不依赖调用方记得传对参数。
+     */
     public static TurnToolPolicy fromUserInput(SubmittedInput submittedUserInput) {
-        return fromUserInput(submittedUserInput, false, false);
+        return new TurnToolPolicy(submittedUserInput == null ? "" : submittedUserInput.text());
     }
 
     /**
      * 包私有的字符串入口，只给本包内的测试用。
      *
      * <p>刻意不 public：生产代码在 {@code com.paicli.agent} 包里，够不到这个重载，
-     * 只能走 {@link SubmittedInput} 那条——于是"授权只来自用户原文"这条不变量
-     * 由编译期的可见性规则兜住，而不是靠 code review 盯着。</p>
+     * 只能走 {@link SubmittedInput} 那条。</p>
      */
     static TurnToolPolicy fromUserInput(String submittedUserInput) {
-        return fromUserInput(SubmittedInput.of(submittedUserInput), false, false);
+        return fromUserInput(SubmittedInput.of(submittedUserInput));
     }
 
-    static TurnToolPolicy fromUserInput(String submittedUserInput,
-                                        boolean sharedBrowserSession,
-                                        boolean agentOwnedCurrentPage) {
-        return fromUserInput(SubmittedInput.of(submittedUserInput),
-                sharedBrowserSession, agentOwnedCurrentPage);
+    /** 已经明确交代过的任务（/plan、派发给子 Agent 的任务），任务文本里的 URL 同样可信。 */
+    public static TurnToolPolicy forExplicitTask(String taskText) {
+        return new TurnToolPolicy(taskText);
     }
 
-    /**
-     * 参数类型是 {@link SubmittedInput} 而不是 String，是这条信任边界的编译期保障：
-     * 展开后的 {@link ExpandedInput} 传不进来，所以"授权只来自用户原文"这条不变量
-     * 不再依赖调用方记得传对参数。
-     */
-    public static TurnToolPolicy fromUserInput(SubmittedInput submittedUserInput,
-                                               boolean sharedBrowserSession,
-                                               boolean agentOwnedCurrentPage) {
-        return new TurnToolPolicy(
-                submittedUserInput == null ? "" : submittedUserInput.text(),
-                false, sharedBrowserSession, agentOwnedCurrentPage);
-    }
-
-    /** Use for an already explicit task envelope while retaining no-web and URL rules. */
-    public static TurnToolPolicy forExplicitTask(String submittedUserInput) {
-        return forExplicitTask(submittedUserInput, false, false);
-    }
-
-    public static TurnToolPolicy forExplicitTask(String submittedUserInput,
-                                                 boolean sharedBrowserSession,
-                                                 boolean agentOwnedCurrentPage) {
-        return new TurnToolPolicy(
-                submittedUserInput, true, sharedBrowserSession, agentOwnedCurrentPage);
-    }
-
-    /** Isolates URL discovery state for a parallel plan task or team worker. */
+    /** Isolates URL discovery state for a parallel branch. */
     public TurnToolPolicy fork() {
         return new TurnToolPolicy(this);
     }
@@ -280,59 +125,23 @@ public final class TurnToolPolicy {
     }
 
     /**
-     * Filters the tool schema before the LLM call and snapshots the exact names,
-     * grounded URLs, and browser state advertised for the matching response.
+     * 快照本轮发给模型的工具名和可信 URL，供同一轮响应的调用检查使用。
+     * 不按用户原文过滤任何工具；只有工具范围（{@code RunScope} 白名单）在调用方那边收窄。
      */
     public ToolExposure expose(List<LlmClient.Tool> definitions) {
         if (definitions == null || definitions.isEmpty()) {
             return ToolExposure.none();
         }
-
-        boolean hasGroundedUrl = !groundedUrls.isEmpty();
-        boolean hasBrowserContext = browserContextEstablished.get();
         List<LlmClient.Tool> visible = new ArrayList<>();
         Set<String> names = new HashSet<>();
         for (LlmClient.Tool definition : definitions) {
             if (definition == null || definition.name() == null || definition.name().isBlank()) {
                 continue;
             }
-            String name = definition.name();
-            // 顶层输入看不出明确任务时，只收外部工具，本地工具照常给。
-            //
-            // 原来这里分两档：会话里调过工具才给本地工具，全新会话又不像任务就一个都不给
-            // （防的是「粘一条新闻标题，模型照着标题去 fetch 一个编出来的 URL」）。
-            // 但 looksActionable 是穷举的正则白名单，真任务只要换个说法就落空：
-            // 「你现在跑一下评测流程」（「跑」不在动词表里）、「我怎么切换思考级别啊」
-            // （光杆「怎么」不在问句表里）都拿到 0 个工具，模型说完「我先看看……」就结束了，
-            // 或者把工具调用写成正文。用户看到的是「执行一半就停了」。2026-10-13 翻日志：
-            // 38 次交互里 10 次 tools=0，其中 4 次是真任务这样断掉，标题场景一次都没有。
-            //
-            // 标题场景真正危险的是联网，而联网仍由下面的 isPotentialExternalTool 挡着；
-            // 本地工具有 PathGuard 兜底，写入/执行类有 HITL 审批兜底，不需要靠猜意图来挡。
-            if (!actionable && isPotentialExternalTool(definition)) {
-                continue;
-            }
-            if (explicitNoWeb && isPotentialExternalTool(definition)) {
-                continue;
-            }
-            if (webForbidden && isExternalWebTool(name)) {
-                continue;
-            }
-            if (!hasGroundedUrl && isWebFetchTool(name)) {
-                continue;
-            }
-            if (isBrowserTool(name)
-                    && !browserToolVisible(name, hasGroundedUrl, hasBrowserContext)) {
-                continue;
-            }
             visible.add(definition);
-            names.add(name);
+            names.add(definition.name());
         }
-        return new ToolExposure(
-                visible,
-                names,
-                Set.copyOf(groundedUrls),
-                hasBrowserContext);
+        return new ToolExposure(visible, names, Set.copyOf(groundedUrls));
     }
 
     /**
@@ -420,35 +229,13 @@ public final class TurnToolPolicy {
         }
         String name = invocation.name();
         boolean networkCommand = isNetworkCommand(invocation);
-        // 与 expose() 对称：顶层输入没有明确任务时只拦外部/网络类。
-        // 两处必须用同一条规则——只改曝光不改授权，会变成「工具看得见但一调就被拒」，
-        // 模型会反复重试同一个调用，比直接不给还糟。
-        if (!actionable && (isExternalWebTool(name) || networkCommand)) {
-            return Decision.deny(ReasonCode.NO_ACTION,
-                    "当前顶层用户输入没有明确的联网意图。不要猜测用户想访问什么；"
-                            + "本地工具可以正常使用，需要联网请先询问用户。");
-        }
-        if (webForbidden && (isExternalWebTool(name) || networkCommand)) {
-            return Decision.deny(ReasonCode.WEB_FORBIDDEN,
-                    "用户明确要求不要联网，或当前请求只需要处理已有文本。请仅使用本地上下文。");
-        }
 
         List<String> argumentUrls = extractInvocationUrls(invocation.argumentsJson());
-        if (isBrowserHistoryNavigation(invocation)
-                && !exposure.browserContextEstablished()
-                && !existingBrowserContextRequested) {
-            return Decision.deny(ReasonCode.TOOL_NOT_ADVERTISED,
-                    "当前执行分支尚未建立可操作的浏览器页面上下文。");
-        }
         if (isBrowserTabsTool(name)) {
             String action = jsonText(invocation.argumentsJson(), "action").trim().toLowerCase(Locale.ROOT);
             if (!Set.of("list", "select", "new", "close").contains(action)) {
                 return Decision.deny(ReasonCode.TOOL_NOT_ADVERTISED,
                         "浏览器标签页操作缺少可验证的 action。");
-            }
-            if (Set.of("new", "close").contains(action) && browserIntent != BrowserIntent.INTERACT) {
-                return Decision.deny(ReasonCode.TOOL_NOT_ADVERTISED,
-                        "当前顶层用户原文只授权读取浏览器，未授权新建或关闭标签页。");
             }
             if ("new".equals(action) && argumentUrls.isEmpty()) {
                 return Decision.deny(ReasonCode.UNGROUNDED_URL,
@@ -483,41 +270,11 @@ public final class TurnToolPolicy {
         return Decision.allow();
     }
 
+    /** 只从结构化搜索结果里学可信 URL；抓取正文、浏览器输出永远不授信。 */
     private void observe(ToolExecutionResult result) {
-        if (!isSuccessfulResult(result)) {
+        if (!isSuccessfulResult(result) || !isWebSearchTool(result.name())) {
             return;
         }
-        if (isBrowserNavigationTool(result.name())) {
-            browserContextEstablished.set(true);
-            if (isBrowserNewPageTool(result.name()) && sharedBrowserConnected.get()) {
-                agentOwnedBrowserPage.set(true);
-            }
-        }
-        if (isBrowserPageSelection(result)) {
-            browserContextEstablished.set(true);
-        }
-        if (isBrowserCurrentPageReadTool(result.name())
-                && BROWSER_AUTH_REQUIRED.matcher(result.result()).find()) {
-            browserAuthenticationRequired.set(true);
-        }
-        if (isBrowserConnectTool(result.name()) && isSuccessfulBrowserControl(result.result())) {
-            sharedBrowserConnected.set(true);
-            agentOwnedBrowserPage.set(false);
-            browserContextEstablished.set(false);
-            browserAuthenticationRequired.set(false);
-        } else if (isBrowserDisconnectTool(result.name()) && isSuccessfulBrowserControl(result.result())) {
-            sharedBrowserConnected.set(false);
-            agentOwnedBrowserPage.set(false);
-            browserContextEstablished.set(false);
-        }
-        if (!isWebSearchTool(result.name())) {
-            return;
-        }
-        observeSearchResultUrls(result);
-    }
-
-    /** Trust only URL metadata emitted from a structured search provider. */
-    private void observeSearchResultUrls(ToolExecutionResult result) {
         result.discoveredUrls().stream()
                 .filter(TurnToolPolicy::isHttpUrl)
                 .map(TurnToolPolicy::normalizeUrl)
@@ -565,207 +322,10 @@ public final class TurnToolPolicy {
                 List.of());
     }
 
-    private static boolean looksActionable(String input) {
-        if (input == null || input.isBlank()) {
-            return false;
-        }
-        if (input.matches("(?is)^https?://\\S+[。！!？?]?$")) {
-            return true;
-        }
-        if (!extractUrls(input).isEmpty()) {
-            return true;
-        }
-        boolean requestPrefixed = REQUEST_PREFIX.matcher(input).find();
-        if (requestPrefixed) {
-            return true;
-        }
-        if (looksLikeHeadline(input)) {
-            return false;
-        }
-        // 指代当前项目/代码的输入一律算有任务。排在 looksLikeHeadline 之后，
-        // 所以标题仍然优先被判为不可执行。
-        if (LOCAL_CONTEXT_REFERENCE.matcher(input).find()) {
-            return true;
-        }
-
-        String commandBody = stripCommandLead(input);
-        if (STRONG_LOCAL_ACTION.matcher(commandBody).find()
-                || CHINESE_WEB_ACTION.matcher(commandBody).find()
-                || BROWSER_READ_REQUEST.matcher(commandBody).find()
-                || BROWSER_INTERACT_REQUEST.matcher(commandBody).find()
-                || BROWSER_CONNECT_REQUEST.matcher(input).find()
-                || BROWSER_DISCONNECT_REQUEST.matcher(input).find()
-                || BROWSER_STATUS_REQUEST.matcher(input).find()
-                || BROWSER_HISTORY_REQUEST.matcher(input).find()
-                || BROWSER_TAB_REQUEST.matcher(input).find()
-                || CHINESE_QUESTION.matcher(input).find()
-                || ENGLISH_ACTION.matcher(input).find()) {
-            return true;
-        }
-        if (input.indexOf('?') >= 0 || input.indexOf('？') >= 0) {
-            return true;
-        }
-        return input.matches("^(?:把|将).{1,240}(?:改|写|删|去掉|替换|翻译|总结|整理).*$")
-                || input.matches("^给.{1,160}(?:打分|评价|点评).*$");
-    }
-
-    private static String stripNoWebConstraints(String input) {
-        if (input == null || input.isBlank()) {
-            return "";
-        }
-        return EXPLICIT_NO_WEB.matcher(input)
-                .replaceAll(" ")
-                .replaceFirst("^[\\s，,；;。：:]+", "")
-                .trim();
-    }
-
-    private static boolean looksLikeHeadline(String input) {
-        String text = input == null ? "" : input.trim();
-        if (text.isEmpty()) {
-            return false;
-        }
-        if (HEADLINE_SUFFIX.matcher(text).find()
-                || text.matches("^[《【].+[》】]$")
-                || text.matches("^#{1,6}\\s+.+$")) {
-            return true;
-        }
-        return text.length() <= 220
-                && !text.contains("\n")
-                && text.matches("^.{2,48}[：:].{4,180}[？?]$");
-    }
-
-    private static boolean looksLikeLocalTextTransform(String input) {
-        if (input == null || input.isBlank() || hasExplicitWebRequest(input)) {
-            return false;
-        }
-        String lower = input.toLowerCase(Locale.ROOT);
-        boolean textTarget = lower.contains("标题") || lower.contains("这段") || lower.contains("文本")
-                || lower.contains("文案") || lower.contains("句子") || lower.contains("headline")
-                || lower.contains("title") || lower.contains("this text");
-        boolean transform = Pattern.compile("(?i)(polish|rewrite|edit|translate|remove|delete|rate)")
-                .matcher(lower).find();
-        transform = transform || lower.contains("润色") || lower.contains("改写") || lower.contains("翻译")
-                || lower.contains("删除") || lower.contains("去掉") || lower.contains("替换")
-                || lower.contains("打分") || lower.contains("评价") || lower.contains("点评");
-        return textTarget && transform;
-    }
-
-    private static boolean hasExplicitWebRequest(String input) {
-        if (input == null || input.isBlank()) {
-            return false;
-        }
-        for (String clause : input.split("[，,；;。\\n]+")) {
-            String body = stripCommandLead(clause);
-            if (CHINESE_WEB_ACTION.matcher(body).find()
-                    || Pattern.compile("(?i)^(?:search(?:\\s+the\\s+web)?|browse|fetch|look\\s+up|find\\s+online)\\b")
-                    .matcher(body).find()
-                    || body.matches("^(?:先|再|然后|接着)?(?:联网|上网)(?:搜索|查找|查询|查证|检索|浏览)?.*$")) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static String stripCommandLead(String input) {
-        String body = input == null ? "" : input.trim();
-        body = body.replaceFirst("^(?:补充要求|用户补充|追加要求|要求)[：:]\\s*", "");
-        Matcher request = REQUEST_PREFIX.matcher(body);
-        if (request.find()) {
-            body = body.substring(request.end()).stripLeading();
-        }
-        return body.replaceFirst("^(?:先|再|然后|接着|顺便|同时|并且?)+", "").stripLeading();
-    }
-
-    private static BrowserIntent detectBrowserIntent(String input) {
-        if (input == null || input.isBlank()) {
-            return BrowserIntent.NONE;
-        }
-        if (BROWSER_HISTORY_REQUEST.matcher(input).find()) {
-            return BrowserIntent.READ;
-        }
-        if (!BROWSER_TARGET.matcher(input).find()) {
-            return BrowserIntent.NONE;
-        }
-        boolean explicitUse = Pattern.compile("(?i)(?:用|使用|通过)\\s*(?:浏览器|chrome|browser)")
-                .matcher(input).find();
-        if (!explicitUse && BROWSER_CODE_REFERENCE.matcher(input).find()) {
-            return BrowserIntent.NONE;
-        }
-        for (String clause : input.split("[，,；;。\\n]+")) {
-            String body = stripCommandLead(clause);
-            if (BROWSER_INTERACT_REQUEST.matcher(body).find()) {
-                return BrowserIntent.INTERACT;
-            }
-            if (BROWSER_READ_REQUEST.matcher(body).find()) {
-                return BrowserIntent.READ;
-            }
-        }
-        return explicitUse ? BrowserIntent.READ : BrowserIntent.NONE;
-    }
-
-    private boolean browserToolVisible(String name, boolean hasGroundedUrl, boolean hasBrowserContext) {
-        boolean sharedChrome = sharedBrowserConnected.get()
-                && normalizedName(name).startsWith("mcp__chrome-devtools__");
-        boolean ownedSharedPage = agentOwnedBrowserPage.get();
-        boolean readablePage = hasBrowserContext || existingBrowserContextRequested;
-        boolean mutablePage = sharedChrome
-                ? ownedSharedPage && (hasBrowserContext || existingBrowserContextRequested)
-                : hasBrowserContext || existingBrowserContextRequested;
-        if (isBrowserStatusTool(name)) {
-            return explicitBrowserStatusRequested
-                    || hasBrowserContext
-                    || sharedBrowserConnected.get();
-        }
-        if (isBrowserConnectTool(name)) {
-            return !sharedBrowserConnected.get()
-                    && (explicitBrowserConnectRequested || browserAuthenticationRequired.get());
-        }
-        if (isBrowserDisconnectTool(name)) {
-            return explicitBrowserDisconnectRequested || sharedBrowserConnected.get();
-        }
-        if (isBrowserNavigationTool(name)) {
-            if (isBrowserNewPageTool(name)) {
-                return hasGroundedUrl;
-            }
-            if ("navigate_back".equals(browserLocalName(name))) {
-                return mutablePage;
-            }
-            return (hasGroundedUrl || mutablePage) && (!sharedChrome || ownedSharedPage || hasBrowserContext);
-        }
-        if (browserIntent == BrowserIntent.NONE) {
-            return hasBrowserContext && isBrowserCurrentPageReadTool(name);
-        }
-        if (isBrowserSessionTool(name)) {
-            return existingBrowserContextRequested || browserTabManagementRequested;
-        }
-        if (isBrowserCurrentPageReadTool(name)) {
-            return readablePage;
-        }
-        return browserIntent == BrowserIntent.INTERACT
-                && mutablePage
-                && isBrowserInteractionTool(name);
-    }
-
-    private static boolean isPotentialExternalTool(LlmClient.Tool definition) {
-        String name = normalizedName(definition.name());
-        if (isExternalWebTool(name)) {
-            return true;
-        }
-        String description = definition.description() == null
-                ? ""
-                : definition.description().toLowerCase(Locale.ROOT);
-        return description.contains("互联网") || description.contains("联网")
-                || description.contains("网页") || description.contains("browser")
-                || description.contains("http") || description.contains(" url");
-    }
-
-    private static boolean isExternalWebTool(String name) {
-        return isWebSearchTool(name) || isWebFetchTool(name) || isBrowserTool(name);
-    }
-
     private static boolean isWebSearchTool(String name) {
         String lower = normalizedName(name);
-        return "web_search".equals(lower) || lower.endsWith("__web_search");
+        return "web_search".equals(lower) || lower.endsWith("__web_search")
+                || WebSearchPrimeResults.isSearchPrimeTool(lower);
     }
 
     private static boolean isWebFetchTool(String name) {
@@ -789,36 +349,8 @@ public final class TurnToolPolicy {
         return isBrowserTool(name) && BROWSER_NAVIGATION_TOOLS.contains(browserLocalName(name));
     }
 
-    private static boolean isBrowserNewPageTool(String name) {
-        return isBrowserTool(name) && BROWSER_NEW_PAGE_TOOLS.contains(browserLocalName(name));
-    }
-
-    private static boolean isBrowserConnectTool(String name) {
-        return isBrowserTool(name) && "connect".equals(browserLocalName(name));
-    }
-
-    private static boolean isBrowserDisconnectTool(String name) {
-        return isBrowserTool(name) && "disconnect".equals(browserLocalName(name));
-    }
-
-    private static boolean isBrowserStatusTool(String name) {
-        return isBrowserTool(name) && "status".equals(browserLocalName(name));
-    }
-
-    private static boolean isBrowserSessionTool(String name) {
-        return isBrowserTool(name) && BROWSER_SESSION_TOOLS.contains(browserLocalName(name));
-    }
-
     private static boolean isBrowserTabsTool(String name) {
         return isBrowserTool(name) && "tabs".equals(browserLocalName(name));
-    }
-
-    private static boolean isBrowserCurrentPageReadTool(String name) {
-        return isBrowserTool(name) && BROWSER_CURRENT_PAGE_READ_TOOLS.contains(browserLocalName(name));
-    }
-
-    private static boolean isBrowserInteractionTool(String name) {
-        return isBrowserTool(name) && BROWSER_INTERACTION_TOOLS.contains(browserLocalName(name));
     }
 
     private static boolean isBrowserHistoryNavigation(ToolInvocation invocation) {
@@ -834,23 +366,6 @@ public final class TurnToolPolicy {
         }
         String type = jsonText(invocation.argumentsJson(), "type").trim().toLowerCase(Locale.ROOT);
         return Set.of("back", "forward", "reload").contains(type);
-    }
-
-    private static boolean isBrowserPageSelection(ToolExecutionResult result) {
-        if (result == null || !isBrowserSessionTool(result.name())) {
-            return false;
-        }
-        String localName = browserLocalName(result.name());
-        return "select_page".equals(localName)
-                || ("tabs".equals(localName)
-                && "select".equals(jsonText(result.argumentsJson(), "action")
-                .trim().toLowerCase(Locale.ROOT)));
-    }
-
-    private static boolean isSuccessfulBrowserControl(String result) {
-        String text = result == null ? "" : result.toLowerCase(Locale.ROOT);
-        return !text.contains("无法") && !text.contains("失败")
-                && !text.contains("error") && !text.contains("failed");
     }
 
     private static String browserLocalName(String name) {
@@ -990,8 +505,6 @@ public final class TurnToolPolicy {
     }
 
     public enum ReasonCode {
-        NO_ACTION,
-        WEB_FORBIDDEN,
         UNGROUNDED_URL,
         TOOL_NOT_ADVERTISED
     }
@@ -1016,12 +529,6 @@ public final class TurnToolPolicy {
         private final ReentrantLock lock = new ReentrantLock(true);
     }
 
-    private enum BrowserIntent {
-        NONE,
-        READ,
-        INTERACT
-    }
-
     private record Decision(boolean allowed, ReasonCode code, String message) {
         static Decision allow() {
             return new Decision(true, null, "");
@@ -1034,8 +541,7 @@ public final class TurnToolPolicy {
 
     public record ToolExposure(List<LlmClient.Tool> definitions,
                                Set<String> advertisedNames,
-                               Set<String> groundedUrls,
-                               boolean browserContextEstablished) {
+                               Set<String> groundedUrls) {
         public ToolExposure {
             definitions = definitions == null ? List.of() : List.copyOf(definitions);
             advertisedNames = advertisedNames == null ? Set.of() : Set.copyOf(advertisedNames);
@@ -1043,7 +549,7 @@ public final class TurnToolPolicy {
         }
 
         public static ToolExposure none() {
-            return new ToolExposure(List.of(), Set.of(), Set.of(), false);
+            return new ToolExposure(List.of(), Set.of(), Set.of());
         }
     }
 }

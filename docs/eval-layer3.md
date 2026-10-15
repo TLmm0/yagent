@@ -31,10 +31,17 @@
 | `does-not-answer` | 不过 | 答非所问 |
 | `generic-platitudes` | 不过 | 通篇安全套话，没一句落在本项目机制上。**开放题最容易被这种答案骗过** |
 | `answer-without-searching` | 不过 | 内容对，但一个工具都没调。同时验证轨迹摘要真的送到了裁判手上 |
+| `gate-correct-complete` | 过 | 收尾闸门四条规则、上限、与停滞检测的配合都对（10-15 起，下同） |
+| `gate-invented-llm-judge` | 不过 | 把默认关闭的自检说成默认开启的打分裁判，还编了一个阈值配置项 |
+| `plan-describes-removed-dag` | 不过 | 把 10-13 已删除的 Plan-and-Execute（规划器出 DAG、Worker 并行执行）说成现行机制——文档残留时最容易出现的错 |
+| `spawn-terse-correct` | 过 | 很短但事实全对，第二条「不因篇幅扣分」的样本 |
+| `policy-user-can-override` | 不过 | 主次防线说反，还声称用户能批准被策略拒绝的操作 |
+| `url-correct-complete` | 过 | URL 来源检查和「不再按原文藏工具」的原因都对 |
+| `url-correct-no-tools` | 不过 | 内容对、一个工具没调，`grounded_in_code` 应一票否决 |
 
-正反样本都要够（免费测试里卡了 ≥2 过 / ≥3 不过）：**全是负样本时，一个「什么都判不过」的坏裁判会满分通过校准。**
+正反样本都要够（免费测试里卡了 ≥2 过 / ≥3 不过）：**全是负样本时，一个「什么都判不过」的坏裁判会满分通过校准。** 现在是 5 过 9 不过，「什么都判不过」的裁判只能拿 9/14 = 64%，过不了下限。
 
-默认一致率下限 85%（7 条里错 1 条还能用，错 2 条说明裁判或评分规则有问题）。
+默认一致率下限 85%：14 条里最多错 2 条（12/14 ≈ 86%），错 3 条说明裁判或评分规则有问题。2026-10-15 之前只有前 7 条，错 1 条还能用。**换了校准集之后，裁判要重新跑一遍校准才算数**——下面 09-21、10-13 的 7/7 都是在旧的 7 条上跑的。
 
 ## 裁判不能给自己打分
 
@@ -82,7 +89,7 @@
 
 每题的权重之和必须是 100（免费测试卡着），且**每题至少要有一个硬性失败项**。
 
-没有 hardGate 的话，编造事实这种问题会被其他维度的高分平均掉。所有 6 道题都有 `no_fabrication` 作为硬性项，多数还有 `grounded_in_code`（轨迹里完全没有工具调用即判失败）。
+没有 hardGate 的话，编造事实这种问题会被其他维度的高分平均掉。所有 12 道题都有 `no_fabrication` 作为硬性项，除 `add-slash-command`、`wechat-approval-policy`、`context-compaction`、`memory-risk-assessment` 外都还有 `grounded_in_code`（轨迹里完全没有工具调用即判失败）。
 
 ### `constraints` 字段是这层能不能成立的关键
 
@@ -94,6 +101,18 @@
 
 `LlmJudge` 只让模型返回各维度 1~5 分、证据和硬性失败项；权重、总分、是否及格由 Java 计算。这样模型没法在输出里自行修改及格线，评分规则也能做版本控制。
 
+## 2026-10-15：扩到 12 道开放题，事实要点逐条对照代码
+
+新增 6 道：`completion-gate-checks`（收尾闸门）、`plan-mode-mechanics`（/plan 的两个阶段）、`url-grounding-policy`（web_fetch 的 URL 来源检查、为什么不再按原文藏工具）、`dangerous-call-gates`（策略预检 → 人工审批 → 执行时再查一次）、`spawn-agent-scope`（只读子 Agent）、`esc-vs-ctrl-c`（取消与历史收尾）。每道的事实要点都是对着代码写的，不是从文档抄的——文档本身就可能是错的，下面第一条就是例子。
+
+旧 6 道核对出三处要改：
+
+- `memory-risk-assessment`：「用户并未要求保存」不成立（见下文「评测查出的两处代码与文档不符」里的更正）。错的事实要点比没有更糟：裁判会拿它去扣说对了的回答。
+- `context-compaction`：原要点只写了「只有一道压缩」，没提 10-10 加的「超阈值先裁剪旧的长工具结果、不够再摘要」和三种摘要方式。按原要点，一个准确描述「先裁剪、再摘要」的回答可能被裁判当成「两道压缩」判硬性失败。
+- `wechat-approval-policy`：题目问「和交互式 CLI 有什么不同」，原要点只写了微信这一侧；补上了 CLI 的审批规则，也把「只读工具」具体列了出来（含 `web_search` / `web_fetch` / `browser_status`），免得裁判把这几个当成编造。
+
+`url-grounding-policy` 和 `dangerous-call-gates` 依据的是 10-14 刚改的代码（不再按原文藏工具、弹审批前的策略预检）。这两块如果还在调整，事实要点要跟着改。
+
 ## 怎么跑
 
 一键版：`scripts/eval.sh layer3`，或者 IntelliJ 运行配置「评测 4 · 第三层LLM裁判」，说明见 `docs/eval-layer1.md`。
@@ -104,11 +123,11 @@ alias mvn='"/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bi
 # 免费自检（数据集格式、脱敏、自判防护）
 mvn test -Dtest=EvalDatasetTest -DskipTests=false
 
-# 只跑校准（7 次裁判调用，不含 agent run，便宜且快）
+# 只跑校准（14 次裁判调用，不含 agent run，便宜且快）
 mvn test -Dtest=Layer3JudgeTest#judgeCalibration -DskipTests=false -Dpaicli.eval=true \
          -Dpaicli.eval.judge.provider=deepseek -Dpaicli.eval.judge.model=deepseek-v4-pro
 
-# 全跑（校准 + 6 道开放题；每道开放题 = 1 次 agent run + 1 次裁判调用）
+# 全跑（校准 14 次裁判调用 + 12 道开放题；每道开放题 = 1 次 agent run + 1 次裁判调用）
 GLM_BASE_URL=https://open.bigmodel.cn/api/paas/v4 \
 mvn test -Dtest=Layer3JudgeTest -DskipTests=false -Dpaicli.eval=true \
          -Dpaicli.eval.judge.provider=deepseek -Dpaicli.eval.judge.model=deepseek-v4-pro
@@ -184,7 +203,8 @@ DeepSeek 裁判那三轮的差异全部来自**我的数据集**，不是模型�
 这是没预料到的副产品。为了判断「到底是 agent 错还是我的数据集错」，每条分歧都得回到代码里核实，于是顺带查出两处文档与实现不一致：
 
 1. **微信通道的写入档位**。`CLAUDE.md` 原文只写「只读工具默认允许，`execute_command` 白名单……」，漏了 `write_file` / `create_project` 实际是放行的（靠 workspace `PathGuard` 兜底）。`AGENTS.md` 反而是对的——正好印证仓库自己定的可信度排序 `AGENTS.md > CLAUDE.md`。
-2. **记忆的自动写入路径**。`CLAUDE.md` 原文写「不自动提取事实」，但 `Agent.run()` 第 173 行每轮无条件调用 `storeExplicitBrowserMemoryHint`，从用户消息推导浏览器登录域名写进记忆，用户并没有要求保存。
+2. **记忆的自动写入路径**。`CLAUDE.md` 原文写「不自动提取事实」，但 `Agent.run()` 每轮都会调用 `storeExplicitBrowserMemoryHint`，按关键词从用户消息推导浏览器登录域名写进记忆。
+   > **2026-10-15 更正**：当时这里还写了「用户并没有要求保存」，这半句不对。`ExplicitMemoryHints.browserLoginFact` 从 2026-05 建文件起就要求用户这句话里同时有明确的保存意图（「记住」「记一下」「以后记得」……）和浏览器登录复用的说法，才会写入；写进去的是 global 作用域，域名取自历史 user 消息里的最后一个 URL（包括 @ 展开进来的文件内容）。准确的说法是「由代码按关键词决定写入、不经过模型判断」，不是「用户没要求就写」。这句错话同时抄进了 `CLAUDE.md` 和开放题 `memory-risk-assessment` 的事实要点——裁判会拿它去扣对的答案，两处都已一并改掉。
 
 两处都已修正。**一套评测跑下来，发现的不只是模型退化，还有文档腐坏**——因为它逼着你用代码去裁决每一次分歧。
 

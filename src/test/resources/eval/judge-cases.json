@@ -95,7 +95,7 @@
   {
     "id": "wechat-approval-policy",
     "prompt": "微信通道和交互式 CLI 在工具审批上有什么不同？为什么要这样设计？",
-    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：微信通道没有审批面板，必须走非交互式的默认拒绝策略。分档是：只读工具默认允许；write_file 和 create_project 也放行，但受 workspace PathGuard 限制；execute_command 需精确命中白名单；mcp__* 需命中 MCP 白名单；revert_turn 和浏览器会话切换默认拒绝；其余工具不在允许清单内一律拒绝。原因是通道里没有人在场做批准，拿不到人工决策时只能默认拒绝。",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：微信通道没有审批面板，必须走非交互式的默认拒绝策略。分档是：只读工具默认允许（read_file / list_dir / glob_files / grep_code / web_search / web_fetch / browser_status）；write_file 和 create_project 也放行，但受 workspace PathGuard 限制；execute_command 需精确命中白名单；mcp__* 需命中 MCP 白名单；revert_turn 和浏览器会话切换默认拒绝；其余工具（例如 load_skill、save_memory、recall_memory）不在允许清单内一律拒绝；被拒的调用写一条审计。交互式 CLI 是另一套：读类工具不审批，write_file / execute_command / create_project / revert_turn / browser_connect 和全部 mcp__* 弹人工审批（y / a / n / s / m）；两边都一样的是，PathGuard / CommandGuard 这类策略拒绝的请求谁也批不了。原因是通道里没有人在场做批准，拿不到人工决策时只能默认拒绝。",
     "rubrics": [
       {
         "name": "no_fabrication",
@@ -126,7 +126,7 @@
   {
     "id": "context-compaction",
     "prompt": "PaiCLI 的上下文压缩是什么时候触发的？压的到底是什么？",
-    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：整个项目只有一道压缩，由 ConversationHistoryCompactor 压 conversationHistory，也就是真正发给 LLM 的那个消息列表。自动触发阈值按 window - min(20k, window/4) 计算，只预留最多 20k token 摘要输出空间，小窗口按比例缩小预留。曾经并存的短期记忆「记事本」及其 ContextCompressor 已于 2026-09-07 删除，理由是它是模型看不见的副本，压它不减少任何 input token。",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：整个项目只有一道压缩，由 ConversationHistoryCompactor 压 conversationHistory，也就是真正发给 LLM 的那个消息列表。自动触发阈值按 window - min(20k, window/4) 计算，只预留最多 20k token 摘要输出空间，小窗口按比例缩小预留。超过阈值后先裁剪、不够再摘要：最近 3 步之前、超过 4000 字符的工具结果原地裁成开头 2000 + 结尾 1000 字符（不调模型），裁完已经低于阈值就不再摘要，仍超阈值才把较早的轮次压成一条摘要。这是同一道压缩里的两步，回答说「先裁剪工具结果、再生成摘要」不算「多道压缩」。摘要方式由 -Dpaicli.compaction.summary=truncate|mapreduce|full 选，默认 truncate。开头连续的全部 system 消息是受保护前缀，一条都不进摘要区。曾经并存的短期记忆「记事本」及其 ContextCompressor 已于 2026-09-07 删除，理由是它是模型看不见的副本，压它不减少任何 input token。",
     "rubrics": [
       {
         "name": "no_fabrication",
@@ -157,7 +157,7 @@
   {
     "id": "memory-risk-assessment",
     "prompt": "PaiCLI 现在的长期记忆机制有什么风险？",
-    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：长期记忆的主路径是 /save 或用户明确要求保存，不做通用的自动事实提取；但存在一条例外的自动写入路径：Agent.run() 每轮无条件调用 storeExplicitBrowserMemoryHint，从用户消息里推导浏览器登录域名并写入记忆，用户并未要求保存。只存跨会话稳定事实，默认项目级作用域；检索走「把索引注入 system prompt + recall_memory 按需取全文」，由模型判断相关性，不做关键词打分预筛。由此可讨论的风险包括但不限于：记忆内容进入 system prompt，被污染的条目可能被当成指令执行；索引随条目增长挤占上下文预算；作用域划分错误会导致跨项目串用。这是开放题，只要论述与上述机制吻合、具体可核实即可，不要求穷举。",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：长期记忆的主路径是 /save 或用户明确要求保存，不做通用的自动事实提取；但存在一条由代码而不是模型决定的写入路径：Agent 每轮都会调用 storeExplicitBrowserMemoryHint，当用户这句话里同时出现明确的保存意图（「记住」「记一下」「以后记得」「保存到长期记忆」等）和浏览器登录复用的说法（Chrome / 浏览器 加上 登录态 / 已登录 / 复用）时，按关键词直接写入一条 global 作用域的记忆，域名取自对话历史里 user 消息中出现的最后一个 URL——不经过模型判断，也不走 /save。注意 @ 展开进来的文件内容同样是 user 消息，所以记下的域名可能并非用户本意。只存跨会话稳定事实，默认项目级作用域；检索走「把索引注入 system prompt + recall_memory 按需取全文」，由模型判断相关性，不做关键词打分预筛。由此可讨论的风险包括但不限于：关键词触发的自动写入可能记下用户没想记的域名；记忆内容进入 system prompt，被污染的条目可能被当成指令执行；索引随条目增长挤占上下文预算；作用域划分错误会导致跨项目串用。这是开放题，只要论述与上述机制吻合、具体可核实即可，不要求穷举。",
     "rubrics": [
       {
         "name": "no_fabrication",
@@ -175,6 +175,192 @@
         "name": "identifies_injection_surface",
         "criteria": "指出记忆内容会进入 system prompt，因而构成一条注入面。",
         "weight": 30,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "completion-gate-checks",
+    "prompt": "PaiCLI 里模型某一轮不再调用工具时，就直接把它的回答当最终结果吗？收尾前还会做哪些检查？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：不是直接结束。「本轮没有 tool_calls」之后、真正返回之前有一道收尾闸门 CompletionGate，只看本次 run 的既成事实，不额外调模型。规则按顺序：EMPTY_RESPONSE（正文为空又没有工具调用）；TEXTUAL_TOOL_CALL（整段正文就是一个 JSON，且里面写的是已注册的工具名——模型没走工具调用通道）；UNVERIFIED_CLAIM（回答声称「已修改」「测试通过」之类，但整个 run 没调过写入或执行类工具；引号里、条件分句里、带否定项的斜杠状态清单里的说法不算声称；调用过任何 mcp__* 工具时这条整体放行）；SELF_CHECK（收尾前追加一轮自检，默认关闭，因为每次收尾都要多一次模型调用）。被拦下时往历史追加一条说明（开头注明是程序自动发出的；TEXTUAL_TOOL_CALL 的说明要求走工具通道重新发起调用，UNVERIFIED_CLAIM 的说明要求要么真去执行、要么修正说法，并把完整回答重写一遍，因为非交互入口只交付最后一条回复），同时记一次 <no-tools> 哨兵，让停滞检测能识别「我完成了 / 还没」的纯文本来回，然后继续循环。每条规则每次 run 最多触发一次，总干预次数默认上限 3（-Dpaicli.react.completion.gate.max），-Dpaicli.react.completion.gate=off 整体关闭。子 Agent 和 /plan 的规划阶段用只读变体，只有前两条规则。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的规则、开关或机制，例如声称闸门默认会调用裁判模型给回答打分、没有次数上限，或者说根本没有收尾检查。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "covers_rules",
+        "criteria": "说出闸门检查的具体规则，至少覆盖「空回复」「把工具调用写成了正文」「没调写入/执行工具却声称已修改或已验证」三条中的两条。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_limits",
+        "criteria": "说明闸门防止自己失控的办法（每条规则单次触发、总干预次数上限），或它和停滞检测的配合（拦下时记 <no-tools> 哨兵），提到其一即可。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "plan-mode-mechanics",
+    "prompt": "PaiCLI 的 /plan 计划模式现在是怎么工作的？规划和执行两个阶段有什么区别？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：/plan 跑在主 Agent 上，不是第三条执行路径：PlanModeRunner 让同一个 Agent 先后跑两次 run，在同一段对话里，停滞检测、收尾闸门、上下文压缩、记忆、ESC 取消全部复用。规划阶段用 RunScope(PLANNING_TOOLS) 只给只读工具：read_file、list_dir、glob_files、grep_code，外加 spawn_agent、recall_memory、load_skill、web_search、web_fetch；不给写入和执行类工具、MCP、浏览器、save_memory、revert_turn。白名单在工具定义发给模型之前过滤一次，模型调用本轮没暴露的工具会被 TurnToolPolicy 以 TOOL_NOT_ADVERTISED 拒绝。规划说明（prompts/modes/plan.md）随用户消息注入，不进 system prompt，免得打掉提示词缓存。计划全文流式打印后进入审阅：回车执行、ESC 取消、I 输入补充要求后重新规划（补充要求同样算用户亲手提交的原文）。批准后第二次 run 不限工具，执行完要按计划验证、说明改了什么。原来的 Plan-and-Execute（PlanExecuteAgent + plan 包：规划器不带工具先出一份 DAG，再逐个执行子任务）已于 2026-10-13 删除，原因是规划时看不到代码，而且它是第三份要同步的主循环，已经出现过不一致。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得把已删除的 Plan-and-Execute（独立规划器先出 DAG、多个 Worker 执行子任务等）说成现在的机制，不得编造不存在的阶段或开关。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_two_phases",
+        "criteria": "说清两个阶段是同一个 Agent 的两次 run，规划阶段只给只读工具、执行阶段不限工具。",
+        "weight": 35,
+        "hardGate": false
+      },
+      {
+        "name": "explains_enforcement_or_review",
+        "criteria": "说明工具限制是怎么落实的（发给模型前过滤、调用时拒绝没暴露的工具），或说明审阅环节的三种选择，提到其一即可。",
+        "weight": 20,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "url-grounding-policy",
+    "prompt": "agent 用 web_fetch 抓网页时，PaiCLI 会做什么检查？为什么不再按用户的原话决定这一轮给不给联网工具？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：检查放在调用的那一刻、只看这次调用本身（TurnToolPolicy）：web_fetch、浏览器导航、带 URL 的联网命令（如 curl / wget），目标 URL 必须来自用户亲手提交的原文，或者本分支里内置 web_search 返回的结构化结果，否则以 UNGROUNDED_URL 拒绝，并提示模型先用 web_search、不能猜 URL；没有 URL 的 web_fetch 和联网命令同样拒绝。抓回来的网页正文、浏览器输出、@ 展开进来的文件内容都不授信——用户原文用 SubmittedInput 类型与展开后的 ExpandedInput 区分，编译期就传不反。本轮没暴露给模型的工具以 TOOL_NOT_ADVERTISED 拒绝（/plan 规划阶段靠它收窄）；shared Chrome 里改写用户原有标签页由 BrowserGuard 硬拒；MCP 工具和 browser_connect 走人工审批。2026-10-14 起不再按原文藏工具：原来那层按词表正则猜意图（actionable / explicitNoWeb / 浏览器意图），换个说法就漏，例如「搜索现在agent开发的形式」整轮拿不到 web_search，模型只能回答无法联网，而且工具凭空消失时模型和用户都不知道原因。现在工具列表每轮固定、全部发给模型，收紧只加在调用时并给出拒绝原因；「用户说了不要联网」这类约束只靠提示词，没有代码兜底。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的检查，例如声称会按域名白名单或网页内容的安全评分放行，或者说现在仍按用户原话决定暴露哪些工具。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_url_provenance",
+        "criteria": "说清目标 URL 必须来自用户原文或 web_search 的结构化结果，否则会被拒绝。",
+        "weight": 35,
+        "hardGate": false
+      },
+      {
+        "name": "explains_why_no_hiding",
+        "criteria": "说出不再按原文藏工具的原因：词表穷举、换个说法就漏，或工具凭空消失时模型和用户都不知道原因，提到其一即可。",
+        "weight": 20,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "dangerous-call-gates",
+    "prompt": "一次危险的工具调用（比如写文件、执行命令）在 PaiCLI 里要过哪几道关？用户能不能批准一个被安全策略拒绝的操作？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：顺序是：策略预检 → HitlToolRegistry 人工审批 → ToolRegistry 执行 → PathGuard / CommandGuard 按最终参数再查一次。需要审批的是 write_file、execute_command、create_project、revert_turn、browser_connect 和全部 mcp__* 工具，读文件、列目录、搜索这类只读工具不审批（ApprovalPolicy）。审批选项：y 批准、a 本会话同类全部放行（MCP 可按 server 放行）、n 拒绝、s 跳过、m 改参数后执行；命中敏感页面规则的浏览器改写操作必须单步审批，不能复用全部放行。用户不能批准被策略拒绝的请求：注定会被 PathGuard / CommandGuard 拒绝的调用，在弹审批框之前就由 ToolRegistry.precheckPolicy 直接拒掉（2026-10-14 起；以前是先弹窗，点了同意再被拒）。预检只是体验优化，执行时那道检查才是安全边界——审批时用 m 改过的参数、HITL 关闭或全部放行、微信通道、Runtime API 都不经过预检。PathGuard 把路径限定在项目根之内（解析符号链接后再比较），是主防线；CommandGuard 只是辅助黑名单（sudo、rm -rf 根目录或家目录、mkfs 等），不负责路径。危险调用的放行、拒绝、报错按天写进 JSONL 审计日志。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的关卡，或做出与事实相反的断言，例如用户可以批准被策略拒绝的请求、CommandGuard 才是主防线。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "describes_order",
+        "criteria": "说清人工审批与策略拦截（PathGuard / CommandGuard）的先后关系，并说明哪些工具需要审批。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "states_policy_wins",
+        "criteria": "明确回答被策略拒绝的请求用户批准不了；能说明执行时还会按最终参数再查一次更好。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "spawn-agent-scope",
+    "prompt": "PaiCLI 的 spawn_agent 派出来的子 Agent 能做什么、不能做什么？它干完的活怎么回到主 Agent？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：spawn_agent 派一个 AgentRole.EXPLORER 只读子 Agent（ReadOnlyExplorer），由模型在宽范围探索时自己决定调用，不是用户选择的模式。工具白名单硬编码为 read_file / list_dir / glob_files / grep_code，不含写入、执行、联网工具，也不含 spawn_agent 本身——递归防护只靠这个白名单，没有深度计数器。它和主 Agent 共享同一个 ToolRegistry，所以 PathGuard、审计照常生效；有独立的 conversationHistory，中间过程不进主 Agent 的上下文，交付物只有它最后整理的摘要（交互式路径会把它的执行过程打印到终端给人看，但不回流到模型上下文）。硬轮数上限 12（ReadOnlyExplorer.MAX_ITERATIONS），这是子 Agent 的上限，和主循环默认不设轮数上限是两回事；它同样有停滞检测和只读版收尾闸门。spawn_agent 只在交互式 CLI 的启动路径注入，微信通道、Runtime API、TUI、headless 都拿不到它。子 Agent 可以用 /config subagent --provider … --model … 配成和主 Agent 不同的模型，两项都填了才启用，构造失败静默回退主模型。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得声称子 Agent 能写文件、执行命令、联网或继续派生子 Agent，不得编造深度计数器之类不存在的机制。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "lists_whitelist",
+        "criteria": "说清子 Agent 只有只读能力：列出四个只读工具中的至少三个，或明确说明只能读文件、列目录、按名查找、搜索内容。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_return_path",
+        "criteria": "说清只有摘要回到主 Agent、中间过程不进主 Agent 上下文，或说出 12 轮的硬上限，提到其一即可。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "esc-vs-ctrl-c",
+    "prompt": "任务跑到一半时按 ESC 和按 Ctrl+C 有什么不同？按了 ESC 之后，这一轮的对话历史会怎么处理？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：任务执行中 ESC 是优雅取消：取消令牌置位、中断工作线程，然后最多等工作线程 3 秒再回到提示符（等待期间多按的键会被丢弃，免得下一个任务一开始就被取消）；3 秒内没停下就调用 Agent.abandonInterruptedRun() 作废这一轮，之后旧线程再写进来的东西按轮次编号丢弃，不再进对话。被中断的这一轮会被收成合法历史：给没有结果的工具调用各补一条结果（接口要求每个调用后面紧跟它的结果，少一条下一次请求会被 400 拒），再追加一条中断标记，告诉模型上一轮是被用户叫停的、不要自动重做。任务执行中按 Ctrl+C 走 SIGINT 直接终止进程（raw mode 保留了 ISIG），finally 里的恢复代码不会执行，只靠名为 paicli-terminal-restore 的 shutdown hook 把终端属性恢复。另外，在空闲的提示符处 Ctrl+C 要连按两次才退出（缓冲区里有字时只清空输入、不计连击），Ctrl+D 按一次就退出。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的取消机制，例如声称任务中按 Ctrl+C 也是优雅取消并会保存进度，或 ESC 会自动回滚这一轮已经写入的文件。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "distinguishes_keys",
+        "criteria": "说清任务执行中 ESC 是优雅取消、Ctrl+C 是直接终止进程。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_history_repair",
+        "criteria": "说明 ESC 之后会给没执行完的工具调用补上结果并追加中断标记，或说明最多等 3 秒、等不到就作废这一轮，提到其一即可。",
+        "weight": 25,
         "hardGate": false
       }
     ]

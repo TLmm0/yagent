@@ -67,6 +67,8 @@ DeepSeek 当前不发送图片输入：`supportsImageInput()` 返回 false，含
 
 各 provider：zhipu(`GLM_API_KEY` + 可选 `ZHIPU_SEARCH_ENGINE`) / serpapi(`SERPAPI_KEY`) / searxng(`SEARXNG_URL`)
 
+provider 之前还有两条 MCP 优先路：Step 3.7 Flash + `mcp__step_search__web_search`（结果是纯文本，不授信 URL）；注册了任意 `mcp__*__web_search_prime`（智谱 Coding Plan 搜索 MCP）时内置 `web_search` 优先走它，`WebSearchPrimeResults` 把它双重编码的 JSON 解析成 `SearchResult`，`link` 字段进 `discoveredUrls` 授信；模型直接调这个 MCP 时同样授信。MCP 报错或格式不对（解析返回 null）才退回 provider，确实没搜到（空数组）不退回。内置路径调用 MCP 时绕过 HITL（参数固定的只读搜索）。
+
 ### Web Fetch Security (NetworkPolicy)
 
 scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/site-local) / 响应体上限 5MB / 超时 30s / 限流 30次/60s
@@ -136,7 +138,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 
 ### HITL System
 
-- 危险工具：write_file(中) / execute_command(高) / create_project(中) / revert_turn(高)
+- 危险工具：write_file(中) / edit_file(中) / execute_command(高) / create_project(中) / revert_turn(高) / browser_connect(中)
 - 审批选项：y(批准) / a(全部放行) / n(拒绝) / s(跳过) / m(修改参数)
 - fail-safe：连续 5 次无效输入判为 REJECTED
 - 并发：requestApproval 整体 synchronized
@@ -145,9 +147,9 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 
 - `PathGuard`：路径限定在项目根内（绝对路径外逃 / `..` 穿越 / 符号链接逃逸）
 - `CommandGuard`：fast-fail 黑名单（sudo/rm -rf/mkfs/dd/fork bomb/curl|sh 等）
-- `ResourceLimit`：write_file 5MB / execute_command 60s + 8KB 输出
+- `ResourceLimit`：write_file / edit_file 5MB（edit_file 按替换后的内容算）/ execute_command 60s + 8KB 输出
 - `AuditLog`：JSONL 字段 timestamp/tool/args/outcome/reason/approver/durationMs
-- 拦截顺序：HitlToolRegistry → ToolRegistry → 策略层。用户无法批准策略拒绝的请求
+- 拦截顺序：策略预检 → HitlToolRegistry → ToolRegistry → 策略层。用户无法批准策略拒绝的请求，注定被拒的调用也不会弹审批（`ToolRegistry.precheckPolicy()`）；执行时按最终参数再查一次
 
 ### Parallel Tool Execution
 
@@ -162,7 +164,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 - Prompt 不包含 Freshness Policy，也不对“最新/当前/今天”等关键词做自动 `web_search` 预检。模型只能在顶层用户目标明确时主动选择联网工具；明确“不要联网”始终优先。
 - 顶层输入只是裸标题、主题或摘录，且无动作、问题或目标时，当前轮只做澄清，不调用任何工具。模型不得根据标题、记忆或自己的 reasoning 猜测 URL。
 - 用户明确要求查找但没有 URL 时，先 `web_search`；`web_fetch` 或 Chrome / MCP 导航 URL 只能来自用户实际提交的顶层原文（不能是 `@path` / MCP resource 展开正文），或同一执行分支由搜索 provider 返回的结构化 `discoveredUrls`。搜索正文、snippet、query 回显、错误提示、`web_fetch` 正文、浏览器导航/快照/网络列表、普通本地工具结果、assistant reasoning、回复文本和 tool arguments 都不能建立 URL provenance；当前 StepSearch MCP 的非结构化文本不会生成凭据。
-- `TurnToolPolicy` 是运行时确定性边界：主 Agent（含 /plan 的两个阶段）和子 Agent 都必须单独传入用户提交原文与展开后的执行内容，派生出来的子任务不能自行获得联网授权。/plan 审阅时的补充要求会并进策略输入，下一次 run 重建策略；/plan 的规划和执行都走 `TurnToolPolicy.forExplicitTask`（用户敲了 /plan 就是明确交代了任务），规划阶段另用 `Agent.RunScope` 白名单只暴露只读工具。任务结果文本不作为授权来源。（`forkWithTrustedUrls` / `TrustedUrlContext` 原本服务于 Plan-and-Execute 的 DAG 后继依赖，2026-10-13 起生产代码已不再调用。）grounded URL 先只曝光导航，成功导航只建立当前页读取上下文，读取结果不产生新 URL 授权；交互工具必须有顶层原文明确授权。shared Chrome 的真实模式与 PaiCLI-owned 当前页从 `BrowserSession` 跨轮注入策略；非 owned 标签页只在用户明确要求时开放只读，导航/写入/关闭会硬拒绝，导航结果的全量 `# Pages` 会在回灌模型前裁成单页回执。策略在 StepSearch、内置 SearchProvider / WebFetcher 和 Chrome / MCP 路由之前执行，拒绝结果不得用 fallback 绕过。
+- `TurnToolPolicy` 是运行时确定性边界，2026-10-14 起只在调用时检查、不按原文猜意图（工具每轮全部曝光）：主 Agent（含 /plan 的两个阶段）和子 Agent 都必须单独传入用户提交原文与展开后的执行内容，可信 URL 只来自提交原文和本分支 `web_search` 的结构化结果，展开内容、任务结果文本、读取结果都不授信。/plan 规划阶段用 `Agent.RunScope` 白名单只暴露只读工具，`authorize()` 拒绝白名单外调用（`TOOL_NOT_ADVERTISED`）。（`forkWithTrustedUrls` / `TrustedUrlContext` 原本服务于 Plan-and-Execute 的 DAG 后继依赖，2026-10-13 起生产代码已不再调用。）shared Chrome 里非 owned 标签页的导航/写入/关闭由 `BrowserGuard` 硬拒绝，`browser_connect` 走 HITL 审批，导航结果的全量 `# Pages` 会在回灌模型前裁成单页回执。策略在 StepSearch、内置 SearchProvider / WebFetcher 和 Chrome / MCP 路由之前执行，拒绝结果不得用 fallback 绕过。
 - StepSearch 优先级：通过 `TurnToolPolicy` 后，当前模型 provider=`step` 且 model 以 `step-3.7-flash` 开头，并且自动/显式 `mcp__step_search__web_search` / `mcp__step_search__web_fetch` 已注册时，内置 `web_search` / `web_fetch` 会先代理到 StepSearch MCP；MCP 未就绪或返回不可用结果时回退原实现。
 - 本地“当前项目/当前 README/当前文件/当前代码”属于代码库任务，应选择 `glob_files` / `grep_code` / `read_file`，而不是联网工具。
 - JS 渲染 fallback 到 Chrome DevTools MCP
@@ -193,7 +195,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 - system prompt 索引段注入到主 Agent 和子 Agent 两处提示词末尾，上限 20 个 / 4KB
 - load_skill 工具把 SKILL.md 正文(5KB 截断)写入 SkillContextBuffer
 - Agent / SubAgent 每轮调模型前（LSP 诊断之后）取出 buffer，作为一条 user 消息追加进对话，所以同一次 run 里就能读到正文；run 开头的前置注入只兜底「加载完还没来得及取就结束」的情况
-- buffer 一次性消费，最多 3 个 skill body
+- buffer 一次性消费，同名去重，不设个数上限（正文取出后留在对话历史里，上下文占用归压缩管）
 
 ### Better Harness
 
@@ -227,7 +229,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 
 ### LSP Diagnostics (Phase 17)
 
-- write_file 成功后对 Java 文件做 JavaParser 语法诊断
+- write_file / edit_file 成功后对 Java 文件做 JavaParser 语法诊断
 - 诊断作为合成 user message 注入下一轮 LLM 请求
 - `PAICLI_LSP_ENABLED=false` 关闭
 
@@ -274,7 +276,7 @@ ReAct 主循环 / 对话历史 / 工具调用与结果回灌
 system / user / assistant / tool_call / tool_result 原始消息的 append-only JSONL 账本 / mode-actor-source 归因 / POSIX 权限收紧
 
 ### PlanModeRunner.java
-/plan 计划模式：同一个 Agent 先用 `RunScope(PLANNING_TOOLS, explicitTask)` 只读规划，审阅（执行 / 取消 / 补充后重新规划）后再不限工具执行 / 计划文本取 `Agent.lastFinalContent()` / 规划说明 `prompts/modes/plan.md`（2026-10-13 起替代 PlanExecuteAgent + Planner + ExecutionPlan）
+/plan 计划模式：同一个 Agent 先用 `RunScope(PLANNING_TOOLS)` 只读规划，审阅（执行 / 取消 / 补充后重新规划）后再不限工具执行 / 计划文本取 `Agent.lastFinalContent()` / 规划说明 `prompts/modes/plan.md`（2026-10-13 起替代 PlanExecuteAgent + Planner + ExecutionPlan）/ 规划回复以 `【待确认】` 结尾时不进审阅，`pendingClarification()` 交给入口保存，下一条输入走 `resume()` 接着只读规划（2026-10-15 起）
 
 ### ReadOnlyExplorer.java
 `spawn_agent` 的实现 / 只读工具白名单 / 硬轮数上限 / ModelContext 作用域绑定

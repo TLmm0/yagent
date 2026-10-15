@@ -52,9 +52,8 @@ class TurnInputTypesTest {
      */
     @Test
     void stringOverloadStaysPackagePrivateSoProductionCodeCannotReachIt() throws Exception {
-        for (Class<?>[] signature : List.of(
-                new Class<?>[]{String.class},
-                new Class<?>[]{String.class, boolean.class, boolean.class})) {
+        for (Class<?>[] signature : List.<Class<?>[]>of(
+                new Class<?>[]{String.class})) {
             Method method = TurnToolPolicy.class.getDeclaredMethod("fromUserInput", signature);
             assertFalse(java.lang.reflect.Modifier.isPublic(method.getModifiers()),
                     "fromUserInput" + Arrays.toString(signature) + " 一旦转 public，生产代码就能绕过类型边界");
@@ -62,7 +61,7 @@ class TurnInputTypesTest {
         // 类型化的那条必须是 public，否则 agent 包够不到
         assertTrue(java.lang.reflect.Modifier.isPublic(
                         TurnToolPolicy.class.getDeclaredMethod(
-                                "fromUserInput", SubmittedInput.class, boolean.class, boolean.class)
+                                "fromUserInput", SubmittedInput.class)
                                 .getModifiers()),
                 "SubmittedInput 重载必须 public");
     }

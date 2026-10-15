@@ -59,4 +59,16 @@ class WechatPolicyDeciderTest {
         assertFalse(decider.decide("save_memory", "{\"fact\":\"secret\"}").allowed());
         assertFalse(decider.decide("browser_connect", "{}").allowed());
     }
+
+    /**
+     * 写文件一档放行，edit_file 和 write_file 待遇相同：都靠 workspace PathGuard 兜底，不靠审批。
+     * 只放行 write_file 的话，模型在微信里改已有文件只能退回整份重写。
+     */
+    @Test
+    void allowsFileWritesInsideWorkspace() {
+        WechatPolicyDecider decider = new WechatPolicyDecider(WechatPolicyConfig.forWorkspace(tempDir));
+        assertTrue(decider.decide("write_file", "{\"path\":\"a.txt\",\"content\":\"x\"}").allowed());
+        assertTrue(decider.decide("edit_file",
+                "{\"path\":\"a.txt\",\"old_string\":\"x\",\"new_string\":\"y\"}").allowed());
+    }
 }

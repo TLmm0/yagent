@@ -8,6 +8,7 @@ import com.paicli.browser.BrowserGuard;
 import com.paicli.browser.BrowserSession;
 import com.paicli.browser.SensitivePagePolicy;
 import com.paicli.mcp.protocol.McpToolDescriptor;
+import com.paicli.policy.AuditLog;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -81,6 +82,7 @@ class HitlToolRegistryTest {
         Path target = tempDir.resolve("should-not-exist.txt");
         StubHandler stub = new StubHandler(req -> ApprovalResult.reject("too risky"));
         HitlToolRegistry registry = new HitlToolRegistry(stub);
+        registry.setProjectPath(tempDir.toString());
 
         String result = registry.executeTool("write_file",
                 "{\"path\":\"" + target.toString().replace("\\", "\\\\") + "\",\"content\":\"x\"}");
@@ -99,6 +101,7 @@ class HitlToolRegistryTest {
         Path target = tempDir.resolve("skipped.txt");
         StubHandler stub = new StubHandler(req -> ApprovalResult.skip());
         HitlToolRegistry registry = new HitlToolRegistry(stub);
+        registry.setProjectPath(tempDir.toString());
 
         String result = registry.executeTool("write_file",
                 "{\"path\":\"" + target.toString().replace("\\", "\\\\") + "\",\"content\":\"x\"}");
@@ -238,6 +241,112 @@ class HitlToolRegistryTest {
         String result = registry.executeTool("list_dir", "{\"path\":\".\"}");
         assertFalse(result.startsWith("[HITL]"));
         assertEquals(0, stub.requestCount());
+    }
+
+    // ------------------ 审批前的策略预检 ------------------
+
+    /**
+     * 注定被 CommandGuard 拒绝的命令不弹审批：点了同意也执行不了，只会让人以为自己授权过。
+     * 拒绝消息和审计记录要和执行时的策略拒绝一致（approver=policy）。
+     */
+    @Test
+    void commandDeniedByPolicyIsRejectedWithoutApproval(@TempDir Path tempDir) {
+        String previous = System.getProperty("paicli.audit.dir");
+        System.setProperty("paicli.audit.dir", tempDir.resolve("audit").toString());
+        try {
+            StubHandler stub = new StubHandler(req -> {
+                throw new AssertionError("策略注定拒绝的命令不应弹审批");
+            });
+            HitlToolRegistry registry = new HitlToolRegistry(stub);
+
+            String result = registry.executeTool("execute_command", "{\"command\":\"sudo ls\"}");
+
+            assertTrue(result.startsWith("🛡️ 策略拒绝"), "应直接返回策略拒绝: " + result);
+            assertTrue(result.contains("sudo"));
+            assertEquals(0, stub.requestCount());
+            List<AuditLog.AuditEntry> recent = registry.getAuditLog().readRecent(10);
+            assertEquals(1, recent.size());
+            assertEquals(AuditLog.OUTCOME_DENY, recent.get(0).outcome());
+            assertEquals(AuditLog.APPROVER_POLICY, recent.get(0).approver());
+        } finally {
+            if (previous == null) {
+                System.clearProperty("paicli.audit.dir");
+            } else {
+                System.setProperty("paicli.audit.dir", previous);
+            }
+        }
+    }
+
+    /**
+     * 写到项目根外的 write_file 同样不弹审批，也不落盘。
+     */
+    @Test
+    void writeOutsideProjectRootIsRejectedWithoutApproval(@TempDir Path tempDir) throws Exception {
+        Path projectRoot = Files.createDirectories(tempDir.resolve("project"));
+        Path outside = tempDir.resolve("outside.txt");
+        StubHandler stub = new StubHandler(req -> {
+            throw new AssertionError("路径越界的写入不应弹审批");
+        });
+        HitlToolRegistry registry = new HitlToolRegistry(stub);
+        registry.setProjectPath(projectRoot.toString());
+
+        String result = registry.executeTool("write_file",
+                "{\"path\":\"" + outside.toString().replace("\\", "\\\\") + "\",\"content\":\"x\"}");
+
+        assertTrue(result.startsWith("🛡️ 策略拒绝"), "应直接返回策略拒绝: " + result);
+        assertTrue(result.contains("路径越界"));
+        assertFalse(Files.exists(outside));
+        assertEquals(0, stub.requestCount());
+    }
+
+    @Test
+    void createProjectEscapingRootIsRejectedWithoutApproval(@TempDir Path tempDir) throws Exception {
+        Path projectRoot = Files.createDirectories(tempDir.resolve("project"));
+        StubHandler stub = new StubHandler(req -> {
+            throw new AssertionError("路径越界的 create_project 不应弹审批");
+        });
+        HitlToolRegistry registry = new HitlToolRegistry(stub);
+        registry.setProjectPath(projectRoot.toString());
+
+        String result = registry.executeTool("create_project", "{\"name\":\"../escaped\",\"type\":\"java\"}");
+
+        assertTrue(result.startsWith("🛡️ 策略拒绝"), "应直接返回策略拒绝: " + result);
+        assertFalse(Files.exists(tempDir.resolve("escaped")));
+        assertEquals(0, stub.requestCount());
+    }
+
+    /**
+     * 预检只拦注定被拒的调用，普通命令照常弹审批。
+     */
+    @Test
+    void commandPassingPolicyStillRequiresApproval() {
+        StubHandler stub = new StubHandler(req -> ApprovalResult.reject("not now"));
+        HitlToolRegistry registry = new HitlToolRegistry(stub);
+
+        String result = registry.executeTool("execute_command", "{\"command\":\"echo hi\"}");
+
+        assertTrue(result.startsWith("[HITL]"), "应走到人工审批: " + result);
+        assertEquals(1, stub.requestCount());
+    }
+
+    /**
+     * 预检之后，用户在审批里把参数改到项目根外，执行时那道检查照样拒绝。
+     * 这就是有了预检、执行时的检查也不能删的原因。
+     */
+    @Test
+    void modifiedArgsAreCheckedAgainAtExecution(@TempDir Path tempDir) throws Exception {
+        Path projectRoot = Files.createDirectories(tempDir.resolve("project"));
+        Path outside = tempDir.resolve("outside.txt");
+        String modifiedArgs = "{\"path\":\"" + outside.toString().replace("\\", "\\\\") + "\",\"content\":\"x\"}";
+        StubHandler stub = new StubHandler(req -> ApprovalResult.modify(modifiedArgs));
+        HitlToolRegistry registry = new HitlToolRegistry(stub);
+        registry.setProjectPath(projectRoot.toString());
+
+        String result = registry.executeTool("write_file", "{\"path\":\"inside.txt\",\"content\":\"x\"}");
+
+        assertEquals(1, stub.requestCount(), "原参数在项目内，应正常弹审批");
+        assertTrue(result.startsWith("🛡️ 策略拒绝"), "改过的参数越界，执行时应被拒: " + result);
+        assertFalse(Files.exists(outside));
     }
 
     /** 可预设决策结果的 HitlHandler stub。 */

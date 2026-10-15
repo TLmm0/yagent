@@ -192,6 +192,13 @@ class CompletionGateTest {
         assertTrue(gate.evaluate(facts("已修改 Agent.java。", "write_file")).accepted());
     }
 
+    /** edit_file 是改已有文件的主路径，用它改过再说「已修改」不能被当成没动手。 */
+    @Test
+    void claimBackedByEditFileIsAccepted() {
+        CompletionGate gate = gate(CompletionGate.Rule.UNVERIFIED_CLAIM);
+        assertTrue(gate.evaluate(facts("已修改 Agent.java。", "edit_file")).accepted());
+    }
+
     /** 提议而非声称完成，不该被拦。 */
     @Test
     void proposalWithoutCompletionClaimIsAccepted() {

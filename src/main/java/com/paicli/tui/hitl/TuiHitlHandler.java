@@ -51,7 +51,7 @@ public class TuiHitlHandler implements HitlHandler {
 
     @Override
     public ApprovalResult requestApproval(ApprovalRequest request) {
-        if (!enabled) {
+        if (!enabled && !request.forcedByExternalContent()) {
             return ApprovalResult.approve();
         }
 

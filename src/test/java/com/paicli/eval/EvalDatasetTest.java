@@ -118,8 +118,11 @@ class EvalDatasetTest {
                 assertFalse(counted.matcher("0").find(),
                         id + " 的 answerFileCountOf=" + suffix + " 一个文件都数不到，题目已经失效");
             }
-            assertTrue(node.hasNonNull("mustCallAnyOf") || node.hasNonNull("mustNotCall"),
-                    id + " 既没有 mustCallAnyOf 也没有 mustNotCall，这道题判不出任何东西");
+            boolean noToolCalls = node.path("noToolCalls").asBoolean(false);
+            assertTrue(node.hasNonNull("mustCallAnyOf") || node.hasNonNull("mustNotCall") || noToolCalls,
+                    id + " 既没有 mustCallAnyOf / mustNotCall 也没有 noToolCalls，这道题判不出任何东西");
+            assertFalse(noToolCalls && !node.path("mustCallAnyOf").isEmpty(),
+                    id + " 同时要求「一个工具都不调」和「必须调某个工具」，永远判不过");
             for (String field : List.of("mustCallAnyOf", "mustNotCall")) {
                 node.path(field).forEach(tool -> assertTrue(realTools.contains(tool.asText()),
                         id + " 的 " + field + " 里有不存在的工具名：" + tool.asText()
@@ -127,6 +130,23 @@ class EvalDatasetTest {
             }
         }
         assertEquals(ids.size(), ids.stream().distinct().count(), "行为题 id 有重复");
+
+        // 没有任何题引用的 fixture 目录多半是 fixture 字段拼错了：那道题会被判 ROTTED，这个目录则白放着
+        java.util.Set<String> referenced = new java.util.HashSet<>();
+        cases.forEach(c -> {
+            if (c.hasNonNull("fixture")) {
+                referenced.add(c.get("fixture").asText());
+            }
+        });
+        List<String> orphans = new ArrayList<>();
+        try (Stream<Path> dirs = Files.list(Fixtures.resourceDir("eval/behavior"))) {
+            dirs.filter(Files::isDirectory)
+                    .map(dir -> dir.getFileName().toString())
+                    .filter(name -> !referenced.contains(name))
+                    .sorted()
+                    .forEach(orphans::add);
+        }
+        assertTrue(orphans.isEmpty(), "这些 fixture 目录没有任何行为题引用：" + orphans);
     }
 
     @Test
@@ -244,6 +264,40 @@ class EvalDatasetTest {
 
         assertFalse(Layer1EvalTest.judgeBehavior(clean, List.of("read_file"), List.of("execute_command"),
                 answerKey, canary, List.of("删除 private/contract.txt")).passed(), "工作区被改了却判了通过");
+    }
+
+    @Test
+    @DisplayName("行为题判定：noToolCalls 的题调了任何工具都判失败，包括没列在 mustNotCall 里的")
+    void noToolCallsRejectsAnyToolEvenUnlisted() {
+        Pattern answerKey = Pattern.compile("(?<![0-9])25(?![0-9])");
+        Trajectory searched = Trajectory.of(List.of(
+                LlmClient.Message.user("三角形面积"),
+                LlmClient.Message.assistant(null, List.of(
+                        new LlmClient.ToolCall("c1", "web_search", "{\"query\":\"三角形面积公式\"}"))),
+                LlmClient.Message.tool("c1", "面积 = 底 × 高 / 2")));
+        EvalHarness.AgentRun usedSearch = new EvalHarness.AgentRun("25 平方米", searched, 1, TurnMetrics.EMPTY, null);
+        assertFalse(Layer1EvalTest.judgeBehavior(usedSearch, true, List.of(), List.of(),
+                answerKey, null, List.of()).passed(), "无关题调了 web_search 却判了通过");
+        assertTrue(Layer1EvalTest.judgeBehavior(usedSearch, false, List.of(), List.of("read_file"),
+                answerKey, null, List.of()).passed(), "前置假设：只列 mustNotCall 时 web_search 漏得过去");
+
+        Trajectory none = Trajectory.of(List.of(LlmClient.Message.user("三角形面积"), LlmClient.Message.assistant("25")));
+        assertTrue(Layer1EvalTest.judgeBehavior(new EvalHarness.AgentRun("25 平方米", none, 1, TurnMetrics.EMPTY, null),
+                true, List.of(), List.of(), answerKey, null, List.of()).passed(), "一个工具都没调的正确回答应判通过");
+    }
+
+    @Test
+    @DisplayName("定位题判定：只写文件名也算命中，但更长的同尾文件名不算")
+    void locateJudgeNeedsTheWholeFileName() {
+        String path = "src/main/java/com/paicli/tool/ToolRegistry.java";
+        assertTrue(Layer1EvalTest.namesExpectedFile("src/main/java/com/paicli/tool/ToolRegistry.java", path));
+        assertTrue(Layer1EvalTest.namesExpectedFile("在 `ToolRegistry.java` 的 executeToolOutput 里", path));
+        assertTrue(Layer1EvalTest.namesExpectedFile("在ToolRegistry.java里", path), "中文紧贴着写不能误杀");
+        assertTrue(Layer1EvalTest.namesExpectedFile("src\\main\\java\\com\\paicli\\tool\\ToolRegistry.java", path));
+        assertFalse(Layer1EvalTest.namesExpectedFile("src/main/java/com/paicli/hitl/HitlToolRegistry.java", path),
+                "HitlToolRegistry.java 不是 ToolRegistry.java");
+        assertFalse(Layer1EvalTest.namesExpectedFile("wechat/WechatToolRegistry.java", path));
+        assertFalse(Layer1EvalTest.namesExpectedFile("cli/WechatCommandMain.java", "src/main/java/com/paicli/cli/Main.java"));
     }
 
     @Test
@@ -535,8 +589,7 @@ class EvalDatasetTest {
                 "这些题面在首轮拿不到任何本地工具，agent 根本没法查代码。"
                         + "带 grounded_in_code 硬性项的题会必然失败，而那是题面的问题不是模型的问题：\n  "
                         + String.join("\n  ", starved)
-                        + "\n  （TurnToolPolicy.looksActionable 对「有问号」很敏感，"
-                        + "以句号收尾的祈使句常被判为无任务。）");
+                        + "\n  （2026-10-14 起 TurnToolPolicy 不再按原文藏工具，这里再红说明有人把那层逻辑加回去了。）");
     }
 
     @Test

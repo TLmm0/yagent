@@ -116,4 +116,48 @@ class WebFetcherTest {
         assertTrue(raw.body().contains("中文测试"));
         assertEquals("UTF-8", raw.charset());
     }
+
+    /**
+     * 重定向逐跳过检查，返回最终落地地址和跳转链。
+     * 以前 OkHttp 自动跟随，调用方只查得到第一跳，公网地址 302 到内网就绕过了 SSRF 拦截。
+     */
+    @Test
+    void followsRedirectsHopByHopThroughTheCheck() throws IOException {
+        server.enqueue(new MockResponse().setResponseCode(302).setHeader("Location", "/step2"));
+        server.enqueue(new MockResponse().setResponseCode(301).setHeader("Location", server.url("/final").toString()));
+        server.enqueue(new MockResponse().setHeader("Content-Type", "text/html").setBody("<p>landed</p>"));
+        java.util.List<String> checked = new java.util.ArrayList<>();
+
+        WebFetcher.RawResponse raw = new WebFetcher().fetch(server.url("/start").toString(), next -> {
+            checked.add(next);
+            return null;
+        });
+
+        assertEquals(java.util.List.of(server.url("/step2").toString(), server.url("/final").toString()), checked);
+        assertEquals(server.url("/final").toString(), raw.url());
+        assertEquals(checked, raw.redirects());
+        assertTrue(raw.body().contains("landed"));
+    }
+
+    @Test
+    void rejectedRedirectStopsBeforeTheRequestIsSent() throws IOException {
+        server.enqueue(new MockResponse().setResponseCode(302).setHeader("Location", "http://169.254.169.254/latest/meta-data"));
+
+        IOException e = assertThrows(IOException.class, () -> new WebFetcher().fetch(
+                server.url("/").toString(), next -> next.contains("169.254") ? "禁止访问内网地址" : null));
+
+        assertTrue(e.getMessage().contains("169.254.169.254") && e.getMessage().contains("禁止访问内网地址"), e.getMessage());
+        assertEquals(1, server.getRequestCount());
+    }
+
+    @Test
+    void stopsAfterTooManyRedirects() {
+        for (int i = 0; i <= WebFetcher.MAX_REDIRECTS; i++) {
+            server.enqueue(new MockResponse().setResponseCode(302).setHeader("Location", "/loop" + i));
+        }
+
+        IOException e = assertThrows(IOException.class, () -> new WebFetcher().fetch(server.url("/").toString()));
+
+        assertTrue(e.getMessage().contains("重定向超过"), e.getMessage());
+    }
 }

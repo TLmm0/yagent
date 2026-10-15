@@ -49,9 +49,9 @@
   },
   {
     "id": "turn-tool-exposure",
-    "question": "决定这一轮把哪些工具暴露给模型的策略写在哪个类？",
+    "question": "模型调用 web_fetch 时，检查目标 URL 是不是来自用户原文或搜索结果的逻辑写在哪个类？",
     "expectedPath": "src/main/java/com/paicli/tool/TurnToolPolicy.java",
-    "expectedText": "isPotentialExternalTool"
+    "expectedText": "UNGROUNDED_URL"
   },
   {
     "id": "anthropic-message-conversion",
@@ -298,5 +298,305 @@
     "question": "会话恢复时，把账本里按行追加的消息流水回放成可以直接塞回 Agent 的对话历史，这段在哪？",
     "expectedPath": "src/main/java/com/paicli/history/ConversationReplay.java",
     "expectedText": "class ConversationReplay"
+  },
+  {
+    "id": "browser-shared-tab-guard",
+    "question": "连的是用户自己那个 Chrome（shared 模式）时，不许关闭、导航或改写不是 agent 自己打开的标签页，这道硬拦截写在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/browser/BrowserGuard.java",
+    "expectedText": "isAgentOpenedTab"
+  },
+  {
+    "id": "browser-devtools-probe",
+    "question": "接管 Chrome 之前，先请求本机调试端口上的 /json/version 看端口通不通，这个探测在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/browser/BrowserConnectivityCheck.java",
+    "expectedText": "/json/version"
+  },
+  {
+    "id": "token-cost-estimate",
+    "question": "每轮结束后打印的那行 Token 用量，连带按 provider 估算出来的人民币费用，是哪个类格式化的？",
+    "expectedPath": "src/main/java/com/paicli/context/TokenUsageFormatter.java",
+    "expectedText": "estimatedCostCny"
+  },
+  {
+    "id": "hitl-approval-registry",
+    "question": "在危险工具执行之前插入人工审批，并且先做一次策略预检、注定会被拒的调用不再弹窗，这个工具注册表的子类是哪个？",
+    "expectedPath": "src/main/java/com/paicli/hitl/HitlToolRegistry.java",
+    "expectedText": "precheckPolicy"
+  },
+  {
+    "id": "hitl-handler-swap",
+    "question": "工具注册表在选定界面形态之前就建好了，为了全屏 TUI 之后还能换上自己的审批界面，用了一个把审批请求转发给「当前处理器」的包装类，是哪个？",
+    "expectedPath": "src/main/java/com/paicli/hitl/SwitchableHitlHandler.java",
+    "expectedText": "setDelegate"
+  },
+  {
+    "id": "clipboard-image-grab",
+    "question": "输入 @clipboard 时真正去系统剪贴板抓图的实现在哪？macOS 下是用 AppleScript 导出 PNG 或 TIFF 的。",
+    "expectedPath": "src/main/java/com/paicli/image/ClipboardImage.java",
+    "expectedText": "MAC_CLIPBOARD_PNG_SCRIPT"
+  },
+  {
+    "id": "image-downscale",
+    "question": "图片发给模型之前会被缩到长宽都不超过 2000 像素、再压到接口允许的体积以内，这个处理在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/image/ImageProcessor.java",
+    "expectedText": "IMAGE_MAX_WIDTH"
+  },
+  {
+    "id": "glm-thinking-level",
+    "question": "GLM-5.3 不允许关闭思考，用户切 /thinking off 时请求里改发低强度思考，这段请求体定制写在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/llm/GLMClient.java",
+    "expectedText": "reasoning_effort"
+  },
+  {
+    "id": "reasoning-history-echo",
+    "question": "OpenAI 兼容协议的客户端在序列化历史消息时，assistant 消息的 reasoning_content 要不要带回请求，由一个默认关闭、DeepSeek 和 Kimi 覆写成打开的开关决定。这个默认值定义在哪个基类？",
+    "expectedPath": "src/main/java/com/paicli/llm/AbstractOpenAiCompatibleClient.java",
+    "expectedText": "shouldSendReasoningContentInRequestHistory"
+  },
+  {
+    "id": "balance-kinds",
+    "question": "/balance 查余额时，结果被区分成「真金额」「只有用量配额」「这家没有查询接口」「这次没查成」四种，这个结果类型定义在哪？",
+    "expectedPath": "src/main/java/com/paicli/llm/AccountBalance.java",
+    "expectedText": "QUOTA"
+  },
+  {
+    "id": "balance-auth-raw",
+    "question": "查余额时智谱要求把 key 原样放进 Authorization 头、不带 Bearer 前缀，其他家都带。这个鉴权写法的差异在哪个类里显式区分？",
+    "expectedPath": "src/main/java/com/paicli/llm/BalanceHttp.java",
+    "expectedText": "RAW"
+  },
+  {
+    "id": "lsp-post-edit",
+    "question": "名字里带 LSP，实际上是改完 Java 文件后用 JavaParser 做一遍语法检查、把错误攒起来下一轮交给模型。这个「编辑后诊断」钩子在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/lsp/LspManager.java",
+    "expectedText": "runPostEditLspHook"
+  },
+  {
+    "id": "mcp-schema-sanitize",
+    "question": "MCP server 声明的工具参数 schema 在注册前会先清洗：去掉 $ref、把 anyOf / oneOf 折成文字说明、描述截到 1000 字。这个清洗器是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/mcp/protocol/McpSchemaSanitizer.java",
+    "expectedText": "MAX_DESCRIPTION_CHARS"
+  },
+  {
+    "id": "mcp-http-session",
+    "question": "通过 HTTP 连远程 MCP server 时，要记住服务端下发的会话 ID 并在之后每个请求里带上，这段在哪个传输实现里？",
+    "expectedPath": "src/main/java/com/paicli/mcp/transport/StreamableHttpTransport.java",
+    "expectedText": "Mcp-Session-Id"
+  },
+  {
+    "id": "mcp-notification-deadlock",
+    "question": "MCP server 主动推过来的通知必须放到独立线程里处理，不能在读 stdout 的那个线程里同步执行，否则会自己等自己的响应、卡死。负责分发这些通知的类是哪个？",
+    "expectedPath": "src/main/java/com/paicli/mcp/notifications/NotificationRouter.java",
+    "expectedText": "class NotificationRouter"
+  },
+  {
+    "id": "mcp-resource-expand-cap",
+    "question": "输入里 @server:uri 引用的 MCP 资源被展开进消息时，内容超过 20 万字符会被截断，这个展开器在哪？",
+    "expectedPath": "src/main/java/com/paicli/mcp/mention/AtMentionExpander.java",
+    "expectedText": "MAX_INLINE_RESOURCE_CHARS"
+  },
+  {
+    "id": "recall-query-limit",
+    "question": "recall_memory 按关键词查询时一次最多只返回 10 条，防止把上下文预算撑爆，这个上限定义在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/memory/MemoryManager.java",
+    "expectedText": "RECALL_QUERY_LIMIT"
+  },
+  {
+    "id": "memory-entry-types",
+    "question": "长期记忆条目分成「用户是谁」「对工作方式的反馈」「项目进展与约束」「外部资源指针」四种类型，这个类型定义在哪？",
+    "expectedPath": "src/main/java/com/paicli/memory/MemoryEntry.java",
+    "expectedText": "REFERENCE"
+  },
+  {
+    "id": "prompt-override-lookup",
+    "question": "内置提示词放在 jar 里，但允许用户级和项目级的 prompts 目录用同名文件覆盖，按这个优先级去找提示词文件的类是哪个？",
+    "expectedPath": "src/main/java/com/paicli/prompt/PromptRepository.java",
+    "expectedText": "overrideIfPresent"
+  },
+  {
+    "id": "status-dock",
+    "question": "inline 渲染下底部常驻的那条状态 dock（显示审批模式、MCP 和 Skill 数量、上下文占用条），交给 JLine 的 Status 托管，是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/render/inline/BottomStatusBar.java",
+    "expectedText": "CONTEXT_BAR_WIDTH"
+  },
+  {
+    "id": "inline-select-list",
+    "question": "/config 在 inline 形态下弹出的那个选择列表：上下键选、回车确认、Esc 取消，关掉后把自己从屏幕上清掉不留痕迹。实现它的是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/render/inline/SlashPalette.java",
+    "expectedText": "DECISION_CONFIRM"
+  },
+  {
+    "id": "inline-approval-keys",
+    "question": "inline 形态下的工具审批提示，用 raw mode 读单个按键（y / a / n / s / m），不用按回车，这是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/render/inline/InlineApprovalPrompter.java",
+    "expectedText": "class InlineApprovalPrompter"
+  },
+  {
+    "id": "tool-call-fold",
+    "question": "终端里把一组工具调用折叠成「⏵ 读取 3 个文件」这样一行、按快捷键才展开参数的，是哪个类渲染的？",
+    "expectedPath": "src/main/java/com/paicli/render/inline/ToolCallRenderer.java",
+    "expectedText": "class ToolCallRenderer"
+  },
+  {
+    "id": "terminal-capabilities",
+    "question": "启动时判断终端能不能渲染 ANSI、支不支持 24 位真彩色、行数够不够开状态区，这个探测在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/render/inline/TerminalCapabilities.java",
+    "expectedText": "TrueColor"
+  },
+  {
+    "id": "thinking-live-area",
+    "question": "模型思考时那块固定高度的实时 thinking 预览区（最多显示 4 行、只清理自己打印过的行），是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/render/inline/InlineActivityDisplay.java",
+    "expectedText": "MAX_REASONING_ROWS"
+  },
+  {
+    "id": "skill-three-layers",
+    "question": "skill 按 jar 内置、用户级、项目级三层目录扫描，后加载的整体覆盖前面的同名 skill，这段加载逻辑在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/skill/SkillRegistry.java",
+    "expectedText": "class SkillRegistry"
+  },
+  {
+    "id": "skill-disabled-state",
+    "question": "skill 的开关状态只持久化「被禁用的列表」，这样新加的 skill 默认就是启用的。读写这个状态文件的是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/skill/SkillStateStore.java",
+    "expectedText": "class SkillStateStore"
+  },
+  {
+    "id": "snapshot-cause-chain",
+    "question": "拍快照失败时，沿着异常的 cause 链把每一层的原因都拼进报错里（因为 JGit 最外层那条 message 什么也没说），这段在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/snapshot/SnapshotService.java",
+    "expectedText": "JGitInternalException"
+  },
+  {
+    "id": "subagent-spawner-interface",
+    "question": "为了不让 agent 包和 tool 包互相依赖成环，派生只读子 Agent 的入口被定义成工具包里的一个接口，由探索器实现、启动时注入。这个接口是哪个？",
+    "expectedPath": "src/main/java/com/paicli/tool/SubAgentSpawner.java",
+    "expectedText": "interface SubAgentSpawner"
+  },
+  {
+    "id": "tool-output-urls",
+    "question": "工具执行结果里，搜索发现的链接和给人看的文本是分开存的，不允许从正文里扒 URL 当授权依据。这个结果类型是哪个？",
+    "expectedPath": "src/main/java/com/paicli/tool/ToolOutput.java",
+    "expectedText": "discoveredUrls"
+  },
+  {
+    "id": "submitted-input-type",
+    "question": "用户亲手提交的原文被做成一个独立类型，作为工具权限唯一的授权来源，这样展开 @ 引用之后的内容在编译期就传不进去。这个类型是哪个？",
+    "expectedPath": "src/main/java/com/paicli/tool/SubmittedInput.java",
+    "expectedText": "唯一授权来源"
+  },
+  {
+    "id": "tui-fallback",
+    "question": "全屏 TUI 即使显式开启，遇到 NO_TUI=true 或者终端小于 80×24 也会降级回命令行，这个判断在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/tui/TuiBootstrap.java",
+    "expectedText": "MIN_COLS"
+  },
+  {
+    "id": "jieba-silent",
+    "question": "jieba 第一次加载词典时会往标准输出打印初始化信息，为了不弄脏 CLI 界面，构造分词器时临时把 stdout 静默掉。这是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/util/JiebaSegmenterFactory.java",
+    "expectedText": "createSilently"
+  },
+  {
+    "id": "terminal-markdown",
+    "question": "把模型回答里的 Markdown 标题、列表、表格、代码块排成适合终端阅读的纯文本布局，这个渲染器是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/util/TerminalMarkdownRenderer.java",
+    "expectedText": "TABLE_SEPARATOR"
+  },
+  {
+    "id": "web-fetch-limits",
+    "question": "web_fetch 底层的 HTTP 抓取：响应体最多读 5MB、整体 30 秒超时、遇到 4xx/5xx 直接抛异常，这是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/web/WebFetcher.java",
+    "expectedText": "DEFAULT_MAX_BYTES"
+  },
+  {
+    "id": "search-prime-parse",
+    "question": "智谱编程套餐的搜索 MCP 返回的是一段包在字符串里的 JSON，要单独解析成结构化搜索结果，否则接着去抓这些链接会被当成来源不明的 URL 拒掉。这个解析器在哪？",
+    "expectedPath": "src/main/java/com/paicli/web/WebSearchPrimeResults.java",
+    "expectedText": "TOOL_SUFFIX"
+  },
+  {
+    "id": "wechat-registry-intercept",
+    "question": "微信通道里每次工具调用都先过一遍策略判断，被拒的写一条审计再返回失败。做这层拦截的工具注册表子类是哪个？",
+    "expectedPath": "src/main/java/com/paicli/wechat/WechatToolRegistry.java",
+    "expectedText": "微信通道策略拒绝"
+  },
+  {
+    "id": "wechat-session-expired",
+    "question": "微信消息循环里遇到会话过期（返回码 -14）怎么处理、「正在输入」状态每 5 秒刷新一次，这段在哪个类？",
+    "expectedPath": "src/main/java/com/paicli/wechat/WechatMessageLoop.java",
+    "expectedText": "SESSION_EXPIRED"
+  },
+  {
+    "id": "better-harness-evidence",
+    "question": "在让任何模型审阅之前先收集一份有边界的证据快照，刻意不序列化消息正文、工具参数、.env 和 MCP 密钥，这是哪个类？",
+    "expectedPath": "src/main/java/com/paicli/harness/BetterHarnessEvidenceCollector.java",
+    "expectedText": "GUIDANCE_FILES"
+  },
+  {
+    "id": "llm-judge-scoring",
+    "question": "LLM 裁判只让模型给每个评分维度打 1~5 分，加权总分和是否及格由 Java 代码算，这样模型没法在输出里改及格线。这个裁判类在哪？",
+    "expectedPath": "src/main/java/com/paicli/eval/LlmJudge.java",
+    "expectedText": "passThreshold"
+  },
+  {
+    "id": "en-mcp-stdio-stderr",
+    "question": "Where is the transport that launches a local MCP server as a child process and keeps only the most recent 200 lines of its stderr for troubleshooting?",
+    "expectedPath": "src/main/java/com/paicli/mcp/transport/StdioTransport.java",
+    "expectedText": "MAX_STDERR_LINES"
+  },
+  {
+    "id": "en-skill-index-budget",
+    "question": "Which class enforces the budget on the skill index injected into the system prompt: at most 500 code points per description, 20 enabled skills, and 4096 characters in total?",
+    "expectedPath": "src/main/java/com/paicli/skill/SkillIndexFormatter.java",
+    "expectedText": "MAX_INDEX_BYTES"
+  },
+  {
+    "id": "en-pairwise-position-swap",
+    "question": "Which class runs the same pairwise comparison twice with the two candidates' positions swapped, and only accepts a winner when both runs pick the same one?",
+    "expectedPath": "src/main/java/com/paicli/eval/PositionBalancedPairwiseJudge.java",
+    "expectedText": "class PositionBalancedPairwiseJudge"
+  },
+  {
+    "id": "en-model-context-binding",
+    "question": "Which class holds the thread-scoped binding of the provider and model that are currently executing, so that a sub-agent running on a different model is not misreported through the shared tool registry's fields?",
+    "expectedPath": "src/main/java/com/paicli/tool/ModelContext.java",
+    "expectedText": "InheritableThreadLocal"
+  },
+  {
+    "id": "en-wechat-paths",
+    "question": "Where is the directory layout of the WeChat channel defined — the folders for accounts, sessions, media and logs, plus the daemon's pid file?",
+    "expectedPath": "src/main/java/com/paicli/wechat/WechatPaths.java",
+    "expectedText": "pidFile"
+  },
+  {
+    "id": "en-tui-code-highlighter",
+    "question": "Which class is the regex-based, zero-dependency syntax highlighter that the full-screen TUI uses for code blocks?",
+    "expectedPath": "src/main/java/com/paicli/tui/highlight/CodeHighlighter.java",
+    "expectedText": "class CodeHighlighter"
+  },
+  {
+    "id": "en-lanterna-renderer",
+    "question": "Which class adapts the renderer interface to the full-screen Lanterna window and marshals every widget update onto the GUI thread?",
+    "expectedPath": "src/main/java/com/paicli/tui/LanternaRenderer.java",
+    "expectedText": "runOnGuiThread"
+  },
+  {
+    "id": "en-better-harness-runner",
+    "question": "Which class runs three read-only evidence specialists in parallel, reconciles their findings with a single lead model call, and then renders the report with deterministic Java code?",
+    "expectedPath": "src/main/java/com/paicli/harness/BetterHarnessRunner.java",
+    "expectedText": "TOTAL_WORK_UNITS"
+  },
+  {
+    "id": "en-ansi-cursor-primitives",
+    "question": "Where are the raw ANSI cursor-control primitives (save/restore cursor, hide/show cursor, line clearing, scroll regions) that the inline renderer builds on?",
+    "expectedPath": "src/main/java/com/paicli/render/inline/AnsiSeq.java",
+    "expectedText": "SAVE_CURSOR"
+  },
+  {
+    "id": "en-tui-session-bridge",
+    "question": "Which class bridges what the user types in the full-screen TUI into the existing agent runtime?",
+    "expectedPath": "src/main/java/com/paicli/tui/TuiSessionController.java",
+    "expectedText": "class TuiSessionController"
   }
 ]

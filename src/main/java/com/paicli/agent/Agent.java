@@ -27,6 +27,7 @@ import com.paicli.tool.ToolRegistry;
 import com.paicli.tool.ToolRegistry.ToolExecutionResult;
 import com.paicli.tool.ToolRegistry.ToolInvocation;
 import com.paicli.tool.TurnToolPolicy;
+import com.paicli.tool.UntrustedContent;
 import com.paicli.util.TerminalMarkdownRenderer;
 import com.paicli.image.ImageReferenceParser;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -187,17 +188,15 @@ public class Agent {
     }
 
     /**
-     * 一次 run 的工具范围。{@link #DEFAULT} 就是普通对话：工具不限，按用户原文判断意图。
+     * 一次 run 的工具范围。{@link #DEFAULT} 就是普通对话：工具不限。
      *
      * <p>plan 模式的规划阶段用它收窄成只读：白名单在工具定义发给模型之前过滤，而
      * {@link TurnToolPolicy} 执行前只放行本轮暴露过的工具，所以过滤一处，暴露和执行两边都生效。</p>
      *
      * @param toolAllowlist 允许的工具名，{@code null} 表示不限。非空时这一轮按只读处理，收尾闸门换成只读版本
-     * @param explicitTask  用户已经用命令明确交代了任务（如 /plan）。工具策略不再从原文猜「像不像任务」——
-     *                      任务写成问句也照样拿得到本地工具，否则规划阶段又会退回到不看代码就下结论
      */
-    public record RunScope(Set<String> toolAllowlist, boolean explicitTask) {
-        public static final RunScope DEFAULT = new RunScope(null, false);
+    public record RunScope(Set<String> toolAllowlist) {
+        public static final RunScope DEFAULT = new RunScope(null);
 
         public RunScope {
             toolAllowlist = toolAllowlist == null ? null : Set.copyOf(toolAllowlist);
@@ -240,15 +239,7 @@ public class Agent {
         String userInput = deliveredInput.text();
         log.info("ReAct run started: inputLength={}, scope={}", userInput.length(), scope);
         lastFinalContent = null;
-        TurnToolPolicy turnToolPolicy = scope.explicitTask()
-                ? TurnToolPolicy.forExplicitTask(
-                        submittedUserInput.text(),
-                        toolRegistry.isSharedBrowserSession(),
-                        toolRegistry.hasAgentOwnedCurrentBrowserPage())
-                : TurnToolPolicy.fromUserInput(
-                        submittedUserInput,
-                        toolRegistry.isSharedBrowserSession(),
-                        toolRegistry.hasAgentOwnedCurrentBrowserPage());
+        TurnToolPolicy turnToolPolicy = TurnToolPolicy.fromUserInput(submittedUserInput);
         pruneHistoricalImagePayloads();
         storeExplicitBrowserMemoryHint(submittedUserInput.text());
 
@@ -358,7 +349,8 @@ public class Agent {
                             response.toolCalls(), iteration, turnToolPolicy, toolExposure);
                     for (ToolExecutionResult toolResult : toolResults) {
                         appendConversationMessage(
-                                LlmClient.Message.tool(toolResult.id(), toolResult.result()),
+                                LlmClient.Message.tool(toolResult.id(),
+                                        UntrustedContent.forHistory(toolResult.name(), toolResult.result())),
                                 "tool_execution");
                     }
                     appendImageToolMessages(toolResults);
@@ -385,8 +377,8 @@ public class Agent {
                         CompletionGate.Facts.of(
                                 response.content(),
                                 budget.invokedToolNames(),
-                                // 用全量注册表而不是本轮曝光：TurnToolPolicy 判定输入不 actionable 时
-                                // 曝光是 0 个工具，而模型看不见工具却仍然把调用写成正文，恰恰是最该拦的情形。
+                                // 用全量注册表而不是本轮曝光：plan 规划阶段只曝光只读白名单，
+                                // 模型把白名单外的工具调用写成正文时同样该拦。
                                 toolRegistry.getToolDefinitions()));
                 if (!gateDecision.accepted()) {
                     log.info("Completion gate rejected finish in iteration {}: rule={}, interventions={}/{}",
@@ -529,6 +521,7 @@ public class Agent {
                     java.util.Map.of("discardedViewMessages", conversationHistory.size()));
             conversationHistory.clear();
             appendConversationMessage(systemMessage, "history_reset");
+            toolRegistry.onConversationCleared();
         }
 
         if (skillContextBuffer != null) {

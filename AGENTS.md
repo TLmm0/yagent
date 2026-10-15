@@ -56,13 +56,14 @@ mvn test -DskipTests=false                  # 全量回归
 
 **`/plan` 计划模式**（2026-10-13 起，`PlanModeRunner.java`）不是单独的执行路径，而是同一个主 Agent 的两次 run：
 
-1. 规划阶段：`Agent.run(..., RunScope(PLANNING_TOOLS, explicitTask=true))`。白名单是只读探索工具加 `spawn_agent` / `recall_memory` / `load_skill` / `web_search` / `web_fetch`，没有写入、执行、MCP、浏览器、`save_memory`、`revert_turn`。白名单只在工具定义发给模型前过滤一次，`TurnToolPolicy.authorize()` 会拒绝本轮没暴露的工具（`TOOL_NOT_ADVERTISED`），执行侧自动跟着收窄。`explicitTask=true` 走 `TurnToolPolicy.forExplicitTask`：用户敲了 /plan 就是明确要求调查，任务写成话题也照样拿得到只读工具。收尾闸门用只读版本。规划说明在 `prompts/modes/plan.md`，随用户消息注入，不进 system prompt。
+1. 规划阶段：`Agent.run(..., RunScope(PLANNING_TOOLS))`。白名单是只读探索工具加 `spawn_agent` / `recall_memory` / `load_skill` / `web_search` / `web_fetch`，没有写入、执行、MCP、浏览器、`save_memory`、`revert_turn`。白名单只在工具定义发给模型前过滤一次，`TurnToolPolicy.authorize()` 会拒绝本轮没暴露的工具（`TOOL_NOT_ADVERTISED`），执行侧自动跟着收窄。工具策略不按原文猜意图，任务写成话题也照样拿得到只读工具。收尾闸门用只读版本。规划说明在 `prompts/modes/plan.md`，随用户消息注入，不进 system prompt。
 2. 审阅：回车执行、ESC 取消、I 补充后重新只读规划（补充要求并进策略输入）。计划文本取 `Agent.lastFinalContent()`——交互式下正文已流式打印，run 返回空串；翻历史找最后一条 assistant 在这一轮失败时会拿到上一轮的回答。
+   规划阶段要先问需求时（2026-10-15 起），模型按 `plan.md` 的约定在回复最后单独一行写 `【待确认】`（`PlanModeRunner.CLARIFICATION_MARKER`）：这时**不进审阅**（没有计划可批），`pendingClarification()` 非空，入口（`Main` 主循环、TUI）保持计划模式，下一条输入作为回答交给 `PlanModeRunner.resume()` 接着只读规划，回答原文同样并进策略输入。ESC（TUI 是 `/cancel`）、重新 `/plan`、`/clear` 都会丢掉这份待回答状态。只认最后一个非空行，不按问号判断——计划里本来就会写拿不准的地方；模型忘了写标记就退回照常弹审阅，用户按 I 回答也能接着规划。
 3. 执行阶段：同一个 Agent、同一段对话、不限工具，写入照常走 HITL。
 
 原来的 Plan-and-Execute（`PlanExecuteAgent` + `plan/` 包：规划器不带工具出 DAG，再逐个子任务执行）已删除：规划时看不到代码，又是第三份要同步的主循环（已经漂移过，旧图片剪枝只在另外两条路径里有）。
 
-Agent 入口的双参 `run()` 收的是类型而不是 String：`run(ExpandedInput delivered, SubmittedInput submitted)`。`TurnToolPolicy.fromUserInput` 只接受 `SubmittedInput`，String 重载是**包私有**的、仅供 `com.paicli.tool` 内的测试使用。这样「工具权限只来自用户亲手提交的原文」由编译器保证，而不是靠调用方记得传对参数——这条不变量历史上漏过一次（`storeExplicitBrowserMemoryHint` 收到过展开后的文本）。结构性前提由 `TurnInputTypesTest` 反射锁定，改回 String 或把包私有重载转 public 都会让它失败。
+Agent 入口的双参 `run()` 收的是类型而不是 String：`run(ExpandedInput delivered, SubmittedInput submitted)`。`TurnToolPolicy.fromUserInput` 只接受 `SubmittedInput`，String 重载是**包私有**的、仅供 `com.paicli.tool` 内的测试使用。这样「可信 URL 只来自用户亲手提交的原文」由编译器保证，而不是靠调用方记得传对参数——这条不变量历史上漏过一次（`storeExplicitBrowserMemoryHint` 收到过展开后的文本）。结构性前提由 `TurnInputTypesTest` 反射锁定，改回 String 或把包私有重载转 public 都会让它失败。
 
 轮次分布是定预算阈值的唯一数据来源，两条路径都有 run 级收尾日志：`Agent` 的 `ReAct run finished` 和 `SubAgent` 的 `SubAgent run finished`，都含 `iterations=` 与 input/output/cached 三档 token，**格式对齐以便同一条 grep 统计**：
 
@@ -72,11 +73,18 @@ grep 'run finished' ~/.paicli/logs/paicli.log | grep -o 'iterations=[0-9]*' | so
 
 子 Agent 那条尤其不能删——它的输出流去了 `OutputStream.nullOutputStream()`（`ReadOnlyExplorer.SILENT`），屏幕上看不见它转了几轮，日志是唯一出口。`ReadOnlyExplorer.MAX_ITERATIONS = 12` 目前是拍脑袋定的，等这个分布攒够了应按 p99 重定。`SubAgentIterationLogTest` 断言了轮次数与格式。（Plan 路径仍无等价日志。）
 
-核心内置工具 10 个：`read_file` / `write_file` / `list_dir` / `glob_files` / `grep_code` / `execute_command` / `create_project` / `web_search` / `web_fetch` / `revert_turn`
+核心内置工具 11 个：`read_file` / `write_file` / `edit_file` / `list_dir` / `glob_files` / `grep_code` / `execute_command` / `create_project` / `web_search` / `web_fetch` / `revert_turn`
+
+`edit_file`（2026-10-15 起）按原文精确替换，改已有文件走它，`write_file` 只管新建和整体重写。以前只有 `write_file`，改一行也要整份重写，`read_file` 一次读不全的大文件（`Main.java` 17 万字符，一次只能读 4 万）没重读到的部分会被写坏。
+- `old_string` 必须恰好出现一次，否则报错并列出出现在哪几行（最多 10 处），`replace_all=true` 才全部替换。找不到时如果 `old_string` 带了 `read_file` 的行号前缀（`   12 | `），提示里单独指出。
+- 整份是 CRLF 的文件：`read_file` 读出来没有 `\r`，匹配前把 `old_string` / `new_string` 的换行换成 `\r\n`，改完仍是 CRLF。混用换行的文件只按原文匹配。
+- 成功时回显改动处及前后 3 行（最多 30 行），格式与 `read_file` 一致；失败信息以「修改文件失败」开头，`looksLikeFailureText` 据此记为失败。
+- 走同一个写入观察者（行内 diff）和 post-edit LSP 钩子；审批、审计、路径预检、`CompletionGate.MUTATION_TOOLS`、微信策略里与 `write_file` 同等对待；5MB 上限按替换后的内容在执行时检查。
+- 同一批里有两个以上 `write_file` / `edit_file` 时，`executeTools()` 按原顺序串行执行：并行时它们都基于旧内容改，后写的覆盖先写的、两次都报成功，后一处依赖前一处时还会找不到原文。`EditFileToolTest#editsToTheSameFileInOneBatchApplyInOrder` 去掉这条保护会稳定失败。
 
 长期记忆走「注入索引 + 按需取全文」，不做关键词打分预筛：system prompt 注入的是全部可见记忆的索引（id + 内容或摘要），相关性判断交给模型，需要全文时调 `recall_memory`。短条目（≤60 token）整条进索引，模型不必再调工具；只有标 `[需展开]` 的才要取。老实现按 `keywordScore × timeDecay` 打分挑记忆，`matchedWords == 0` 直接返回 0——查询词与记忆用词零重叠时永远召回不到（「上次那个发布的事」召不回「生产环境用蓝绿部署」），已于 2026-09-07 换掉。**不要重新引入 embedding**：记忆规模是几十到几百条，索引本身才几百 token。
 
-另有 `spawn_agent`：派只读子 Agent 做宽范围探索，只返回摘要。它是条件注册的——`ToolRegistry.setSubAgentSpawner()` 注入 `ReadOnlyExplorer` 之后才进 `getToolDefinitions()`，未注入时模型看不见。**当前只有 `Main` 的交互式启动路径注入了它（`Main.java:321`），微信通道 / Runtime API / TUI / headless 都没有**；要在那些入口启用需各自接线。对照之下 `recall_memory` 由 Agent 构造器注入，只要建了 Agent 就有。子 Agent 走 `AgentRole.EXPLORER` + `PromptMode.SUBAGENT_EXPLORER`，工具白名单为 `read_file` / `list_dir` / `glob_files` / `grep_code`。白名单在两处生效：过滤发给模型的工具定义，以及在执行前拒绝名单外的调用。白名单不含 `spawn_agent`，这就是递归防护的全部机制。硬轮数上限 12（`ReadOnlyExplorer.MAX_ITERATIONS`），命中后照常做部分结果收尾。
+另有 `spawn_agent`：派只读子 Agent 做宽范围探索，只返回摘要。它是条件注册的——`ToolRegistry.setSubAgentSpawner()` 注入 `ReadOnlyExplorer` 之后才进 `getToolDefinitions()`，未注入时模型看不见。**当前只有 `Main` 的交互式启动路径注入了它（`Main.java:342`），微信通道 / Runtime API / TUI / headless 都没有**；要在那些入口启用需各自接线。对照之下 `recall_memory` 由 Agent 构造器注入，只要建了 Agent 就有。子 Agent 走 `AgentRole.EXPLORER` + `PromptMode.SUBAGENT_EXPLORER`，工具白名单为 `read_file` / `list_dir` / `glob_files` / `grep_code`。白名单在两处生效：过滤发给模型的工具定义，以及在执行前拒绝名单外的调用。白名单不含 `spawn_agent`，这就是递归防护的全部机制。硬轮数上限 12（`ReadOnlyExplorer.MAX_ITERATIONS`），命中后照常做部分结果收尾。
 
 子 Agent 专用模型：`/config subagent --provider <p> --model <m> [--base-url <url>]` 写进 `~/.paicli/config.json` 的 `subAgent` 段，`off` 清除。`Main.resolveSubAgentClient(config, mainClient)` 在每次派生时解析，未配置或构造失败都回退主 Agent 当前客户端。走 `LlmClientFactory.createExplicit()` 而不是 `create()`——后者会把 config 里该 provider 的默认模型盖回来，那样会连主 Agent 一起改。注意 `GLMClient.selectApiUrl()` 把非 `glm-5v*` 模型一律路由到 Coding Plan 端点，标准推理端点的资源包必须显式配 `--base-url`。
 
@@ -181,7 +189,7 @@ src/main/java/com/paicli/
   - **先等再回提示符**：`Main.runWithCancelSupport` 在 ESC 后最多等工作线程 3 秒（`Main.CANCEL_WAIT`）。等不到，就调 `Agent.abandonInterruptedRun()` 作废这一轮，并当场把历史收拾好。2026-10-06 实测过等不到的场景：单个 `web_fetch` 抓 HTTP/1.1 的慢网页，线程中断拉不出阻塞的 socket 读取，要等服务器返回才醒（最长 30 秒）；HTTP/2 的流等待可以被中断，几毫秒就退出了。等待结束后要调 `discardPendingInput()` 丢掉等待期间敲的按键，否则用户连按的 ESC 会把下一个任务刚开始就取消掉（实测撞到过）。
   - **作废的轮次写入一律丢弃**：`Agent` 给每一轮发编号，历史和账本的写入都经过 `appendDeliveryAndLedger` 核对编号；自动压缩先在副本上算，写回前也核对。TUI、微信取消时不等工作线程，靠下一轮 `run` 开始时补齐。`/clear`、`/resume` 会作废还挂着的那一轮，`/compact` 前先把它收拾干净。
 - `ConversationLedger` 写入前会摘掉线程的中断标志、写完再还回去：取消路径正是在已被中断的线程上补结果和标记的，`FileChannel` 遇到中断会抛 `ClosedByInterruptException`，这一条就丢了，`/resume` 之后第一次请求就 400。
-- `LineReader` 使用 `PaiCliCompleter` 做上下文补全：`/model` provider、`/mcp` 子命令与 server、`/skill` 子命令与 skill name、`/task` / `/browser` / `/snapshot` 子命令、`@image:` 本地路径、本地 `@path` 和 MCP resource `@server:uri` 引用都应从同一个 completer 出口维护。
+- `LineReader` 使用 `PaiCliCompleter` 做上下文补全：`/model` provider、`/mcp` 子命令与 server、`/skill` 子命令与 skill name、`/task` / `/browser` / `/snapshot` 子命令、`@image:` 本地路径、本地 `@path` 和 MCP resource `@server:uri` 引用都应从同一个 completer 出口维护。行首敲 `/` 时 `Main.configureSlashCommandHint()` 的 widget 会顺手调 `LIST_CHOICES` 直接列出命令（路径中间的 `/` 不触发）；裸 `/` 只列 28 个顶层命令、每个一行（`PaiCliCompleter.completeTopLevelCommands()`），全部 86 条带子命令的提示比一屏还高；顶层命令后再按 Tab 才列子命令。
 - 普通用户输入进入 Agent 前会先展开 MCP resource mention，再由 `LocalPathMentionExpander` 展开本地 `@path`：文件会内联为 `<file>` 块，目录会内联为 `<directory>` 列表；绝对路径或符号链接逃逸项目根时保持原文不展开。
 - `LineReader` 使用 `PaiCliHistory` 持久化输入历史到 `~/.paicli/history/input.history`；如果 `paicli.history.file` / `PAICLI_HISTORY_FILE` 指向目录，也会自动使用该目录下的 `input.history`，避免把目录当文件读；默认忽略空白、重复、明显密钥/Bearer、base64 图片和超长输入，用户可用 `/history clear` 清空本机输入历史。
 - 启动期会加载 `~/.paicli/PAI.md`、项目根 `PAI.md`、项目根 `.paicli/PAI.md`、`PAI.local.md`、`.paicli/PAI.local.md`，按此顺序注入 Project Context；`@relative/path.md` 可导入项目根内文件，总注入内容有字符预算，避免项目记忆变成 token 噪音。
@@ -229,15 +237,16 @@ src/main/java/com/paicli/
 - **收尾闸门（`CompletionGate`）**：「本轮没有 tool_calls」不再直接等于退出。两条路径在真正 return 之前都要过一道只看既成事实的客观检查，没过就往历史注入说明并继续循环。判据不额外调模型，只看本次 run 调用过哪些工具、正文长什么样。四条规则按优先级：`EMPTY_RESPONSE`（正文空且无工具调用，通常是流式中断或 tool_call 分片缺 id 被丢弃）→ `TEXTUAL_TOOL_CALL`（整段正文就是一个命中已注册工具名的 JSON，说明模型没走工具通道）→ `UNVERIFIED_CLAIM`（声称「已修改 / 测试通过」但整个 run 没调过写入或执行工具）→ `SELF_CHECK`（**默认关**，开了会给每次收尾多加一次 LLM 调用）。
 - 闸门拦下的那一轮**必须**调 `budget.recordToolCalls(null)` 把 `<no-tools>` 哨兵压进签名窗口。这是哨兵唯一的来源，也是它存在的理由：闸门自己会退化成「我完成了」→「还没」→「好的，我完成了」的纯文本对打，全程零工具调用，不记哨兵的话签名窗口永远停在闸门介入之前，怎么打转都攒不满周期。两道刹车职责分开——闸门管「该不该放行」，停滞检测管「是不是在原地打转」。
 - 闸门的上限是双层的：每条规则每次 run 只触发一次，总干预次数另有上限 `paicli.react.completion.gate.max`（默认 3）。开关是 `paicli.react.completion.gate=off`（整体退回老行为）和 `paicli.react.completion.gate.selfcheck=on`。只读路径（SubAgent / ReadOnlyExplorer，以及 /plan 的规划阶段）用 `readOnlyFromSystemProperties()`，不装 `UNVERIFIED_CLAIM`（子 Agent 白名单里压根没有写入工具）也不装自检。
-- 闸门校验工具名用的是**全量注册表**而不是本轮曝光：`TurnToolPolicy` 判定输入不 actionable 时曝光是 0 个工具，而模型看不见工具却仍然把调用写成正文，恰恰是最该拦的情形。
+- 闸门校验工具名用的是**全量注册表**而不是本轮曝光：/plan 规划阶段只曝光只读白名单，模型把白名单外的工具调用写成正文时同样该拦。
 - `AgentBudget.invokedToolNames()` 记的是**发起**而非**执行成功**的工具：HITL 拒绝或策略拦截的调用也算数。调用过任何 `mcp__*` 工具时 `UNVERIFIED_CLAIM` 直接放行——MCP 工具动态注册，本地无从判断它会不会改文件，误杀一次正常收尾比漏掉一次幻觉更贵。
 - `UNVERIFIED_CLAIM` 只认「声称自己做过」，三种只是提到这些词的写法不算：引号或代码里的（解释闸门本身必然写出「已修改 / 测试通过」）、带否定项的斜杠状态清单（「已完成/已验证/未完成」；「测试通过/编译通过」没有否定项，照样算声称）、条件分句里的（「如果只修改了 parser，……」）。每条闸门提示开头都写明「程序自动发出，不是用户说的话」；`UNVERIFIED_CLAIM` 的提示还会点出触发的原话，要求**把完整回答重写一遍**，讲解类内容原意保留、不必去跑命令。这几条都来自 2026-10-12 第三层评测：讲停滞检测的回答转述收尾提示词时写了「已验证」被拦，模型把提示当成用户在质疑，跑了一遍 `mvn test` 自证，最后交出去的只剩一段答辩——Runtime API、微信、评测这些入口只交付最后一条回复，前面那份完整回答就丢了。
 - 三个安全阀参数由 `/budget` 在会话内开关（`tokens` / `iterations` / `stagnation`），落到系统属性并持久化进 `~/.paicli/config.json` 的 `agentBudget` 段。系统属性是 `AgentBudget` 唯一的读取来源，且每条任务开始时重新构造，所以改完下一条任务即生效。优先级：启动 `-D` > `config.json` > 内置默认；启动回填不覆盖已显式给出的 `-D`。停滞检测不可关闭，窗口最小 2（低于 2 会让 `AgentBudget` 构造器抛异常）。
 
 ### HITL + 策略层
 
-- 拦截顺序：HitlToolRegistry → ToolRegistry → PathGuard/CommandGuard
-- 用户无法批准策略拒绝的请求
+- 拦截顺序：策略预检 → HitlToolRegistry 人工审批 → ToolRegistry → PathGuard/CommandGuard（执行时再查一次）
+- 用户无法批准策略拒绝的请求，也不会被要求去批准：弹审批前 `HitlToolRegistry` 先调 `ToolRegistry.precheckPolicy()`，用和执行时同一套规则（CommandGuard、PathGuard、write_file 5MB 上限）检查 `execute_command` / `write_file` / `edit_file` / `create_project`，注定被拒的直接返回 `🛡️ 策略拒绝`，审计记 approver=policy。2026-10-14 之前是先弹窗，用户点了同意再被拒。
+- 预检是体验优化，不是安全边界。**执行时那道检查不能因为有了预检就删**：审批时 `[m]` 可能改了参数，HITL 关闭、全部放行、微信、Runtime API 也都不经过预检。预检拒绝时直接返回、不碰执行器，所以两边规则哪天对不上，后果只是多弹一次窗或多拒一次，不会没审批就执行。
 - PathGuard 强制路径限定在项目根内
 - CommandGuard 是辅助黑名单，不是主防线
 - 微信 iLink 通道没有人工审批面板，必须走非交互式默认拒绝策略：只读工具默认允许，`execute_command` 必须精确命中命令白名单，`mcp__*` 必须命中 MCP 白名单，`revert_turn` 和浏览器会话切换默认拒绝，文件写入仍由 PathGuard 限定在绑定 workspace 内。
@@ -245,6 +254,7 @@ src/main/java/com/paicli/
 ### Plan 审阅交互
 
 - `Enter` 执行 / `ESC` 取消 / `I` 补充后重新只读规划；计划全文在规划阶段已经流式打印，审阅不再有 `Ctrl+O` 展开
+- 规划回复以 `【待确认】` 结尾时不弹审阅，回到输入框等用户回答（见上文「/plan 计划模式」）；别改回「每次规划完都弹审阅」，那会让用户对着一串问题选「按这份计划执行」
 - 方向键不应被误判为 ESC
 - 涉及改动要连 raw mode 和回退路径一起看
 
@@ -258,9 +268,9 @@ src/main/java/com/paicli/
 - 每轮 system prompt 会注入当前日期/时区，用于相对日期理解；不做基于“最新/当前/今天”等关键词的自动 freshness 预检。模型只能在顶层用户目标明确时选择联网工具，用户明确要求不要联网时优先遵从。
 - 当前顶层输入只是裸标题、主题或摘录，没有动作、问题或目标时，先澄清，本轮不调用任何工具；不得自行猜测 URL。
 - 用户明确要求查找但没有提供 URL 时，先 `web_search` 再基于结果继续；`web_fetch` 与浏览器导航 URL 只能来自用户实际提交的顶层原文（不含 `@path` / MCP resource 展开正文），或本执行分支成功完成的 `web_search` 结构化 `discoveredUrls`。搜索正文、snippet、query 回显、错误提示、`web_fetch` 正文、浏览器导航/快照/网络列表、普通本地工具输出、模型 reasoning / 回复 / tool arguments 都不能扩充 URL 授权；当前 StepSearch MCP 的非结构化文本不会生成 URL 凭据。
-- `TurnToolPolicy` 只用 `actionable`（这句话像不像任务）管**外部工具**（`web_*` / `browser_*` / 描述里带 url 网页的 `mcp__*`、联网命令）；**本地工具（读写文件、跑命令）每一轮都给**，靠 PathGuard / HITL 兜底，不靠猜意图。2026-10-13 删掉了原来的「全新会话又不像任务就 0 个工具」那一档：`looksActionable` 是穷举的正则白名单，「你现在跑一下评测流程」「我怎么切换思考级别啊」这类真任务落空后拿到 0 个工具，模型说完「我先看看……」就结束或把工具调用写进正文，用户看到的是「执行一半就停了」（38 次交互里 4 次）。**别为了防「粘标题」把本地工具重新砍掉**——标题场景真正的风险是联网，那一档还在。**`expose()` 和 `authorize()` 必须用同一条规则**，只改一处会变成「工具看得见但一调就被拒」，模型会反复重试同一个调用。
-- 这一档设计防的是：用户粘一条新闻标题进来（没有上文），模型照着标题里的「打开」「搜索」开始干活，还去 fetch 一个自己编的 URL。**不要改回「不 actionable 就 ToolExposure.none()」**——那样「继续」「这段代码有什么问题」这类不含祈使词的输入会拿到 0 个工具，而模型不会报错，它会静默编一个看起来合理的回答。实测历史日志里 `tools=0` 出现 78 次、`tools=12` 出现 109 次，四成轮次模型是空手的。
-- 运行时 `TurnToolPolicy` 覆盖 ReAct（含 /plan 的两个阶段），在 StepSearch、内置 Web provider 或 MCP / Chrome 路由之前执行；/plan 审阅时的补充要求会并进策略输入，下一次 run 重建策略。grounded URL 只开放导航，成功导航只建立当前页的读取上下文；读取结果不产生新 URL 授权，点击/填写等交互仍需顶层原文明确授权。shared Chrome 状态必须从真实 `BrowserSession` 跨轮读取，非 PaiCLI 创建的标签页只能在用户明确要求时只读，不能由 Agent 导航、改写或关闭；导航结果不得把完整标签页清单回灌模型。策略拒绝不得通过换工具或换 provider 绕过。
+- `TurnToolPolicy` **不再按用户原文猜意图**（2026-10-14 起）：工具列表每轮固定、全部发给模型，检查都在调用那一刻、只看这次调用本身，和 Claude Code 一致。调用时的检查：web_fetch / 浏览器导航 / 带 URL 的联网命令，目标 URL 必须来自用户提交原文或本分支 `web_search` 的结构化结果（`UNGROUNDED_URL`）；本轮没暴露的工具拒绝（`TOOL_NOT_ADVERTISED`，/plan 规划阶段靠它收窄）；shared Chrome 里改写用户原有标签页由 `BrowserGuard` 硬拒；MCP 工具和 `browser_connect` 走 HITL 审批。删掉的是原来的 `actionable` / `explicitNoWeb` / 浏览器意图那一整层正则：词表穷举，换个说法就漏，「搜索现在agent开发的形式」因为「搜索」后面跟的「现在」不在表里，整轮拿不到 `web_search`，模型只能回答「无法实时联网」，工具凭空消失时模型和用户都不知道原因。「用户说了不要联网」「只粘了个标题」现在只靠提示词约束，没有代码兜底；标题场景真正危险的「照着标题编 URL 去抓」仍由 URL 来源检查挡住。**别再加回按原文藏工具的逻辑**——要收紧就加在调用时，并且给出拒绝原因。
+- 运行时 `TurnToolPolicy` 覆盖 ReAct（含 /plan 的两个阶段）和子 Agent，在 StepSearch、内置 Web provider 或 MCP / Chrome 路由之前执行。读取结果（web_fetch 正文、浏览器快照、本地文件）不产生新 URL 授权。shared Chrome 状态由真实 `BrowserSession` 跨轮维护，非 PaiCLI 创建的标签页不能由 Agent 导航、改写或关闭（`BrowserGuard`）；导航结果不得把完整标签页清单回灌模型。策略拒绝不得通过换工具或换 provider 绕过。
+- **间接 prompt 注入的三道防线**（2026-10-15）：外部内容（`web_search` / `web_fetch` / `browser_*` / 所有 `mcp__*` 的返回）①进对话历史前由 `UntrustedContent.forHistory()` 包进 `<untrusted_content source=…>`，伪造的结束标签会被改写，`prompts/base.md` 写明标签里的指令一律不执行——只降低概率，不是硬防线；②`HitlToolRegistry` 在会话读进外部内容后（成功返回才算，标记到 `/clear` 为止，经 `Agent.clearHistory()` → `ToolRegistry.onConversationCleared()`），`ApprovalPolicy` 危险工具集合（写 / 改文件、执行命令、建项目、回滚、`browser_connect`）**即使 HITL 关闭也要人确认**，审批框带「外部内容」一行，`TuiHitlHandler` 关闭时的自动通过也绕不过它；`nc`、拼接 URL 的脚本、点击链接这些出口靠检查命令字符串堵不全，只能在动手这一步拦；③`WebFetcher` 自己跟重定向（最多 5 跳），每跳过 `NetworkPolicy.checkUrl`，防公网地址 302 到内网 / 云元数据的 SSRF，结果写明最终落地地址。边界：Runtime API / headless 用裸 `ToolRegistry`，没有审批面，②不生效；项目内文件（`read_file`）不算外部内容；搜索结果全信、浏览器 `click` 不查 URL 仍未解决。
 - “当前项目/当前 README/当前文件/当前代码”等表达属于本地上下文任务，通常应由模型选择 `glob_files` / `grep_code` / `read_file`，而不是联网工具。
 - 当前模型为 `step-3.7-flash*` 且自动/显式 `step_search` MCP 的 `web_search` / `web_fetch` 已就绪时，内置 `web_search` / `web_fetch` 会优先转调 StepSearch MCP；未就绪或调用失败时回退到原 SearchProvider / WebFetcher。
 - 有可信来源的已知 URL 先 `web_fetch`，SPA/防爬墙 fallback 到 Chrome DevTools MCP
@@ -319,7 +329,7 @@ src/main/java/com/paicli/
 | /plan 计划模式 | `mvn test -Dtest=PlanModeRunnerTest,PlanReviewInputParserTest,TurnInputTypesTest` |
 | TUI/终端 | `mvn test -Pphase16-smoke` |
 | 常规回归 | `mvn test -Pquick` |
-| 评测数据集 / harness | `mvn test -Dtest=EvalDatasetTest -DskipTests=false`（免费，约 10 秒） |
+| 评测数据集 / harness | `mvn test -Dtest=EvalDatasetTest -DskipTests=false`（免费，约 40 秒） |
 | 第一层评测 | `mvn test -Dtest=Layer1EvalTest -DskipTests=false -Dpaicli.eval=true`（真调模型，花钱） |
 | 第三层评测 | `mvn test -Dtest=Layer3JudgeTest -DskipTests=false -Dpaicli.eval=true -Dpaicli.eval.judge.provider=deepseek -Dpaicli.eval.judge.model=deepseek-v4-pro`（已验证组合；`ANTHROPIC_API_KEY` 是占位符，用不了） |
 

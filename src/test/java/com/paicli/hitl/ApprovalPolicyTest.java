@@ -118,17 +118,19 @@ class ApprovalPolicyTest {
     }
 
     /**
-     * 危险工具集合的完整内容与数量：write_file / execute_command / create_project / revert_turn 四个。
-     * 数量断言是有意的：新增危险工具必须同步更新这里，避免漏登记。
+     * 危险工具集合的完整内容与数量：write_file / edit_file / execute_command / create_project / revert_turn /
+     * browser_connect 六个。数量断言是有意的：新增危险工具必须同步更新这里，避免漏登记。
      */
     @Test
     void getDangerousToolsContainsAllThree() {
         Set<String> tools = ApprovalPolicy.getDangerousTools();
         assertTrue(tools.contains("write_file"));
+        assertTrue(tools.contains("edit_file"));
         assertTrue(tools.contains("execute_command"));
         assertTrue(tools.contains("create_project"));
         assertTrue(tools.contains("revert_turn"));
-        assertEquals(4, tools.size());
+        assertTrue(tools.contains("browser_connect"));
+        assertEquals(6, tools.size());
     }
 
     /**
@@ -137,6 +139,7 @@ class ApprovalPolicyTest {
     @Test
     void riskDescriptionNotBlankForDangerousTools() {
         assertFalse(ApprovalPolicy.getRiskDescription("write_file").isBlank());
+        assertFalse(ApprovalPolicy.getRiskDescription("edit_file").isBlank());
         assertFalse(ApprovalPolicy.getRiskDescription("execute_command").isBlank());
         assertFalse(ApprovalPolicy.getRiskDescription("create_project").isBlank());
         assertFalse(ApprovalPolicy.getRiskDescription("revert_turn").isBlank());
@@ -193,7 +196,7 @@ class ApprovalPolicyTest {
     @Test
     void mcpToolStaysOutsideOfBuiltinDangerousTools() {
         // mcp__ 前缀不应污染 DANGEROUS_TOOLS 集合本身（保证 set 含义清晰）
-        assertEquals(4, ApprovalPolicy.getDangerousTools().size());
+        assertEquals(6, ApprovalPolicy.getDangerousTools().size());
         assertFalse(ApprovalPolicy.getDangerousTools().contains("mcp__demo__tool"));
     }
 }

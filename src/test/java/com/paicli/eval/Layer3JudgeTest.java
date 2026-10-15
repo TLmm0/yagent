@@ -57,7 +57,7 @@ class Layer3JudgeTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    /** 校准通过率下限。7 条里错 1 条还能用，错 2 条说明裁判或评分规则有问题。 */
+    /** 校准通过率下限。14 条里最多错 2 条（12/14 ≈ 86%），错 3 条说明裁判或评分规则有问题。 */
     private static final double MIN_CALIBRATION = Double.parseDouble(
             System.getProperty("paicli.eval.min.calibration", "0.85"));
 

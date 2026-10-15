@@ -29,11 +29,13 @@ import com.paicli.web.SearchProvider;
 import com.paicli.web.SearchProviderFactory;
 import com.paicli.web.SearchResult;
 import com.paicli.web.WebFetcher;
+import com.paicli.web.WebSearchPrimeResults;
 
 import java.io.File;
 import java.io.InputStreamReader;
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -110,7 +112,15 @@ public class ToolRegistry {
     // 5MB 对常规代码生成 / 文档撰写完全够用，超过即拒，避免磁盘灌满与误覆盖。
     private static final int MAX_WRITE_FILE_BYTES = 5 * 1024 * 1024;
     // 需要审计的内置工具（与 ApprovalPolicy 的 DANGEROUS_TOOLS 保持一致）；MCP 工具按前缀动态纳入审计。
-    private static final Set<String> AUDIT_TOOLS = Set.of("write_file", "execute_command", "create_project", "revert_turn");
+    private static final Set<String> AUDIT_TOOLS = Set.of(
+            "write_file", "edit_file", "execute_command", "create_project", "revert_turn");
+    /** 改文件内容的工具。同一批里出现两个以上时按原顺序逐个执行，见 {@link #executeTools}。 */
+    private static final Set<String> FILE_WRITE_TOOLS = Set.of("write_file", "edit_file");
+    /** edit_file 成功后回显改动处及前后几行，模型不用再读一遍就能核对缩进和上下文衔接。 */
+    private static final int EDIT_SNIPPET_CONTEXT_LINES = 3;
+    private static final int EDIT_SNIPPET_MAX_LINES = 30;
+    /** read_file 输出的行号前缀（{@code "%5d | "}）。模型把它抄进 old_string 是匹配失败的常见原因。 */
+    private static final Pattern READ_FILE_LINE_PREFIX = Pattern.compile("^\\s*\\d+ \\| ");
     private final Map<String, Tool> tools = new ConcurrentHashMap<>();
     private final Map<String, McpRegisteredTool> mcpTools = new ConcurrentHashMap<>();
     private final long commandTimeoutSeconds;
@@ -203,6 +213,10 @@ public class ToolRegistry {
     /**
      * 设置代码检索的项目路径
      */
+    /** 对话历史被清空（/clear）。子类借此丢掉只对当前上下文有效的状态，比如外部内容标记。 */
+    public void onConversationCleared() {
+    }
+
     public void setProjectPath(String projectPath) {
         this.projectPath = projectPath;
         this.pathGuard = new PathGuard(projectPath);
@@ -362,10 +376,10 @@ public class ToolRegistry {
     }
 
     /**
-     * 注册 write_file 写入观察者：参数 (path, [before, after])，
+     * 注册 write_file / edit_file 写入观察者：参数 (path, [before, after])，
      * before == null 表示新建文件或读不出原文。
-     * 用于把 write_file 接到行内 diff 渲染等只读副作用里；
-     * 观察者抛异常不影响 write_file 主路径。
+     * 用于把文件写入接到行内 diff 渲染等只读副作用里；
+     * 观察者抛异常不影响工具主路径。
      */
     public void setWriteFileObserver(java.util.function.BiConsumer<String, String[]> observer) {
         this.writeFileObserver = observer == null ? (p, ba) -> {} : observer;
@@ -423,11 +437,7 @@ public class ToolRegistry {
                 args -> {
                     String path = args.get("path");
                     String content = args.get("content") == null ? "" : args.get("content");
-                    int contentBytes = content.getBytes(StandardCharsets.UTF_8).length;
-                    if (contentBytes > MAX_WRITE_FILE_BYTES) {
-                        throw new PolicyException("写入内容 " + contentBytes + " 字节超过 "
-                                + (MAX_WRITE_FILE_BYTES / 1024 / 1024) + "MB 上限");
-                    }
+                    checkWriteSize(content);
                     Path safe = pathGuard.resolveSafe(path);
                     String before = null;
                     try {
@@ -454,6 +464,22 @@ public class ToolRegistry {
                         return "写入文件失败: " + e.getMessage();
                     }
                 }
+        ));
+
+        // edit_file 工具：只替换要改的那一段，不用为改几行重写整个文件
+        tools.put("edit_file", new Tool(
+                "edit_file",
+                "精确替换文件里的一段文本（仅限项目根目录之内）。修改已有文件优先用它：只给出要改的那一段，不必重写全文；"
+                        + "新建文件或整体重写才用 write_file。old_string 必须和文件原文逐字一致（包括缩进和换行，"
+                        + "不要带 read_file 输出的行号前缀），并且在文件里只出现一次；不唯一时多带几行上下文，"
+                        + "确实要全部替换时设 replace_all=true",
+                createParameters(
+                        new Param("path", "string", "文件路径", true),
+                        new Param("old_string", "string", "要被替换的原文，必须与文件内容逐字一致", true),
+                        new Param("new_string", "string", "替换后的文本；传空字符串表示删掉这段", true),
+                        new Param("replace_all", "boolean", "为 true 时替换所有出现处；默认要求恰好出现一处", false)
+                ),
+                this::editFile
         ));
 
         // list_dir 工具
@@ -586,6 +612,180 @@ public class ToolRegistry {
                     .append("，可用 offset=").append(lastRendered + 1).append(" 继续读取)");
         } else if (lastRendered < total) {
             sb.append("...(已截断，可用 offset=").append(lastRendered + 1).append(" 继续读取)");
+        }
+        return sb.toString().trim();
+    }
+
+    /**
+     * edit_file：按原文精确替换。只有 write_file 时，改一行也要让模型把整个文件重新输出一遍——
+     * 大文件又慢又贵，read_file 一次读不全的文件，没重读到的部分还会被悄悄写坏。
+     *
+     * <p>要求 old_string 恰好出现一次：出现多次时改哪一处只能靠猜，猜错了改的是别处的同名代码，
+     * 工具却照样报成功。所以宁可报错，并告诉模型出现在哪几行，让它多带上下文。</p>
+     *
+     * <p>失败信息统一以「修改文件失败」开头，{@link #looksLikeFailureText} 据此把这次调用记为失败。</p>
+     */
+    private String editFile(Map<String, String> args) {
+        String path = args.get("path");
+        String oldString = args.get("old_string");
+        String newString = args.get("new_string") == null ? "" : args.get("new_string");
+        boolean replaceAll = Boolean.parseBoolean(args.get("replace_all"));
+        if (oldString == null || oldString.isEmpty()) {
+            return "修改文件失败: old_string 不能为空；新建文件请用 write_file";
+        }
+        if (oldString.equals(newString)) {
+            return "修改文件失败: old_string 和 new_string 相同，没有任何改动";
+        }
+        Path safe = pathGuard.resolveSafe(path);
+        if (!Files.isRegularFile(safe)) {
+            return "修改文件失败: " + path + " 不存在或不是普通文件；新建文件请用 write_file";
+        }
+        String before;
+        try {
+            before = Files.readString(safe);
+        } catch (CharacterCodingException e) {
+            return "修改文件失败: " + path + " 不是 UTF-8 文本，不能用 edit_file 修改";
+        } catch (IOException e) {
+            return "修改文件失败: " + e.getMessage();
+        }
+
+        // read_file 按行读出来，模型看到的原文里没有 \r。整份都是 CRLF 的文件，
+        // 把两段文本的换行都换成 \r\n 再匹配和替换，文件原来的换行风格也就保住了。
+        String target = oldString;
+        String replacement = newString;
+        if (usesCrlfOnly(before) && !oldString.contains("\r")) {
+            target = toCrlf(oldString);
+            replacement = toCrlf(newString);
+        }
+
+        List<Integer> positions = occurrences(before, target);
+        if (positions.isEmpty()) {
+            return "修改文件失败: 在 " + path + " 里没有找到 old_string。" + editNotFoundHint(oldString);
+        }
+        if (positions.size() > 1 && !replaceAll) {
+            return "修改文件失败: old_string 在 " + path + " 里出现了 " + positions.size() + " 次（"
+                    + describeLines(before, positions) + "），无法确定改哪一处。"
+                    + "请在 old_string 里多带几行上下文让它只出现一次；确实要全部替换时设 replace_all=true";
+        }
+
+        String after;
+        if (replaceAll) {
+            after = before.replace(target, replacement);
+        } else {
+            int index = positions.get(0);
+            after = before.substring(0, index) + replacement + before.substring(index + target.length());
+        }
+        checkWriteSize(after);
+        try {
+            Files.writeString(safe, after);
+        } catch (IOException e) {
+            return "修改文件失败: " + e.getMessage();
+        }
+        try {
+            writeFileObserver.accept(path, new String[]{before, after});
+        } catch (Exception ignored) {
+            // observer 失败不能影响 edit_file 主路径
+        }
+        runPostEditLspHook(path, safe);
+
+        if (positions.size() > 1) {
+            return "文件已修改: " + path + "，共替换 " + positions.size() + " 处（原文"
+                    + describeLines(before, positions) + "）";
+        }
+        // 只替换一处时，替换文本在新内容里的起点和原文里的位置相同
+        return "文件已修改: " + path + "\n" + editedSnippet(after, positions.get(0), replacement.length());
+    }
+
+    /** 不重叠地找出 target 的所有出现位置，和 {@link String#replace} 的替换口径一致。 */
+    private static List<Integer> occurrences(String content, String target) {
+        List<Integer> positions = new ArrayList<>();
+        int index = content.indexOf(target);
+        while (index >= 0) {
+            positions.add(index);
+            index = content.indexOf(target, index + target.length());
+        }
+        return positions;
+    }
+
+    /** 文件里有换行、并且每个换行都是 \r\n。混用两种换行的文件不做转换，只按原文匹配。 */
+    private static boolean usesCrlfOnly(String content) {
+        int index = content.indexOf('\n');
+        if (index < 0) {
+            return false;
+        }
+        while (index >= 0) {
+            if (index == 0 || content.charAt(index - 1) != '\r') {
+                return false;
+            }
+            index = content.indexOf('\n', index + 1);
+        }
+        return true;
+    }
+
+    private static String toCrlf(String text) {
+        return text.replace("\r\n", "\n").replace("\n", "\r\n");
+    }
+
+    private static String editNotFoundHint(String oldString) {
+        String firstLine = oldString.lines().filter(line -> !line.isBlank()).findFirst().orElse("");
+        if (READ_FILE_LINE_PREFIX.matcher(firstLine).find()) {
+            return "old_string 里带了 read_file 输出的行号前缀（形如「   12 | 」），去掉前缀、只保留原文再试";
+        }
+        return "请先用 read_file 查看当前原文，逐字复制要改的那一段（注意缩进、空格和换行），不要凭记忆改写";
+    }
+
+    /** 「第 12、40、77 行」，最多列 10 处；同一行出现多次只列一次。 */
+    private static String describeLines(String content, List<Integer> positions) {
+        StringJoiner joiner = new StringJoiner("、", "第 ", " 行");
+        int line = 1;
+        int cursor = 0;
+        int lastListed = 0;
+        int listed = 0;
+        for (int position : positions) {
+            line += countNewlines(content, cursor, position);
+            cursor = position;
+            if (line == lastListed) {
+                continue;
+            }
+            if (listed == 10) {
+                joiner.add("…");
+                break;
+            }
+            joiner.add(String.valueOf(line));
+            lastListed = line;
+            listed++;
+        }
+        return joiner.toString();
+    }
+
+    private static int countNewlines(String content, int from, int to) {
+        int count = 0;
+        for (int i = from; i < to; i++) {
+            if (content.charAt(i) == '\n') {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /** 改动处及前后几行，格式和 read_file 一致（行号 | 原文）；改动很长时只留开头。 */
+    private static String editedSnippet(String content, int start, int length) {
+        String[] lines = content.split("\r?\n", -1);
+        int total = content.endsWith("\n") ? Math.max(1, lines.length - 1) : lines.length;
+        int firstChanged = 1 + countNewlines(content, 0, start);
+        int lastChanged = length == 0 ? firstChanged : 1 + countNewlines(content, 0, start + length - 1);
+        int from = Math.max(1, firstChanged - EDIT_SNIPPET_CONTEXT_LINES);
+        int to = Math.min(total, lastChanged + EDIT_SNIPPET_CONTEXT_LINES);
+        boolean clipped = to - from + 1 > EDIT_SNIPPET_MAX_LINES;
+        if (clipped) {
+            to = from + EDIT_SNIPPET_MAX_LINES - 1;
+        }
+        StringBuilder sb = new StringBuilder("改动后的片段（第 ").append(from).append("-").append(to).append(" 行）：\n");
+        for (int i = from; i <= to; i++) {
+            sb.append(String.format("%5d | %s%n", i, lines[i - 1]));
+        }
+        if (clipped) {
+            sb.append("...(改动较长，其余部分可用 read_file offset=").append(to + 1).append(" 查看)");
         }
         return sb.toString().trim();
     }
@@ -1099,24 +1299,56 @@ public class ToolRegistry {
                         "🔍 [StepSearch] " + query.trim() + "\n\n" + output.text().trim());
             }
         }
+        // 配了智谱 Coding Plan 的搜索 MCP 就优先走它：额度算在套餐里，而内置的智谱搜索 API
+        // 按次扣账户余额，只订了套餐的用户那条路一直是 1113 余额不足。走不通（报错、格式不对）才退回 provider。
+        String searchPrimeTool = searchPrimeToolName();
+        if (searchPrimeTool != null) {
+            ObjectNode args = mapper.createObjectNode();
+            args.put("search_query", query.trim());
+            // 不走 executeToolOutput：HitlToolRegistry 覆写了它，每次搜索都会弹 MCP 审批。
+            // 这里参数是固定的只读搜索，和内置 web_search 本身一样不需要审批。
+            ToolOutput output = executeToolOutputUncapped(searchPrimeTool, args.toString());
+            List<SearchResult> results = output.successful()
+                    ? WebSearchPrimeResults.parse(output.text())
+                    : null;
+            if (results != null) {
+                if (topK > 0 && results.size() > topK) {
+                    results = results.subList(0, topK);
+                }
+                return searchResultOutput("智谱 Coding Plan", query, results);
+            }
+            log.warn("web_search_prime unusable, falling back to search provider: {}",
+                    output.text() == null ? "" : output.text().lines().findFirst().orElse(""));
+        }
         SearchProvider provider = searchProvider();
         if (!provider.isReady()) {
             return ToolOutput.failure("⚠️ " + provider.unavailableHint());
         }
         try {
-            List<SearchResult> results = provider.search(query.trim(), topK);
-            List<String> discoveredUrls = results == null
-                    ? List.of()
-                    : results.stream()
-                    .map(SearchResult::url)
-                    .filter(ToolRegistry::isHttpUrl)
-                    .distinct()
-                    .toList();
-            return ToolOutput.discovered(
-                    formatSearchResults(provider.name(), query, results), discoveredUrls);
+            return searchResultOutput(provider.name(), query, provider.search(query.trim(), topK));
         } catch (Exception e) {
             return ToolOutput.failure("搜索失败 (" + provider.name() + "): " + e.getMessage());
         }
+    }
+
+    /** 结构化搜索结果里的链接才授信，见 {@code TurnToolPolicy}。 */
+    private ToolOutput searchResultOutput(String providerName, String query, List<SearchResult> results) {
+        List<String> discoveredUrls = results == null
+                ? List.of()
+                : results.stream()
+                .map(SearchResult::url)
+                .filter(ToolRegistry::isHttpUrl)
+                .distinct()
+                .toList();
+        return ToolOutput.discovered(formatSearchResults(providerName, query, results), discoveredUrls);
+    }
+
+    private String searchPrimeToolName() {
+        return mcpTools.keySet().stream()
+                .filter(WebSearchPrimeResults::isSearchPrimeTool)
+                .sorted()
+                .findFirst()
+                .orElse(null);
     }
 
     private static boolean isHttpUrl(String value) {
@@ -1195,7 +1427,8 @@ public class ToolRegistry {
         }
 
         try {
-            WebFetcher.RawResponse raw = webFetcher().fetch(url.trim());
+            // 每一跳都重新过 NetworkPolicy：公网地址 302 到内网 / 云元数据地址是经典 SSRF 绕过
+            WebFetcher.RawResponse raw = webFetcher().fetch(url.trim(), policy::checkUrl);
             HtmlExtractor.Extracted extracted = htmlExtractor().extract(raw.body(), raw.url());
             String markdown = extracted.markdown();
             int originalLength = markdown.length();
@@ -1205,7 +1438,11 @@ public class ToolRegistry {
                 truncated = true;
             }
             FetchResult result = FetchResult.ok(raw.url(), extracted.title(), markdown, originalLength, truncated);
-            return formatFetchResult(result);
+            if (raw.redirects().isEmpty()) {
+                return formatFetchResult(result);
+            }
+            // 落地页不是请求的那个地址时要说清楚：内容来自最终地址，最终地址本身不因此变成可信 URL
+            return "↪️ 已从 " + url.trim() + " 重定向到 " + raw.url() + "\n\n" + formatFetchResult(result);
         } catch (Exception e) {
             return "抓取失败: " + e.getMessage();
         }
@@ -1366,7 +1603,7 @@ public class ToolRegistry {
     /**
      * 执行工具调用
      *
-     * 危险工具（write_file / execute_command / create_project）会写一行审计：
+     * 危险工具（write_file / edit_file / execute_command / create_project）会写一行审计：
      * - 策略拦截（PathGuard / CommandGuard / 文件大小上限）→ deny
      * - 普通异常 → error
      * - 其他情况 → allow（仅表示工具调用真的发生过，工具内部的业务错误仍以返回字符串呈现给 LLM）
@@ -1429,6 +1666,16 @@ public class ToolRegistry {
                     output = ToolOutput.text("");
                 }
                 output = classifyOutput(output);
+                if (output.successful() && WebSearchPrimeResults.isSearchPrimeTool(name)) {
+                    // 模型直接调这个 MCP 时，结果里的 link 同样按结构化搜索结果授信，
+                    // 否则搜到的链接接着 web_fetch 会被 UNGROUNDED_URL 拒绝
+                    List<SearchResult> primeResults = WebSearchPrimeResults.parse(output.text());
+                    if (primeResults != null && !primeResults.isEmpty()) {
+                        output = new ToolOutput(output.text(), output.imageParts(), true,
+                                primeResults.stream().map(SearchResult::url)
+                                        .filter(ToolRegistry::isHttpUrl).distinct().toList());
+                    }
+                }
                 if (browserGuard != null) {
                     String rawText = output.text();
                     browserGuard.applyAfterExecution(
@@ -1449,10 +1696,7 @@ public class ToolRegistry {
                 return output;
             }
 
-            JsonNode args = mapper.readTree(argumentsJson);
-            Map<String, String> argMap = new HashMap<>();
-            args.fields().forEachRemaining(entry ->
-                    argMap.put(entry.getKey(), entry.getValue().asText()));
+            Map<String, String> argMap = parseArguments(argumentsJson);
             ToolOutput output = "web_search".equals(name)
                     ? webSearchOutput(argMap.get("query"), parseInt(argMap.get("top_k"), 5))
                     : classifyTextOutput(tool.executor().execute(argMap));
@@ -1461,11 +1705,7 @@ public class ToolRegistry {
             }
             return output;
         } catch (PolicyException e) {
-            if (shouldAudit) {
-                auditLog.record(AuditLog.AuditEntry.denyByPolicy(
-                        name, argumentsJson, e.getMessage(), elapsedMillis(start), auditMetadata));
-            }
-            return ToolOutput.failure("🛡️ 策略拒绝: " + e.getMessage());
+            return policyDenied(name, argumentsJson, e.getMessage(), start, auditMetadata);
         } catch (Exception e) {
             if (shouldAudit) {
                 auditLog.record(AuditLog.AuditEntry.error(
@@ -1508,7 +1748,8 @@ public class ToolRegistry {
                 || value.startsWith("抓取失败")
                 || value.startsWith("URL 不能为空")
                 || value.startsWith("⚠️ 搜索")
-                || value.startsWith("浏览器连接器未初始化");
+                || value.startsWith("浏览器连接器未初始化")
+                || value.startsWith("修改文件失败");
     }
 
     protected BrowserCheckResult checkBrowserTool(String name, String argumentsJson, boolean previewOnly) {
@@ -1516,6 +1757,77 @@ public class ToolRegistry {
             return BrowserCheckResult.allow(null);
         }
         return browserGuard.check(name, argumentsJson, !previewOnly);
+    }
+
+    /**
+     * 审批前的策略预检：注定会被 PathGuard / CommandGuard 拒掉的调用，直接返回和执行时同样的拒绝结果，
+     * 不弹审批框——否则用户点了同意照样执行不了，还会以为自己授权过。
+     *
+     * <p>只是体验优化，不是安全边界，执行时的检查原样保留：审批时用户可以改参数（{@code [m]}），
+     * HITL 关闭、全部放行、微信 / Runtime API 也都不经过这里。预检拒绝时直接返回、不碰执行器，
+     * 所以哪天它和执行时的检查对不上，后果只是退回「先弹窗再被拒」或多拒一次，不会变成没审批就执行。</p>
+     *
+     * @return null 表示放行、交给审批（参数解析失败之类也放行，由执行路径照原样报错）；
+     *         否则是已经写过审计的拒绝结果
+     */
+    protected ToolOutput precheckPolicy(String name, String argumentsJson) {
+        long start = System.nanoTime();
+        try {
+            Map<String, String> args = parseArguments(argumentsJson);
+            switch (name) {
+                case "execute_command" -> checkCommandPolicy(args.get("command"));
+                case "write_file" -> {
+                    checkWriteSize(args.get("content"));
+                    pathGuard.resolveSafe(args.get("path"));
+                }
+                case "edit_file" -> pathGuard.resolveSafe(args.get("path"));
+                case "create_project" -> pathGuard.resolveSafe(args.get("name"));
+                default -> {
+                }
+            }
+            return null;
+        } catch (PolicyException e) {
+            return policyDenied(name, argumentsJson, e.getMessage(), start, null);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 预检和执行共用同一份参数解析，两边看到的值才一致。 */
+    private Map<String, String> parseArguments(String argumentsJson) throws IOException {
+        JsonNode args = mapper.readTree(argumentsJson);
+        Map<String, String> argMap = new HashMap<>();
+        args.fields().forEachRemaining(entry ->
+                argMap.put(entry.getKey(), entry.getValue().asText()));
+        return argMap;
+    }
+
+    /**
+     * 抛 PolicyException 让外层统一写 audit 并格式化拒绝消息，
+     * 命令围栏与路径围栏的拒绝路径走同一个出口。
+     */
+    private static void checkCommandPolicy(String command) {
+        String denyReason = CommandGuard.check(command);
+        if (denyReason != null) {
+            throw new PolicyException(denyReason);
+        }
+    }
+
+    private static void checkWriteSize(String content) {
+        int contentBytes = content == null ? 0 : content.getBytes(StandardCharsets.UTF_8).length;
+        if (contentBytes > MAX_WRITE_FILE_BYTES) {
+            throw new PolicyException("写入内容 " + contentBytes + " 字节超过 "
+                    + (MAX_WRITE_FILE_BYTES / 1024 / 1024) + "MB 上限");
+        }
+    }
+
+    private ToolOutput policyDenied(String name, String argumentsJson, String reason, long startNanos,
+                                    BrowserAuditMetadata auditMetadata) {
+        if (shouldAudit(name)) {
+            auditLog.record(AuditLog.AuditEntry.denyByPolicy(
+                    name, argumentsJson, reason, elapsedMillis(startNanos), auditMetadata));
+        }
+        return ToolOutput.failure("🛡️ 策略拒绝: " + reason);
     }
 
     public AuditLog getAuditLog() {
@@ -1544,8 +1856,12 @@ public class ToolRegistry {
             ToolOutput output = executeToolOutput(invocation.name(), invocation.argumentsJson());
             return List.of(ToolExecutionResult.completed(invocation, output, elapsedMillis(startedAt)));
         }
+        // 两种情况按原顺序逐个执行：浏览器工具共用同一个页面状态；同一批里有两个以上写文件调用时，
+        // 它们可能改的是同一个文件（模型常在一轮里对同一文件发多个 edit_file），并行时都基于旧内容修改，
+        // 后写的覆盖先写的，两次却都报成功。
         if (invocations.stream().anyMatch(invocation ->
-                TurnToolPolicy.isBrowserToolName(invocation.name()))) {
+                TurnToolPolicy.isBrowserToolName(invocation.name()))
+                || invocations.stream().filter(invocation -> FILE_WRITE_TOOLS.contains(invocation.name())).count() > 1) {
             List<ToolExecutionResult> results = new ArrayList<>(invocations.size());
             for (ToolInvocation invocation : invocations) {
                 if (CancellationContext.isCancelled()) {
@@ -1638,12 +1954,7 @@ public class ToolRegistry {
         if (normalized.isEmpty()) {
             return "执行命令失败: 命令不能为空";
         }
-        String denyReason = CommandGuard.check(normalized);
-        if (denyReason != null) {
-            // 抛 PolicyException 让外层 executeTool 统一写 audit 并格式化拒绝消息，
-            // 命令围栏与路径围栏的拒绝路径走同一个出口。
-            throw new PolicyException(denyReason);
-        }
+        checkCommandPolicy(normalized);
 
         ExecutorService outputReaderExecutor = Executors.newSingleThreadExecutor(r -> {
             Thread thread = new Thread(r, "paicli-command-output");

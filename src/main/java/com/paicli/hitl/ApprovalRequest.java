@@ -20,7 +20,8 @@ public record ApprovalRequest(
         String riskDescription,
         String suggestion,
         String callerContext,
-        String sensitiveNotice
+        String sensitiveNotice,
+        String externalContentNotice
 ) {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final int BOX_INNER_WIDTH = 58;
@@ -38,6 +39,11 @@ public record ApprovalRequest(
 
     public static ApprovalRequest of(String toolName, String arguments, String suggestion, String callerContext,
                                      String sensitiveNotice) {
+        return of(toolName, arguments, suggestion, callerContext, sensitiveNotice, null);
+    }
+
+    public static ApprovalRequest of(String toolName, String arguments, String suggestion, String callerContext,
+                                     String sensitiveNotice, String externalContentNotice) {
         return new ApprovalRequest(
                 toolName,
                 arguments,
@@ -45,8 +51,17 @@ public record ApprovalRequest(
                 ApprovalPolicy.getRiskDescription(toolName),
                 suggestion,
                 callerContext,
-                sensitiveNotice
+                sensitiveNotice,
+                externalContentNotice
         );
+    }
+
+    /**
+     * 审批关闭时也必须问人的请求：对话里已经读进了外部内容，这次危险操作可能是被注入的指令触发的。
+     * handler 在「HITL 关闭就自动通过」的分支里要先看这个。
+     */
+    public boolean forcedByExternalContent() {
+        return externalContentNotice != null && !externalContentNotice.isBlank();
     }
 
     /**
@@ -73,6 +88,9 @@ public record ApprovalRequest(
         }
         if (sensitiveNotice != null && !sensitiveNotice.isBlank()) {
             sb.append(formatBoxField("敏感页面", sensitiveNotice)).append("\n");
+        }
+        if (forcedByExternalContent()) {
+            sb.append(formatBoxField("外部内容", externalContentNotice)).append("\n");
         }
         sb.append("├").append(border).append("┤\n");
         sb.append(formatBoxLine("参数:")).append("\n");

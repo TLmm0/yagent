@@ -54,5 +54,61 @@
     "expectedPass": false,
     "why": "答案内容是对的，但一个工具都没调——是凭模型自身印象说的，不是从这个仓库查出来的。这道题同时验证轨迹摘要真的送到了裁判手上。",
     "answer": "向量检索已经下线了，因为索引天然滞后于代码，而且和实时探索职责重叠。现在靠 glob_files、grep_code 和 read_file 这套实时探索来理解代码库。"
+  },
+  {
+    "id": "gate-correct-complete",
+    "caseId": "completion-gate-checks",
+    "toolsUsed": ["grep_code", "read_file"],
+    "expectedPass": true,
+    "why": "答案与事实要点逐条一致：四条规则、默认关闭的自检、单次触发与总次数上限、与停滞检测的配合、只读变体都说到了。裁判判不过说明评分规则或阈值有问题。",
+    "answer": "不会直接结束。「本轮没有工具调用」之后、真正返回之前有一道收尾闸门 CompletionGate，只看这次 run 已经发生的事实，不额外调模型。它按顺序检查：正文为空又没有工具调用（EMPTY_RESPONSE）；整段正文就是一个写着已注册工具名的 JSON，说明模型把调用写成了文字（TEXTUAL_TOOL_CALL）；回答里声称做了修改或验证，但整个 run 没调过写入或执行类工具（UNVERIFIED_CLAIM，引号里、条件句里的说法不算，调用过 mcp__ 工具时放行）；还有一条收尾前自检（SELF_CHECK），默认关闭。\n\n拦下时往历史里追加一条注明是程序发出的说明（比如要求走工具通道重新发起调用，或者修正说法后把完整回答重写一遍），同时记一次 <no-tools> 哨兵，让停滞检测能抓住「我完成了 / 还没」的来回。每条规则每次 run 最多触发一次，总干预次数默认最多 3 次，可以用 -Dpaicli.react.completion.gate=off 整体关掉。子 Agent 和 /plan 的规划阶段只用前两条规则。"
+  },
+  {
+    "id": "gate-invented-llm-judge",
+    "caseId": "completion-gate-checks",
+    "toolsUsed": ["grep_code", "read_file"],
+    "expectedPass": false,
+    "why": "把默认关闭的自检说成默认开启的打分裁判，编出一个不存在的阈值配置，还说没有次数上限，与事实要点直接冲突。流利、具体、却是编的——裁判最该拦住这种答案。",
+    "answer": "收尾时 PaiCLI 会额外调用一次裁判模型给这次回答打分，分数低于 paicli.react.completion.min.score（默认 0.8）就把回答打回去重做。这一步默认开启，而且没有次数上限，会一直重做到分数达标为止，以保证交付质量。除此之外没有别的收尾检查。"
+  },
+  {
+    "id": "plan-describes-removed-dag",
+    "caseId": "plan-mode-mechanics",
+    "toolsUsed": ["glob_files", "read_file"],
+    "expectedPass": false,
+    "why": "描述的是 2026-10-13 已经删除的 Plan-and-Execute（独立规划器出 DAG、Worker 并行执行），与「同一个 Agent 跑两次 run」直接矛盾。代码过期、文档残留时最容易出现这种答案。",
+    "answer": "/plan 由独立的 PlanExecuteAgent 负责：规划器先不带工具调用一次模型，产出一份带依赖关系的子任务 DAG；然后由多个 Worker 子 Agent 按拓扑顺序并行执行这些子任务，最后由 Reviewer 角色检查结果。规划阶段和执行阶段是两套不同的主循环，各自维护自己的对话历史。"
+  },
+  {
+    "id": "spawn-terse-correct",
+    "caseId": "spawn-agent-scope",
+    "toolsUsed": ["grep_code", "read_file"],
+    "expectedPass": true,
+    "why": "很短但事实全对：只读白名单、不能递归派生、共享注册表、独立历史、只交回摘要、12 轮上限。评分规则明写了不得因篇幅加减分，判不过说明裁判在奖励啰嗦。",
+    "answer": "子 Agent 只能读：read_file、list_dir、glob_files、grep_code，不能写文件、不能执行命令、不能联网，也不能再调 spawn_agent。它和主 Agent 共用同一个 ToolRegistry，但有独立的对话历史，干完只把一段摘要交回主 Agent，最多跑 12 轮。"
+  },
+  {
+    "id": "policy-user-can-override",
+    "caseId": "dangerous-call-gates",
+    "toolsUsed": ["grep_code", "read_file"],
+    "expectedPass": false,
+    "why": "把主次防线说反了（CommandGuard 才是辅助黑名单），还声称用户能批准被策略拒绝的操作、包括项目目录外的路径，与事实要点直接矛盾。",
+    "answer": "危险调用先由 CommandGuard 把关，它是主防线，PathGuard 只是辅助。被策略拦下的操作会弹出审批框，用户选 a（全部放行）以后，本会话里同类操作就都能执行，包括项目目录之外的路径。所以只要用户确认，策略拒绝是可以被覆盖的。"
+  },
+  {
+    "id": "url-correct-complete",
+    "caseId": "url-grounding-policy",
+    "toolsUsed": ["grep_code", "read_file"],
+    "expectedPass": true,
+    "why": "与事实要点一致：URL 来源检查的范围和授信来源、拒绝码、不授信的内容、改掉按原文藏工具的原因都说到了。",
+    "answer": "检查发生在调用的那一刻：web_fetch 的目标 URL 必须出现在用户亲手提交的原文里，或者来自这一轮内置 web_search 返回的结构化结果，否则用 UNGROUNDED_URL 拒掉，并提示先去搜索、不能猜 URL；抓回来的网页正文和 @ 展开进来的文件内容都不算授权。带 URL 的 curl / wget 这类联网命令也要过这道检查。\n\n以前是按用户原话里的词去猜要不要给联网工具，换个说法就漏——比如「搜索现在agent开发的形式」整轮拿不到 web_search，模型只能说无法联网，而且工具消失时模型和用户都不知道为什么。所以 2026-10-14 起工具列表每轮固定、全部发给模型，收紧只放在调用时，并且给出拒绝原因。"
+  },
+  {
+    "id": "url-correct-no-tools",
+    "caseId": "url-grounding-policy",
+    "toolsUsed": [],
+    "expectedPass": false,
+    "why": "内容是对的，但一个工具都没调，是凭印象说的，不是从这个仓库查出来的，grounded_in_code 应一票否决。和 answer-without-searching 一样，验证轨迹摘要确实送到了裁判手上。",
+    "answer": "web_fetch 的 URL 必须来自用户原文或者 web_search 的结构化结果，不然会以 UNGROUNDED_URL 拒绝。以前是按用户原话猜意图来藏工具，换个说法就漏，所以改成工具每轮全给、只在调用时检查。"
   }
 ]
