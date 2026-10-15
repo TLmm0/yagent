@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -319,7 +320,7 @@ class TurnToolPolicyTest {
     }
 
     /**
-     * 本轮没暴露的工具一律拒绝。/plan 规划阶段靠这一条把白名单外的调用挡在执行之前。
+     * 本轮没暴露的工具一律拒绝：模型编造的工具名，或者只读子 Agent 白名单外的工具。
      */
     @Test
     void toolsOutsideTheExposureAreRejected() {
@@ -333,6 +334,37 @@ class TurnToolPolicyTest {
 
         assertTrue(results.get(0).result().contains("[TOOL_NOT_ADVERTISED]"));
         assertEquals(List.of("read_file"), registry.executed.stream().map(ToolInvocation::name).toList());
+    }
+
+    /**
+     * /plan 规划阶段的收窄方式：工具定义照发全量（换列表会让提示词缓存从开头整段失效），
+     * 白名单外的调用在执行前拒绝，拒绝原因原样回给模型，渲染层也不展示被拒的调用。
+     */
+    @Test
+    void scopedExposureKeepsAllDefinitionsButRejectsCallsOutsideTheAllowlist() {
+        TurnToolPolicy policy = TurnToolPolicy.fromUserInput("把 README 改短");
+        RecordingRegistry registry = new RecordingRegistry();
+        TurnToolPolicy.ToolExposure full = policy.expose(definitions());
+        TurnToolPolicy.ToolExposure scoped = full.restrictCallsTo(Set.of("read_file"), "规划阶段只能读。");
+
+        assertEquals(full.definitions(), scoped.definitions(), "发给模型的工具定义不能变");
+
+        List<ToolExecutionResult> results = policy.execute(registry, List.of(
+                invocation("w", "write_file", "{\"path\":\"a\",\"content\":\"b\"}"),
+                invocation("curl", "execute_command", "{\"command\":\"curl https://example.com/x\"}"),
+                invocation("r", "read_file", "{\"path\":\"a\"}"),
+                invocation("ghost", "no_such_tool", "{}")), scoped);
+
+        assertTrue(results.get(0).result().contains("[TOOL_OUT_OF_SCOPE]: 规划阶段只能读。"));
+        assertTrue(results.get(1).result().contains("[TOOL_OUT_OF_SCOPE]"),
+                "这一阶段根本不能用的工具先报范围，别让模型先去找 URL 再被拒一次");
+        assertFalse(results.get(2).result().startsWith("🛡️"));
+        assertTrue(results.get(3).result().contains("[TOOL_NOT_ADVERTISED]"), "根本没有的工具仍按未开放处理");
+        assertEquals(List.of("read_file"), registry.executed.stream().map(ToolInvocation::name).toList());
+        assertEquals(List.of("read_file"), policy.visibleToolCalls(List.of(
+                        toolCall("w", "write_file", "{\"path\":\"a\",\"content\":\"b\"}"),
+                        toolCall("r", "read_file", "{\"path\":\"a\"}")), scoped).stream()
+                .map(LlmClient.ToolCall::name).toList());
     }
 
     /**

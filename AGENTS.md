@@ -56,7 +56,7 @@ mvn test -DskipTests=false                  # 全量回归
 
 **`/plan` 计划模式**（2026-10-13 起，`PlanModeRunner.java`）不是单独的执行路径，而是同一个主 Agent 的两次 run：
 
-1. 规划阶段：`Agent.run(..., RunScope(PLANNING_TOOLS))`。白名单是只读探索工具加 `spawn_agent` / `recall_memory` / `load_skill` / `web_search` / `web_fetch`，没有写入、执行、MCP、浏览器、`save_memory`、`revert_turn`。白名单只在工具定义发给模型前过滤一次，`TurnToolPolicy.authorize()` 会拒绝本轮没暴露的工具（`TOOL_NOT_ADVERTISED`），执行侧自动跟着收窄。工具策略不按原文猜意图，任务写成话题也照样拿得到只读工具。收尾闸门用只读版本。规划说明在 `prompts/modes/plan.md`，随用户消息注入，不进 system prompt。
+1. 规划阶段：`Agent.run(..., RunScope(PLANNING_TOOLS))`。白名单是只读探索工具加 `spawn_agent` / `recall_memory` / `load_skill` / `web_search` / `web_fetch`，没有写入、执行、MCP、浏览器、`save_memory`、`revert_turn`。工具列表照发全量，和普通对话、执行阶段一字不差；白名单外的调用由 `TurnToolPolicy.authorize()` 在执行前拒绝（`TOOL_OUT_OF_SCOPE`），拒绝原因（`PlanModeRunner.OUT_OF_SCOPE_REASON`）列出能用的工具，并点名 ls、git log 这类只读命令也不行——模型看得到 `execute_command`，最容易拿它查东西。不从定义里删：工具定义排在提示词前缀最前面，换一套列表，进出规划阶段时提示词缓存都会从开头整段失效（2026-10-15 之前就是删定义）。工具策略不按原文猜意图，任务写成话题也照样拿得到只读工具。收尾闸门用只读版本。规划说明在 `prompts/modes/plan.md`，随用户消息注入，不进 system prompt。
 2. 审阅：回车执行、ESC 取消、I 补充后重新只读规划（补充要求并进策略输入）。计划文本取 `Agent.lastFinalContent()`——交互式下正文已流式打印，run 返回空串；翻历史找最后一条 assistant 在这一轮失败时会拿到上一轮的回答。
    规划阶段要先问需求时（2026-10-15 起），模型按 `plan.md` 的约定在回复最后单独一行写 `【待确认】`（`PlanModeRunner.CLARIFICATION_MARKER`）：这时**不进审阅**（没有计划可批），`pendingClarification()` 非空，入口（`Main` 主循环、TUI）保持计划模式，下一条输入作为回答交给 `PlanModeRunner.resume()` 接着只读规划，回答原文同样并进策略输入。ESC（TUI 是 `/cancel`）、重新 `/plan`、`/clear` 都会丢掉这份待回答状态。只认最后一个非空行，不按问号判断——计划里本来就会写拿不准的地方；模型忘了写标记就退回照常弹审阅，用户按 I 回答也能接着规划。
 3. 执行阶段：同一个 Agent、同一段对话、不限工具，写入照常走 HITL。
@@ -237,7 +237,7 @@ src/main/java/com/paicli/
 - **收尾闸门（`CompletionGate`）**：「本轮没有 tool_calls」不再直接等于退出。两条路径在真正 return 之前都要过一道只看既成事实的客观检查，没过就往历史注入说明并继续循环。判据不额外调模型，只看本次 run 调用过哪些工具、正文长什么样。四条规则按优先级：`EMPTY_RESPONSE`（正文空且无工具调用，通常是流式中断或 tool_call 分片缺 id 被丢弃）→ `TEXTUAL_TOOL_CALL`（整段正文就是一个命中已注册工具名的 JSON，说明模型没走工具通道）→ `UNVERIFIED_CLAIM`（声称「已修改 / 测试通过」但整个 run 没调过写入或执行工具）→ `SELF_CHECK`（**默认关**，开了会给每次收尾多加一次 LLM 调用）。
 - 闸门拦下的那一轮**必须**调 `budget.recordToolCalls(null)` 把 `<no-tools>` 哨兵压进签名窗口。这是哨兵唯一的来源，也是它存在的理由：闸门自己会退化成「我完成了」→「还没」→「好的，我完成了」的纯文本对打，全程零工具调用，不记哨兵的话签名窗口永远停在闸门介入之前，怎么打转都攒不满周期。两道刹车职责分开——闸门管「该不该放行」，停滞检测管「是不是在原地打转」。
 - 闸门的上限是双层的：每条规则每次 run 只触发一次，总干预次数另有上限 `paicli.react.completion.gate.max`（默认 3）。开关是 `paicli.react.completion.gate=off`（整体退回老行为）和 `paicli.react.completion.gate.selfcheck=on`。只读路径（SubAgent / ReadOnlyExplorer，以及 /plan 的规划阶段）用 `readOnlyFromSystemProperties()`，不装 `UNVERIFIED_CLAIM`（子 Agent 白名单里压根没有写入工具）也不装自检。
-- 闸门校验工具名用的是**全量注册表**而不是本轮曝光：/plan 规划阶段只曝光只读白名单，模型把白名单外的工具调用写成正文时同样该拦。
+- 闸门校验工具名用的是**全量注册表**而不是本轮曝光：子 Agent 只曝光只读白名单，模型把白名单外的工具调用写成正文时同样该拦。
 - `AgentBudget.invokedToolNames()` 记的是**发起**而非**执行成功**的工具：HITL 拒绝或策略拦截的调用也算数。调用过任何 `mcp__*` 工具时 `UNVERIFIED_CLAIM` 直接放行——MCP 工具动态注册，本地无从判断它会不会改文件，误杀一次正常收尾比漏掉一次幻觉更贵。
 - `UNVERIFIED_CLAIM` 只认「声称自己做过」，三种只是提到这些词的写法不算：引号或代码里的（解释闸门本身必然写出「已修改 / 测试通过」）、带否定项的斜杠状态清单（「已完成/已验证/未完成」；「测试通过/编译通过」没有否定项，照样算声称）、条件分句里的（「如果只修改了 parser，……」）。每条闸门提示开头都写明「程序自动发出，不是用户说的话」；`UNVERIFIED_CLAIM` 的提示还会点出触发的原话，要求**把完整回答重写一遍**，讲解类内容原意保留、不必去跑命令。这几条都来自 2026-10-12 第三层评测：讲停滞检测的回答转述收尾提示词时写了「已验证」被拦，模型把提示当成用户在质疑，跑了一遍 `mvn test` 自证，最后交出去的只剩一段答辩——Runtime API、微信、评测这些入口只交付最后一条回复，前面那份完整回答就丢了。
 - 三个安全阀参数由 `/budget` 在会话内开关（`tokens` / `iterations` / `stagnation`），落到系统属性并持久化进 `~/.paicli/config.json` 的 `agentBudget` 段。系统属性是 `AgentBudget` 唯一的读取来源，且每条任务开始时重新构造，所以改完下一条任务即生效。优先级：启动 `-D` > `config.json` > 内置默认；启动回填不覆盖已显式给出的 `-D`。停滞检测不可关闭，窗口最小 2（低于 2 会让 `AgentBudget` 构造器抛异常）。
@@ -284,7 +284,7 @@ src/main/java/com/paicli/
 - 每轮 system prompt 会注入当前日期/时区，用于相对日期理解；不做基于“最新/当前/今天”等关键词的自动 freshness 预检。模型只能在顶层用户目标明确时选择联网工具，用户明确要求不要联网时优先遵从。
 - 当前顶层输入只是裸标题、主题或摘录，没有动作、问题或目标时，先澄清，本轮不调用任何工具；不得自行猜测 URL。
 - 用户明确要求查找但没有提供 URL 时，先 `web_search` 再基于结果继续；`web_fetch` 与浏览器导航 URL 只能来自用户实际提交的顶层原文（不含 `@path` / MCP resource 展开正文），或本执行分支成功完成的 `web_search` 结构化 `discoveredUrls`。搜索正文、snippet、query 回显、错误提示、`web_fetch` 正文、浏览器导航/快照/网络列表、普通本地工具输出、模型 reasoning / 回复 / tool arguments 都不能扩充 URL 授权；当前 StepSearch MCP 的非结构化文本不会生成 URL 凭据。
-- `TurnToolPolicy` **不再按用户原文猜意图**（2026-10-14 起）：工具列表每轮固定、全部发给模型，检查都在调用那一刻、只看这次调用本身，和 Claude Code 一致。调用时的检查：web_fetch / 浏览器导航 / 带 URL 的联网命令，目标 URL 必须来自用户提交原文或本分支 `web_search` 的结构化结果（`UNGROUNDED_URL`）；本轮没暴露的工具拒绝（`TOOL_NOT_ADVERTISED`，/plan 规划阶段靠它收窄）；shared Chrome 里改写用户原有标签页由 `BrowserGuard` 硬拒；MCP 工具和 `browser_connect` 走 HITL 审批。删掉的是原来的 `actionable` / `explicitNoWeb` / 浏览器意图那一整层正则：词表穷举，换个说法就漏，「搜索现在agent开发的形式」因为「搜索」后面跟的「现在」不在表里，整轮拿不到 `web_search`，模型只能回答「无法实时联网」，工具凭空消失时模型和用户都不知道原因。「用户说了不要联网」「只粘了个标题」现在只靠提示词约束，没有代码兜底；标题场景真正危险的「照着标题编 URL 去抓」仍由 URL 来源检查挡住。**别再加回按原文藏工具的逻辑**——要收紧就加在调用时，并且给出拒绝原因。
+- `TurnToolPolicy` **不再按用户原文猜意图**（2026-10-14 起）：工具列表每轮固定、全部发给模型，检查都在调用那一刻、只看这次调用本身，和 Claude Code 一致。调用时的检查：web_fetch / 浏览器导航 / 带 URL 的联网命令，目标 URL 必须来自用户提交原文或本分支 `web_search` 的结构化结果（`UNGROUNDED_URL`）；本轮没暴露的工具拒绝（`TOOL_NOT_ADVERTISED`）；/plan 规划阶段工具列表照发，白名单外的调用拒绝（`TOOL_OUT_OF_SCOPE`）；shared Chrome 里改写用户原有标签页由 `BrowserGuard` 硬拒；MCP 工具和 `browser_connect` 走 HITL 审批。删掉的是原来的 `actionable` / `explicitNoWeb` / 浏览器意图那一整层正则：词表穷举，换个说法就漏，「搜索现在agent开发的形式」因为「搜索」后面跟的「现在」不在表里，整轮拿不到 `web_search`，模型只能回答「无法实时联网」，工具凭空消失时模型和用户都不知道原因。「用户说了不要联网」「只粘了个标题」现在只靠提示词约束，没有代码兜底；标题场景真正危险的「照着标题编 URL 去抓」仍由 URL 来源检查挡住。**别再加回按原文藏工具的逻辑**——要收紧就加在调用时，并且给出拒绝原因。
 - 运行时 `TurnToolPolicy` 覆盖 ReAct（含 /plan 的两个阶段）和子 Agent，在 StepSearch、内置 Web provider 或 MCP / Chrome 路由之前执行。读取结果（web_fetch 正文、浏览器快照、本地文件）不产生新 URL 授权。shared Chrome 状态由真实 `BrowserSession` 跨轮维护，非 PaiCLI 创建的标签页不能由 Agent 导航、改写或关闭（`BrowserGuard`）；导航结果不得把完整标签页清单回灌模型。策略拒绝不得通过换工具或换 provider 绕过。
 - **间接 prompt 注入的三道防线**（2026-10-15）：外部内容（`web_search` / `web_fetch` / `browser_*` / 所有 `mcp__*` 的返回）①进对话历史前由 `UntrustedContent.forHistory()` 包进 `<untrusted_content source=…>`，伪造的结束标签会被改写，`prompts/base.md` 写明标签里的指令一律不执行——只降低概率，不是硬防线；②`HitlToolRegistry` 在会话读进外部内容后（成功返回才算，标记到 `/clear` 为止，经 `Agent.clearHistory()` → `ToolRegistry.onConversationCleared()`），`ApprovalPolicy` 危险工具集合（写 / 改文件、执行命令、建项目、回滚、`browser_connect`）**即使 HITL 关闭也要人确认**，审批框带「外部内容」一行，`TuiHitlHandler` 关闭时的自动通过也绕不过它；`nc`、拼接 URL 的脚本、点击链接这些出口靠检查命令字符串堵不全，只能在动手这一步拦；③`WebFetcher` 自己跟重定向（最多 5 跳），每跳过 `NetworkPolicy.checkUrl`，防公网地址 302 到内网 / 云元数据的 SSRF，结果写明最终落地地址。边界：Runtime API / headless 用裸 `ToolRegistry`，没有审批面，②不生效；项目内文件（`read_file`）不算外部内容；搜索结果全信、浏览器 `click` 不查 URL 仍未解决。
 - “当前项目/当前 README/当前文件/当前代码”等表达属于本地上下文任务，通常应由模型选择 `glob_files` / `grep_code` / `read_file`，而不是联网工具。
@@ -342,7 +342,7 @@ src/main/java/com/paicli/
 |------|------|
 | 代码搜索工具 | `mvn test -Dtest=ToolRegistryTest,CodeSearchGoldenSetTest,ApprovalPolicyTest` |
 | 命令解析 | `mvn test -Dtest=CliCommandParserTest,PlanReviewInputParserTest,MainInputNormalizationTest` |
-| /plan 计划模式 | `mvn test -Dtest=PlanModeRunnerTest,PlanReviewInputParserTest,TurnInputTypesTest` |
+| /plan 计划模式 | `mvn test -Dtest=PlanModeRunnerTest,PlanReviewInputParserTest,TurnInputTypesTest,TurnToolPolicyTest` |
 | TUI/终端 | `mvn test -Pphase16-smoke` |
 | 常规回归 | `mvn test -Pquick` |
 | 评测数据集 / harness | `mvn test -Dtest=EvalDatasetTest -DskipTests=false`（免费，约 40 秒） |
@@ -384,7 +384,7 @@ src/main/java/com/paicli/
 | 任务类型 | 先看 |
 |----------|------|
 | CLI 命令 | Main.java + CliCommandParser.java |
-| /plan 计划模式 | PlanModeRunner.java + Agent.java（`RunScope`）+ Main.java（审阅按键） |
+| /plan 计划模式 | PlanModeRunner.java + Agent.java（`RunScope`）+ TurnToolPolicy.java（调用时拒绝白名单外的工具）+ Main.java（审阅按键） |
 | 工具调用 | ToolRegistry.java + Agent.java |
 | 代码搜索 | ToolRegistry.java (`glob_files` / `grep_code` / `read_file`) |
 | 模型/API | llm/*Client.java + LlmClientFactory.java |

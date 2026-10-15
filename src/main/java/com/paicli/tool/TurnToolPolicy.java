@@ -126,7 +126,8 @@ public final class TurnToolPolicy {
 
     /**
      * 快照本轮发给模型的工具名和可信 URL，供同一轮响应的调用检查使用。
-     * 不按用户原文过滤任何工具；只有工具范围（{@code RunScope} 白名单）在调用方那边收窄。
+     * 不按用户原文过滤任何工具；工具范围（{@code RunScope} 白名单）也不删定义，
+     * 由调用方用 {@link ToolExposure#restrictCallsTo} 在调用时收窄。
      */
     public ToolExposure expose(List<LlmClient.Tool> definitions) {
         if (definitions == null || definitions.isEmpty()) {
@@ -228,6 +229,10 @@ public final class TurnToolPolicy {
             return Decision.deny(ReasonCode.TOOL_NOT_ADVERTISED, "模型返回了无效工具调用。");
         }
         String name = invocation.name();
+        // 先于 URL 检查：这一阶段根本不能调的工具，回一句「先用 web_search」只会让模型白绕一圈再被拒
+        if (exposure.outOfScope(name)) {
+            return Decision.deny(ReasonCode.TOOL_OUT_OF_SCOPE, exposure.outOfScopeReason());
+        }
         boolean networkCommand = isNetworkCommand(invocation);
 
         List<String> argumentUrls = extractInvocationUrls(invocation.argumentsJson());
@@ -506,7 +511,8 @@ public final class TurnToolPolicy {
 
     public enum ReasonCode {
         UNGROUNDED_URL,
-        TOOL_NOT_ADVERTISED
+        TOOL_NOT_ADVERTISED,
+        TOOL_OUT_OF_SCOPE
     }
 
     /**
@@ -539,17 +545,47 @@ public final class TurnToolPolicy {
         }
     }
 
+    /**
+     * @param callableNames 这一轮允许调用的工具名，{@code null} 表示发给模型的都能调
+     * @param outOfScopeReason 调用 {@code callableNames} 之外的工具时回给模型的说明
+     */
     public record ToolExposure(List<LlmClient.Tool> definitions,
                                Set<String> advertisedNames,
-                               Set<String> groundedUrls) {
+                               Set<String> groundedUrls,
+                               Set<String> callableNames,
+                               String outOfScopeReason) {
         public ToolExposure {
             definitions = definitions == null ? List.of() : List.copyOf(definitions);
             advertisedNames = advertisedNames == null ? Set.of() : Set.copyOf(advertisedNames);
             groundedUrls = groundedUrls == null ? Set.of() : Set.copyOf(groundedUrls);
+            callableNames = callableNames == null ? null : Set.copyOf(callableNames);
+            outOfScopeReason = outOfScopeReason == null || outOfScopeReason.isBlank()
+                    ? "该工具在当前阶段不可用。"
+                    : outOfScopeReason;
+        }
+
+        public ToolExposure(List<LlmClient.Tool> definitions,
+                            Set<String> advertisedNames,
+                            Set<String> groundedUrls) {
+            this(definitions, advertisedNames, groundedUrls, null, null);
         }
 
         public static ToolExposure none() {
             return new ToolExposure(List.of(), Set.of(), Set.of());
+        }
+
+        /**
+         * 工具定义照发，调用时只放行 {@code allowlist} 里的，其余按 {@code reason} 拒绝。
+         *
+         * <p>不从定义里删：工具定义排在提示词前缀的最前面，换一套列表，提示词缓存就从开头整段失效。
+         * /plan 规划阶段原来就是删定义，进入规划时整段历史按原价重算，批准执行换回全量时规划那几轮又算一遍。</p>
+         */
+        public ToolExposure restrictCallsTo(Set<String> allowlist, String reason) {
+            return new ToolExposure(definitions, advertisedNames, groundedUrls, allowlist, reason);
+        }
+
+        private boolean outOfScope(String name) {
+            return callableNames != null && advertisedNames.contains(name) && !callableNames.contains(name);
         }
     }
 }

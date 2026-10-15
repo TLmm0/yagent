@@ -61,7 +61,7 @@ mvn test -Dtest=CompactionSummaryEvalTest -DskipTests=false -Dpaicli.eval=true \
 | 代码搜索工具 | `mvn test -Dtest=ToolRegistryTest,CodeSearchGoldenSetTest,ApprovalPolicyTest -DskipTests=false` |
 | 命令解析 | `mvn test -Dtest=CliCommandParserTest,PlanReviewInputParserTest,MainInputNormalizationTest -DskipTests=false` |
 | 会话回放 | `mvn test -Dtest=ConversationReplayTest,AgentRestoreHistoryTest,ConversationLedgerTest -DskipTests=false` |
-| /plan 计划模式 | `mvn test -Dtest=PlanModeRunnerTest,PlanReviewInputParserTest,TurnInputTypesTest -DskipTests=false` |
+| /plan 计划模式 | `mvn test -Dtest=PlanModeRunnerTest,PlanReviewInputParserTest,TurnInputTypesTest,TurnToolPolicyTest -DskipTests=false` |
 | Agent 安全阀 / 停滞检测 / 收尾闸门 | `mvn test -Dtest=AgentBudgetTest,AgentBudgetFinalizationTest,CompletionGateTest,CompletionGateLoopTest -DskipTests=false` |
 | 记忆 | `mvn test -Dtest=MemoryIndexBuilderTest,MemoryManagerTest,LongTermMemoryTest,MemoryEntryTest -DskipTests=false` |
 | 上下文压缩 | `mvn test -Dtest=ConversationHistoryCompactorTest,ConversationHistoryCompactorMapReduceTest,ConversationHistoryCompactorFullModeTest,ToolResultPruningTest,CompactionScenarioTest -DskipTests=false` |
@@ -101,7 +101,7 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
 
 子 Agent 不是用户显式选的模式，是模型在宽范围探索时自己派生的。Multi-Agent 编排（`/team` + `AgentOrchestrator`，Planner/Worker/Reviewer 三角色）已于 2026-09-06 下线，上下文隔离的价值改由 `spawn_agent` 承担；`AgentRole` 现在只剩 `EXPLORER` 一个值。
 
-**`/plan` 不是第三条路径**（2026-10-13 起）：`agent/PlanModeRunner.java` 让同一个主 Agent 跑两次 run——规划阶段用 `Agent.RunScope(PLANNING_TOOLS)` 只给只读工具，输出计划；用户在审阅里回车 / ESC / I 之后，执行阶段不限工具。白名单只在工具定义发给模型前过滤一次，`TurnToolPolicy.authorize()` 会拒绝本轮没暴露的工具，所以执行侧自动跟着收窄。原来的 Plan-and-Execute（`PlanExecuteAgent` + `plan/` 包，规划器不带工具出 DAG）已删除：规划时看不到代码，又是第三份要同步的主循环，已经出现过漂移。规划说明在 `prompts/modes/plan.md`，随用户消息注入，不进 system prompt。规划阶段要先问需求时，回复最后单独一行写 `【待确认】`：这时不进审阅，入口保持计划模式，下一条输入交给 `PlanModeRunner.resume()` 接着只读规划（2026-10-15 起；之前对着一串问题也弹「按这份计划执行」）。标记的字符串在 `plan.md` 和 `PlanModeRunner.CLARIFICATION_MARKER` 两处，`PlanModeRunnerTest` 守着两边一致。
+**`/plan` 不是第三条路径**（2026-10-13 起）：`agent/PlanModeRunner.java` 让同一个主 Agent 跑两次 run——规划阶段用 `Agent.RunScope(PLANNING_TOOLS, …)` 只能调只读工具，输出计划；用户在审阅里回车 / ESC / I 之后，执行阶段不限工具。两个阶段发给模型的工具列表一字不差，白名单外的调用由 `TurnToolPolicy.authorize()` 在执行前拒绝（`TOOL_OUT_OF_SCOPE`，原因写明是规划阶段的限制、只读命令也不行）。**别改回从定义里删工具**：工具定义排在提示词前缀最前面，2026-10-15 之前就是删定义，进入规划时整段历史按原价重算，批准执行换回全量时规划那几轮又算一遍。原来的 Plan-and-Execute（`PlanExecuteAgent` + `plan/` 包，规划器不带工具出 DAG）已删除：规划时看不到代码，又是第三份要同步的主循环，已经出现过漂移。规划说明在 `prompts/modes/plan.md`，随用户消息注入，不进 system prompt。规划阶段要先问需求时，回复最后单独一行写 `【待确认】`：这时不进审阅，入口保持计划模式，下一条输入交给 `PlanModeRunner.resume()` 接着只读规划（2026-10-15 起；之前对着一串问题也弹「按这份计划执行」）。标记的字符串在 `plan.md` 和 `PlanModeRunner.CLARIFICATION_MARKER` 两处，`PlanModeRunnerTest` 守着两边一致。
 
 两条路径共享 `ToolRegistry` / `MemoryManager` / `SnapshotService`。**不要给某一条路径造孤立能力**——新增工具或记忆行为要让两条路径都能用。并行工具执行统一走 `ToolRegistry.executeTools()`（默认最多 4 并发，结果保持原始顺序），不要在 Agent 里手写 for-loop。
 
@@ -135,7 +135,7 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
   → PathGuard / CommandGuard           策略拦截（按最终参数再查一次）
 ```
 
-`TurnToolPolicy` **不再按用户原文猜意图**（2026-10-14 起）：工具列表每轮固定、全部发给模型，检查都在调用那一刻、只看这次调用本身，和 Claude Code 一致。调用时的检查：web_fetch / 浏览器导航 / 带 URL 的联网命令，目标 URL 必须来自用户提交原文或本分支 `web_search` 的结构化结果（`UNGROUNDED_URL`）；本轮没暴露的工具拒绝（`TOOL_NOT_ADVERTISED`，/plan 规划阶段靠它收窄）；shared Chrome 里改写用户原有标签页由 `BrowserGuard` 硬拒；MCP 工具和 `browser_connect` 走 HITL 审批。删掉的是原来的 `actionable` / `explicitNoWeb` / 浏览器意图那一整层正则：词表穷举，换个说法就漏，「搜索现在agent开发的形式」因为「搜索」后面跟的「现在」不在表里，整轮拿不到 `web_search`，模型只能回答「无法实时联网」，工具凭空消失时模型和用户都不知道原因。「用户说了不要联网」「只粘了个标题」现在只靠提示词约束，没有代码兜底；标题场景真正危险的「照着标题编 URL 去抓」仍由 URL 来源检查挡住。**别再加回按原文藏工具的逻辑**——要收紧就加在调用时，并且给出拒绝原因。
+`TurnToolPolicy` **不再按用户原文猜意图**（2026-10-14 起）：工具列表每轮固定、全部发给模型，检查都在调用那一刻、只看这次调用本身，和 Claude Code 一致。调用时的检查：web_fetch / 浏览器导航 / 带 URL 的联网命令，目标 URL 必须来自用户提交原文或本分支 `web_search` 的结构化结果（`UNGROUNDED_URL`）；本轮没暴露的工具拒绝（`TOOL_NOT_ADVERTISED`）；/plan 规划阶段工具列表照发，白名单外的调用拒绝（`TOOL_OUT_OF_SCOPE`）；shared Chrome 里改写用户原有标签页由 `BrowserGuard` 硬拒；MCP 工具和 `browser_connect` 走 HITL 审批。删掉的是原来的 `actionable` / `explicitNoWeb` / 浏览器意图那一整层正则：词表穷举，换个说法就漏，「搜索现在agent开发的形式」因为「搜索」后面跟的「现在」不在表里，整轮拿不到 `web_search`，模型只能回答「无法实时联网」，工具凭空消失时模型和用户都不知道原因。「用户说了不要联网」「只粘了个标题」现在只靠提示词约束，没有代码兜底；标题场景真正危险的「照着标题编 URL 去抓」仍由 URL 来源检查挡住。**别再加回按原文藏工具的逻辑**——要收紧就加在调用时，并且给出拒绝原因。
 
 拦截顺序是 **策略预检 → HitlToolRegistry 人工审批 → ToolRegistry → PathGuard/CommandGuard**，且**用户无法批准被策略拒绝的请求**。注定被拒的调用在弹审批前就由 `ToolRegistry.precheckPolicy()` 拒掉（2026-10-14 起；之前是先弹窗、点了同意再被拒）。预检只是体验优化，执行时那道检查才是安全边界，**别因为有预检就删它**：审批时 `[m]` 可能改了参数，HITL 关闭、全部放行、微信、Runtime API 都不经过预检。`PathGuard` 强制路径限定在项目根内，是文件类工具的主防线；`CommandGuard` 只是辅助黑名单。
 
@@ -170,7 +170,7 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
 
 双层上限防闸门自己失控：每条规则每 run 一次，总干预次数 `-Dpaicli.react.completion.gate.max`（默认 3）。`-Dpaicli.react.completion.gate=off` 整体退回老行为，`-Dpaicli.react.completion.gate.selfcheck=on` 开自检。只读路径（子 Agent，以及 `/plan` 的规划阶段——`RunScope` 带白名单时）用 `readOnlyFromSystemProperties()`（无 `UNVERIFIED_CLAIM`、无自检）。
 
-两个容易改错的点：**校验工具名要用全量注册表不是本轮曝光**（/plan 规划阶段只曝光只读白名单，模型把白名单外的调用写成正文时同样该拦）；**`invokedToolNames()` 记的是发起不是执行成功**，HITL 拒绝的调用也算，调用过任何 `mcp__*` 时 `UNVERIFIED_CLAIM` 整个放行（动态注册，本地判断不了它改不改文件）。
+两个容易改错的点：**校验工具名要用全量注册表不是本轮曝光**（子 Agent 只曝光只读白名单，模型把白名单外的调用写成正文时同样该拦）；**`invokedToolNames()` 记的是发起不是执行成功**，HITL 拒绝的调用也算，调用过任何 `mcp__*` 时 `UNVERIFIED_CLAIM` 整个放行（动态注册，本地判断不了它改不改文件）。
 
 **闸门提示必须让最后一条回复能独立成立。** Runtime API、微信、评测只交付最后一条回复。2026-10-12 第三层评测踩过：讲停滞检测的回答转述提示词「已完成/已验证/未完成」被 `UNVERIFIED_CLAIM` 拦下，模型把提示当成用户质疑，跑 `mvn test` 自证，交出去的只剩一段答辩。所以现在提示开头写明是程序自动发出的，要求把完整回答重写一遍；引号里、带否定项的斜杠状态清单里、条件分句里的「已修改 / 已验证」不算声称。别为了「更严」把这些删掉。
 

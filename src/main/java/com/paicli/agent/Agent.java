@@ -190,13 +190,15 @@ public class Agent {
     /**
      * 一次 run 的工具范围。{@link #DEFAULT} 就是普通对话：工具不限。
      *
-     * <p>plan 模式的规划阶段用它收窄成只读：白名单在工具定义发给模型之前过滤，而
-     * {@link TurnToolPolicy} 执行前只放行本轮暴露过的工具，所以过滤一处，暴露和执行两边都生效。</p>
+     * <p>plan 模式的规划阶段用它收窄成只读。白名单不从发给模型的工具定义里删：定义排在提示词前缀最前面，
+     * 换一套列表，进出规划阶段时提示词缓存都会从开头整段失效。定义照发全量，由 {@link TurnToolPolicy}
+     * 在调用时拒绝白名单外的工具，并把 {@code outOfScopeReason} 回给模型。</p>
      *
-     * @param toolAllowlist 允许的工具名，{@code null} 表示不限。非空时这一轮按只读处理，收尾闸门换成只读版本
+     * @param toolAllowlist 允许调用的工具名，{@code null} 表示不限。非空时这一轮按只读处理，收尾闸门换成只读版本
+     * @param outOfScopeReason 模型调了白名单外的工具时回给它的说明：哪条限制、下一步该做什么
      */
-    public record RunScope(Set<String> toolAllowlist) {
-        public static final RunScope DEFAULT = new RunScope(null);
+    public record RunScope(Set<String> toolAllowlist, String outOfScopeReason) {
+        public static final RunScope DEFAULT = new RunScope(null, null);
 
         public RunScope {
             toolAllowlist = toolAllowlist == null ? null : Set.copyOf(toolAllowlist);
@@ -262,7 +264,7 @@ public class Agent {
         // 退出循环保险：停滞检查，token预算，轮数上线
         AgentBudget budget = AgentBudget.fromLlmClient(llmClient);
         // 收尾闸门：模型不再调工具时先过一道客观检查再放行。每次 run 一个实例，规则各自只触发一次。
-        // 只读范围（plan 的规划阶段）手里没有写入和执行工具，「声称改了」那条规则没有意义，和子 Agent 用同一个只读闸门。
+        // 只读范围（plan 的规划阶段）调不了写入和执行工具，「声称改了」那条规则没有意义，和子 Agent 用同一个只读闸门。
         CompletionGate completionGate = scope.restrictsTools()
                 ? CompletionGate.readOnlyFromSystemProperties()
                 : CompletionGate.fromSystemProperties();
@@ -302,10 +304,14 @@ public class Agent {
             int iteration = budget.beginIteration();
 
             try {
+                // 工具定义每轮照发全量，范围只在调用时收：换工具列表会让提示词缓存从开头整段失效，见 RunScope
                 List<LlmClient.Tool> toolDefinitions = llmClient.supportsTools()
-                        ? restrictToScope(toolRegistry.getToolDefinitions(), scope)
+                        ? toolRegistry.getToolDefinitions()
                         : null;
                 TurnToolPolicy.ToolExposure toolExposure = turnToolPolicy.expose(toolDefinitions);
+                if (scope.restrictsTools()) {
+                    toolExposure = toolExposure.restrictCallsTo(scope.toolAllowlist(), scope.outOfScopeReason());
+                }
                 logRequestContext("react iteration=" + iteration, toolExposure.definitions());
                 streamRenderer.beginThinking();
                 // 调用 LLM
@@ -1013,19 +1019,6 @@ public class Agent {
             reasoningTranscript.append("\n\n");
         }
         reasoningTranscript.append(reasoningContent.trim());
-    }
-
-    /**
-     * 按 {@link RunScope} 的白名单收窄发给模型的工具定义。只需要过滤这一处：
-     * {@link TurnToolPolicy} 执行前会拒绝本轮没暴露过的工具，模型硬写出白名单外的调用也执行不了。
-     */
-    private static List<LlmClient.Tool> restrictToScope(List<LlmClient.Tool> definitions, RunScope scope) {
-        if (!scope.restrictsTools() || definitions == null) {
-            return definitions;
-        }
-        return definitions.stream()
-                .filter(tool -> tool != null && scope.toolAllowlist().contains(tool.name()))
-                .toList();
     }
 
     private List<ToolExecutionResult> executeToolCalls(List<LlmClient.ToolCall> toolCalls,
