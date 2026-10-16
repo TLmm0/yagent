@@ -59,11 +59,11 @@ class MainBudgetCommandTest {
      */
     @Test
     void emptyPayloadMeansShowOnly() {
-        Main.BudgetUpdate update = Main.parseBudgetUpdate(null);
+        BudgetCommands.BudgetUpdate update = BudgetCommands.parseBudgetUpdate(null);
         assertNull(update.error());
         assertNull(update.key(), "无参应该只查看");
 
-        assertNull(Main.parseBudgetUpdate("   ").key());
+        assertNull(BudgetCommands.parseBudgetUpdate("   ").key());
     }
 
     /**
@@ -71,15 +71,15 @@ class MainBudgetCommandTest {
      */
     @Test
     void parsesEachBudgetKeyAndItsAliases() {
-        assertEquals("tokens", Main.parseBudgetUpdate("tokens 200000").key());
-        assertEquals(200000, Main.parseBudgetUpdate("tokens 200000").value());
-        assertEquals("tokens", Main.parseBudgetUpdate("token 200000").key());
+        assertEquals("tokens", BudgetCommands.parseBudgetUpdate("tokens 200000").key());
+        assertEquals(200000, BudgetCommands.parseBudgetUpdate("tokens 200000").value());
+        assertEquals("tokens", BudgetCommands.parseBudgetUpdate("token 200000").key());
 
-        assertEquals("iterations", Main.parseBudgetUpdate("iterations 30").key());
-        assertEquals(30, Main.parseBudgetUpdate("iter 30").value());
+        assertEquals("iterations", BudgetCommands.parseBudgetUpdate("iterations 30").key());
+        assertEquals(30, BudgetCommands.parseBudgetUpdate("iter 30").value());
 
-        assertEquals("stagnation", Main.parseBudgetUpdate("stagnation 5").key());
-        assertEquals(5, Main.parseBudgetUpdate("stagnation 5").value());
+        assertEquals("stagnation", BudgetCommands.parseBudgetUpdate("stagnation 5").key());
+        assertEquals(5, BudgetCommands.parseBudgetUpdate("stagnation 5").value());
     }
 
     /**
@@ -87,12 +87,12 @@ class MainBudgetCommandTest {
      */
     @Test
     void parsesOffForms() {
-        Main.BudgetUpdate single = Main.parseBudgetUpdate("tokens off");
+        BudgetCommands.BudgetUpdate single = BudgetCommands.parseBudgetUpdate("tokens off");
         assertNull(single.error());
         assertEquals("tokens", single.key());
         assertNull(single.value(), "off 用 null value 表示");
 
-        Main.BudgetUpdate all = Main.parseBudgetUpdate("off");
+        BudgetCommands.BudgetUpdate all = BudgetCommands.parseBudgetUpdate("off");
         assertNull(all.error());
         assertEquals("off", all.key());
     }
@@ -103,9 +103,9 @@ class MainBudgetCommandTest {
      */
     @Test
     void rejectsDisablingOrShrinkingStagnationBelowMinimum() {
-        assertNotNull(Main.parseBudgetUpdate("stagnation off").error());
-        assertNotNull(Main.parseBudgetUpdate("stagnation 1").error());
-        assertNull(Main.parseBudgetUpdate("stagnation 2").error());
+        assertNotNull(BudgetCommands.parseBudgetUpdate("stagnation off").error());
+        assertNotNull(BudgetCommands.parseBudgetUpdate("stagnation 1").error());
+        assertNull(BudgetCommands.parseBudgetUpdate("stagnation 2").error());
     }
 
     /**
@@ -113,13 +113,13 @@ class MainBudgetCommandTest {
      */
     @Test
     void reportsUsageErrors() {
-        assertNotNull(Main.parseBudgetUpdate("nonsense 3").error());
-        assertNotNull(Main.parseBudgetUpdate("tokens").error());
-        assertNotNull(Main.parseBudgetUpdate("tokens abc").error());
-        assertNotNull(Main.parseBudgetUpdate("tokens 0").error());
-        assertNotNull(Main.parseBudgetUpdate("tokens -5").error());
-        assertNotNull(Main.parseBudgetUpdate("tokens 1 2").error());
-        assertNotNull(Main.parseBudgetUpdate("off extra").error());
+        assertNotNull(BudgetCommands.parseBudgetUpdate("nonsense 3").error());
+        assertNotNull(BudgetCommands.parseBudgetUpdate("tokens").error());
+        assertNotNull(BudgetCommands.parseBudgetUpdate("tokens abc").error());
+        assertNotNull(BudgetCommands.parseBudgetUpdate("tokens 0").error());
+        assertNotNull(BudgetCommands.parseBudgetUpdate("tokens -5").error());
+        assertNotNull(BudgetCommands.parseBudgetUpdate("tokens 1 2").error());
+        assertNotNull(BudgetCommands.parseBudgetUpdate("off extra").error());
     }
 
     /**
@@ -129,8 +129,8 @@ class MainBudgetCommandTest {
     void applyWritesBothSystemPropertyAndConfig() {
         PaiCliConfig.AgentBudgetConfig stored = new PaiCliConfig.AgentBudgetConfig();
 
-        Main.applyBudgetUpdate(stored, Main.parseBudgetUpdate("tokens 200000"));
-        Main.applyBudgetUpdate(stored, Main.parseBudgetUpdate("iterations 30"));
+        BudgetCommands.applyBudgetUpdate(stored, BudgetCommands.parseBudgetUpdate("tokens 200000"));
+        BudgetCommands.applyBudgetUpdate(stored, BudgetCommands.parseBudgetUpdate("iterations 30"));
 
         assertEquals("200000", System.getProperty(AgentBudget.PROP_TOKEN_BUDGET));
         assertEquals("30", System.getProperty(AgentBudget.PROP_HARD_MAX_ITERATIONS));
@@ -149,10 +149,10 @@ class MainBudgetCommandTest {
     @Test
     void offRestoresUnlimitedDefaults() {
         PaiCliConfig.AgentBudgetConfig stored = new PaiCliConfig.AgentBudgetConfig();
-        Main.applyBudgetUpdate(stored, Main.parseBudgetUpdate("tokens 200000"));
-        Main.applyBudgetUpdate(stored, Main.parseBudgetUpdate("iterations 30"));
+        BudgetCommands.applyBudgetUpdate(stored, BudgetCommands.parseBudgetUpdate("tokens 200000"));
+        BudgetCommands.applyBudgetUpdate(stored, BudgetCommands.parseBudgetUpdate("iterations 30"));
 
-        Main.applyBudgetUpdate(stored, Main.parseBudgetUpdate("off"));
+        BudgetCommands.applyBudgetUpdate(stored, BudgetCommands.parseBudgetUpdate("off"));
 
         assertNull(System.getProperty(AgentBudget.PROP_TOKEN_BUDGET));
         assertNull(System.getProperty(AgentBudget.PROP_HARD_MAX_ITERATIONS));
@@ -176,7 +176,7 @@ class MainBudgetCommandTest {
         config.getAgentBudget().setTokenBudget(999);
         config.getAgentBudget().setHardMaxIterations(30);
 
-        Main.applyStoredAgentBudget(config);
+        BudgetCommands.applyStoredAgentBudget(config);
 
         assertEquals("111", System.getProperty(AgentBudget.PROP_TOKEN_BUDGET), "-D 应该赢过 config.json");
         assertEquals("30", System.getProperty(AgentBudget.PROP_HARD_MAX_ITERATIONS), "未被 -D 占用的项应回填");
@@ -190,7 +190,7 @@ class MainBudgetCommandTest {
     void startupBackfillSkipsUnsetValues() {
         PaiCliConfig config = new PaiCliConfig();
 
-        Main.applyStoredAgentBudget(config);
+        BudgetCommands.applyStoredAgentBudget(config);
 
         assertNull(System.getProperty(AgentBudget.PROP_TOKEN_BUDGET));
         assertNull(System.getProperty(AgentBudget.PROP_HARD_MAX_ITERATIONS));
@@ -202,10 +202,10 @@ class MainBudgetCommandTest {
      */
     @Test
     void describeReflectsLiveSystemProperties() {
-        assertTrue(Main.describeBudget().contains("未启用（不限）"));
+        assertTrue(BudgetCommands.describeBudget().contains("未启用（不限）"));
 
-        Main.applyBudgetUpdate(new PaiCliConfig.AgentBudgetConfig(), Main.parseBudgetUpdate("iterations 30"));
-        String described = Main.describeBudget();
+        BudgetCommands.applyBudgetUpdate(new PaiCliConfig.AgentBudgetConfig(), BudgetCommands.parseBudgetUpdate("iterations 30"));
+        String described = BudgetCommands.describeBudget();
         assertTrue(described.contains("30 轮"), described);
     }
 }

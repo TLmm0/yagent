@@ -459,7 +459,7 @@ public class ConversationHistoryCompactor {
      *
      * <p>捕获的是 {@code Throwable} 而不是 {@code Exception}：这里真正要防的 OOM 是 Error，
      * {@code catch (Exception)} 根本接不住。回滚之后原样抛出——
-     * 上层 {@code Main.runWithCancelSupport} 的 {@code future.get()} 会把它裹进 ExecutionException
+     * 上层 {@code CancelSupport.runWithCancelSupport} 的 {@code future.get()} 会把它裹进 ExecutionException
      * 转成一条「执行失败」，会话继续，而历史是完整的。吞掉反而更糟：循环会带着没压过的历史
      * 继续调 LLM，大概率撞上下文上限，还把真正的故障藏了。</p>
      */

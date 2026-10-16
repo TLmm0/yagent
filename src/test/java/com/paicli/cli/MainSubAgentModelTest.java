@@ -28,7 +28,7 @@ class MainSubAgentModelTest {
         PaiCliConfig config = new PaiCliConfig();
         LlmClient main = new GLMClient("main-key", "glm-5.1");
 
-        assertSame(main, Main.resolveSubAgentClient(config, main));
+        assertSame(main, ConfigCommands.resolveSubAgentClient(config, main));
     }
 
     /**
@@ -41,12 +41,12 @@ class MainSubAgentModelTest {
 
         config.getSubAgent().setProvider("glm");
         assertFalse(config.getSubAgent().isConfigured());
-        assertSame(main, Main.resolveSubAgentClient(config, main));
+        assertSame(main, ConfigCommands.resolveSubAgentClient(config, main));
 
         config.getSubAgent().setProvider(null);
         config.getSubAgent().setModel("glm-4.5-air");
         assertFalse(config.getSubAgent().isConfigured());
-        assertSame(main, Main.resolveSubAgentClient(config, main));
+        assertSame(main, ConfigCommands.resolveSubAgentClient(config, main));
     }
 
     /**
@@ -60,7 +60,7 @@ class MainSubAgentModelTest {
         config.getSubAgent().setModel("glm-4.5-air");
 
         LlmClient main = new GLMClient("main-key", "glm-5.1");
-        LlmClient resolved = Main.resolveSubAgentClient(config, main);
+        LlmClient resolved = ConfigCommands.resolveSubAgentClient(config, main);
 
         assertNotNull(resolved);
         assertEquals("glm-4.5-air", resolved.getModelName());
@@ -78,7 +78,7 @@ class MainSubAgentModelTest {
         config.getSubAgent().setModel("kimi-k2");
 
         LlmClient main = new GLMClient("main-key", "glm-5.1");
-        assertSame(main, Main.resolveSubAgentClient(config, main),
+        assertSame(main, ConfigCommands.resolveSubAgentClient(config, main),
                 "没有 kimi 的 Key 时应回退，而不是返回 null 让 spawn_agent 崩掉");
     }
 
@@ -90,7 +90,7 @@ class MainSubAgentModelTest {
     void baseUrlIsConfigurableSeparately() {
         PaiCliConfig.SubAgentConfig subAgent = new PaiCliConfig.SubAgentConfig();
 
-        assertNull(Main.applySubAgentConfig(subAgent, List.of(
+        assertNull(ConfigCommands.applySubAgentConfig(subAgent, List.of(
                 "subagent", "--provider", "glm", "--model", "glm-4.5-air",
                 "--base-url", "https://open.bigmodel.cn/api/paas/v4")));
 
@@ -110,7 +110,7 @@ class MainSubAgentModelTest {
         subAgent.setModel("glm-4.5-air");
         subAgent.setBaseUrl("https://example.invalid/v4");
 
-        assertNull(Main.applySubAgentConfig(subAgent, List.of("subagent", "off")));
+        assertNull(ConfigCommands.applySubAgentConfig(subAgent, List.of("subagent", "off")));
 
         assertNull(subAgent.getProvider());
         assertNull(subAgent.getModel());
@@ -125,10 +125,10 @@ class MainSubAgentModelTest {
     void reportsUsageErrors() {
         PaiCliConfig.SubAgentConfig subAgent = new PaiCliConfig.SubAgentConfig();
 
-        assertNotNull(Main.applySubAgentConfig(subAgent, List.of("subagent")));
-        assertNotNull(Main.applySubAgentConfig(subAgent, List.of("subagent", "--model")));
-        assertNotNull(Main.applySubAgentConfig(subAgent, List.of("subagent", "--nonsense", "x")));
-        assertNotNull(Main.applySubAgentConfig(subAgent,
+        assertNotNull(ConfigCommands.applySubAgentConfig(subAgent, List.of("subagent")));
+        assertNotNull(ConfigCommands.applySubAgentConfig(subAgent, List.of("subagent", "--model")));
+        assertNotNull(ConfigCommands.applySubAgentConfig(subAgent, List.of("subagent", "--nonsense", "x")));
+        assertNotNull(ConfigCommands.applySubAgentConfig(subAgent,
                 List.of("subagent", "--provider", "openai", "--model", "gpt-9")));
         assertNull(subAgent.getProvider(), "provider 校验失败时不应写入任何字段");
         assertNull(subAgent.getModel());

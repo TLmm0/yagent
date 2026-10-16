@@ -15,7 +15,7 @@ class MainConfigBootstrapTest {
      */
     @Test
     void createsDefaultChromeDevtoolsMcpConfigWhenMissing(@TempDir Path tempHome) throws Exception {
-        Main.McpConfigBootstrapResult result = Main.ensureDefaultMcpConfig(tempHome);
+        CliBootstrap.McpConfigBootstrapResult result = CliBootstrap.ensureDefaultMcpConfig(tempHome);
 
         Path config = tempHome.resolve(".paicli").resolve("mcp.json");
         assertTrue(result.created());
@@ -46,7 +46,7 @@ class MainConfigBootstrapTest {
                 """;
         Files.writeString(config, original);
 
-        Main.McpConfigBootstrapResult result = Main.ensureDefaultMcpConfig(tempHome);
+        CliBootstrap.McpConfigBootstrapResult result = CliBootstrap.ensureDefaultMcpConfig(tempHome);
 
         assertFalse(result.created());
         assertEquals(original, Files.readString(config));

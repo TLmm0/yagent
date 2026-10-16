@@ -37,7 +37,7 @@ class MainCancelWaitTest {
         executor.shutdownNow();
         ByteArrayOutputStream output = new ByteArrayOutputStream();
 
-        boolean stopped = Main.awaitStopped(executor, Duration.ofSeconds(3), Duration.ofMillis(500),
+        boolean stopped = CancelSupport.awaitStopped(executor, Duration.ofSeconds(3), Duration.ofMillis(500),
                 new PrintStream(output, true, StandardCharsets.UTF_8));
 
         assertTrue(stopped);
@@ -65,7 +65,7 @@ class MainCancelWaitTest {
         executor.shutdownNow();
         ByteArrayOutputStream output = new ByteArrayOutputStream();
 
-        boolean stopped = Main.awaitStopped(executor, Duration.ofMillis(300), Duration.ofMillis(100),
+        boolean stopped = CancelSupport.awaitStopped(executor, Duration.ofMillis(300), Duration.ofMillis(100),
                 new PrintStream(output, true, StandardCharsets.UTF_8));
 
         assertFalse(stopped, "超过上限就不再等，交给作废逻辑收拾");
@@ -116,7 +116,7 @@ class MainCancelWaitTest {
         };
 
         try {
-            String result = Main.runWithCancelSupport(terminal,
+            String result = CancelSupport.runWithCancelSupport(terminal,
                     new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8), slowToStop, () -> { });
 
             assertEquals("⏹️ 已取消当前任务。", result);

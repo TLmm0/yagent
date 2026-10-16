@@ -16,7 +16,7 @@ class PaiCliCompleterTest {
 
     /**
      * 只输入 / 时每个命令只列一行，子命令不展开——全部列出来比一屏还高，看不到开头。
-     * 行首敲 / 会自动弹出这份列表（Main.configureSlashCommandHint）。
+     * 行首敲 / 会自动弹出这份列表（LineReaderSetup.configureSlashCommandHint）。
      */
     @Test
     void bareSlashListsEachTopLevelCommandOnce() {
@@ -29,7 +29,7 @@ class PaiCliCompleterTest {
         assertTrue(values.containsAll(List.of("/model", "/browser", "/compact", "/skill", "/hitl", "/exit")), values.toString());
         assertTrue(values.stream().noneMatch(v -> v.contains(" ")), values.toString());
         assertEquals(values.size(), values.stream().distinct().count(), values.toString());
-        assertTrue(values.size() < Main.slashCommandHints().size());
+        assertTrue(values.size() < SlashCommandCatalog.slashCommandHints().size());
         Candidate skill = candidates.stream().filter(c -> c.value().equals("/skill")).findFirst().orElseThrow();
         assertEquals("查看 skill 列表", skill.descr(), "有不带参数的那条时用它的说明");
     }

@@ -2,9 +2,9 @@ package com.paicli.cli;
 
 import org.junit.jupiter.api.Test;
 
-import static com.paicli.cli.Main.InterruptAction.ARM_EXIT;
-import static com.paicli.cli.Main.InterruptAction.CLEAR_INPUT;
-import static com.paicli.cli.Main.InterruptAction.EXIT;
+import static com.paicli.cli.TerminalInput.InterruptAction.ARM_EXIT;
+import static com.paicli.cli.TerminalInput.InterruptAction.CLEAR_INPUT;
+import static com.paicli.cli.TerminalInput.InterruptAction.EXIT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -21,17 +21,17 @@ class MainInterruptExitTest {
     /** 空输入下第一次只提示，不退出。 */
     @Test
     void firstInterruptOnEmptyPromptOnlyArms() {
-        assertEquals(ARM_EXIT, Main.classifyInterrupt("", false));
-        assertEquals(ARM_EXIT, Main.classifyInterrupt(null, false));
-        assertEquals(ARM_EXIT, Main.classifyInterrupt("   ", false),
+        assertEquals(ARM_EXIT, TerminalInput.classifyInterrupt("", false));
+        assertEquals(ARM_EXIT, TerminalInput.classifyInterrupt(null, false));
+        assertEquals(ARM_EXIT, TerminalInput.classifyInterrupt("   ", false),
                 "纯空白等同于空输入");
     }
 
     /** 连续第二次才退出。 */
     @Test
     void secondConsecutiveInterruptExits() {
-        assertEquals(EXIT, Main.classifyInterrupt("", true));
-        assertEquals(EXIT, Main.classifyInterrupt(null, true));
+        assertEquals(EXIT, TerminalInput.classifyInterrupt("", true));
+        assertEquals(EXIT, TerminalInput.classifyInterrupt(null, true));
     }
 
     /**
@@ -40,8 +40,8 @@ class MainInterruptExitTest {
      */
     @Test
     void interruptWithPendingInputClearsInsteadOfArming() {
-        assertEquals(CLEAR_INPUT, Main.classifyInterrupt("写一半的命令", false));
-        assertEquals(CLEAR_INPUT, Main.classifyInterrupt("写一半的命令", true),
+        assertEquals(CLEAR_INPUT, TerminalInput.classifyInterrupt("写一半的命令", false));
+        assertEquals(CLEAR_INPUT, TerminalInput.classifyInterrupt("写一半的命令", true),
                 "已经 armed 也要被非空输入打断，不能顺势退出");
     }
 }

@@ -76,51 +76,51 @@ class CliCommandParserTest {
      */
     @Test
     void resolvesConcreteModelNameToProviderAndModel() {
-        Main.ModelSelection step = Main.resolveModelSelection("step-custom-model");
+        ConfigCommands.ModelSelection step = ConfigCommands.resolveModelSelection("step-custom-model");
         assertEquals("step", step.provider());
         assertEquals("step-custom-model", step.model());
         assertEquals(true, step.explicitModel());
 
-        Main.ModelSelection glm = Main.resolveModelSelection("glm-4v-plus");
+        ConfigCommands.ModelSelection glm = ConfigCommands.resolveModelSelection("glm-4v-plus");
         assertEquals("glm", glm.provider());
         assertEquals("glm-4v-plus", glm.model());
 
-        Main.ModelSelection provider = Main.resolveModelSelection("step");
+        ConfigCommands.ModelSelection provider = ConfigCommands.resolveModelSelection("step");
         assertEquals("step", provider.provider());
         assertNull(provider.model());
         assertEquals(false, provider.explicitModel());
 
-        Main.ModelSelection defaultGlm = Main.resolveModelSelection("glm");
+        ConfigCommands.ModelSelection defaultGlm = ConfigCommands.resolveModelSelection("glm");
         assertEquals("glm", defaultGlm.provider());
         assertEquals("glm-5.3", defaultGlm.model());
         assertEquals(true, defaultGlm.explicitModel());
 
-        Main.ModelSelection explicitGlm = Main.resolveModelSelection("glm-5.3");
+        ConfigCommands.ModelSelection explicitGlm = ConfigCommands.resolveModelSelection("glm-5.3");
         assertEquals("glm", explicitGlm.provider());
         assertEquals("glm-5.3", explicitGlm.model());
         assertEquals(true, explicitGlm.explicitModel());
 
-        Main.ModelSelection kimi = Main.resolveModelSelection("kimi-k2.6");
+        ConfigCommands.ModelSelection kimi = ConfigCommands.resolveModelSelection("kimi-k2.6");
         assertEquals("kimi", kimi.provider());
         assertEquals("kimi-k2.6", kimi.model());
         assertEquals(true, kimi.explicitModel());
 
-        Main.ModelSelection moonshot = Main.resolveModelSelection("moonshot");
+        ConfigCommands.ModelSelection moonshot = ConfigCommands.resolveModelSelection("moonshot");
         assertEquals("kimi", moonshot.provider());
         assertNull(moonshot.model());
         assertEquals(false, moonshot.explicitModel());
 
-        Main.ModelSelection freeLlmApi = Main.resolveModelSelection("free-llm-api");
+        ConfigCommands.ModelSelection freeLlmApi = ConfigCommands.resolveModelSelection("free-llm-api");
         assertEquals("freellmapi", freeLlmApi.provider());
         assertNull(freeLlmApi.model());
         assertEquals(false, freeLlmApi.explicitModel());
 
-        Main.ModelSelection xfyun = Main.resolveModelSelection("maas");
+        ConfigCommands.ModelSelection xfyun = ConfigCommands.resolveModelSelection("maas");
         assertEquals("xfyun", xfyun.provider());
         assertNull(xfyun.model());
         assertEquals(false, xfyun.explicitModel());
 
-        Main.ModelSelection agnes = Main.resolveModelSelection("agnes-2.0-flash");
+        ConfigCommands.ModelSelection agnes = ConfigCommands.resolveModelSelection("agnes-2.0-flash");
         assertEquals("agnes", agnes.provider());
         assertEquals("agnes-2.0-flash", agnes.model());
         assertEquals(true, agnes.explicitModel());
@@ -145,7 +145,7 @@ class CliCommandParserTest {
      */
     @Test
     void parsesProviderConfigUpdate() {
-        Main.ProviderConfigUpdate update = Main.parseProviderConfigUpdate(
+        ConfigCommands.ProviderConfigUpdate update = ConfigCommands.parseProviderConfigUpdate(
                 "provider free-llm-api --base-url http://localhost:5173/v1 --api-key sk-test --model auto --default");
 
         assertNull(update.error());
@@ -177,7 +177,7 @@ class CliCommandParserTest {
      */
     @Test
     void parsesXfyunProviderConfigUpdate() {
-        Main.ProviderConfigUpdate update = Main.parseProviderConfigUpdate(
+        ConfigCommands.ProviderConfigUpdate update = ConfigCommands.parseProviderConfigUpdate(
                 "provider xfyun --base-url https://maas-api.cn-huabei-1.xf-yun.com/v2 --api-key sk-test --model Qwen3.6-35B-A3B --lora-id 0 --default");
 
         assertNull(update.error());
@@ -195,7 +195,7 @@ class CliCommandParserTest {
      */
     @Test
     void parsesAgnesProviderConfigUpdate() {
-        Main.ProviderConfigUpdate update = Main.parseProviderConfigUpdate(
+        ConfigCommands.ProviderConfigUpdate update = ConfigCommands.parseProviderConfigUpdate(
                 "provider agnes-ai --base-url https://apihub.agnes-ai.com/v1 --api-key sk-test --model agnes-2.0-flash --default");
 
         assertNull(update.error());
@@ -212,7 +212,7 @@ class CliCommandParserTest {
      */
     @Test
     void redactsApiKeyInSubmittedInput() {
-        String redacted = Main.redactSensitiveInput(
+        String redacted = TerminalInput.redactSensitiveInput(
                 "/config provider freellmapi --api-key sk-secret --model auto");
 
         assertEquals("/config provider freellmapi --api-key *** --model auto", redacted);

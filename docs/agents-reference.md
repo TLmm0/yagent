@@ -225,7 +225,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 - `/export` 导出当前 ReAct conversationHistory 为 Markdown 到 `~/.paicli/exports/session-*.md`；包含完整 system prompt，便于检查 LLM 实际接收前的指令，命令不接受路径参数。
 - 普通任务和斜杠命令提交后都会以 `>` 暗色整行块回写原始输入，避免 JLine accept 后清掉编辑行导致结果区看不到刚执行的命令
 - InlineRenderer 不使用独立 JLine `Display.update()` 维护 thinking 临时区；真实终端验证发现独立 Display 会在 transcript/status 输出后从错误位置向上清屏。当前实现用固定高度 live 区重写自身行，content/tool 边界先清理 live 区再追加 transcript。
-- 交互期输出优先走 `Renderer.stream()`；`Main`、`PlanModeRunner` 都可接收同一个 renderer 输出流，避免绕过 inline renderer 直接写 stdout
+- 交互期输出优先走 `Renderer.stream()`；`InteractiveSession`、`PlanModeRunner` 都可接收同一个 renderer 输出流，避免绕过 inline renderer 直接写 stdout
 - `CodeIndex` 通过 `ProgressListener` 上报索引开始 / 文件数量 / 进度 / 完成或失败，`/index` 绑定当前 renderer 输出流；内部异常细节写 logger
 
 ### LSP Diagnostics (Phase 17)
@@ -268,7 +268,10 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 ## Core File Descriptions
 
 ### Main.java
-CLI 入口 / Banner / .env 读取 / 日志初始化 / 模式切换 / JLine raw mode
+入口分流：wechat / serve --http / 交互式 CLI
+
+### InteractiveSession.java
+交互式会话：组装终端、渲染器、工具层、MCP、Skill、Agent / 主循环 / 斜杠命令分发 / 普通输入交给 Agent。Banner 在 `StartupScreen`，`.env` 与日志在 `CliBootstrap`，原始按键与 raw mode 在 `TerminalInput` / `CancelSupport`
 
 ### Agent.java
 ReAct 主循环 / 对话历史 / 工具调用与结果回灌

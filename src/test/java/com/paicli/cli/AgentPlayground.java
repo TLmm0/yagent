@@ -169,7 +169,7 @@ public final class AgentPlayground {
         McpServerManager mcpServerManager = new McpServerManager(toolRegistry, projectRoot);
         try {
             mcpServerManager.loadConfiguredServers();
-            mcpServerManager.startAll(System.out, Main.mcpStartupWait());
+            mcpServerManager.startAll(System.out, CliBootstrap.mcpStartupWait());
         } catch (Exception e) {
             System.out.println("⚠️ MCP 初始化失败（其余部分照常跑）: " + e.getMessage());
         }

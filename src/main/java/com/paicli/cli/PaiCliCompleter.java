@@ -67,7 +67,7 @@ final class PaiCliCompleter implements Completer {
             completeTopLevelCommands(candidates);
             return;
         }
-        for (Main.SlashCommandHint hint : Main.slashCommandHints()) {
+        for (SlashCommandCatalog.SlashCommandHint hint : SlashCommandCatalog.slashCommandHints()) {
             String command = hint.insertText();
             if (!command.startsWith(prefix)) {
                 continue;
@@ -91,7 +91,7 @@ final class PaiCliCompleter implements Completer {
      */
     private static void completeTopLevelCommands(List<Candidate> candidates) {
         java.util.LinkedHashMap<String, String> commands = new java.util.LinkedHashMap<>();
-        for (Main.SlashCommandHint hint : Main.slashCommandHints()) {
+        for (SlashCommandCatalog.SlashCommandHint hint : SlashCommandCatalog.slashCommandHints()) {
             String insert = hint.insertText().trim();
             int space = insert.indexOf(' ');
             String command = space < 0 ? insert : insert.substring(0, space);

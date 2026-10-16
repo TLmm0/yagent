@@ -73,7 +73,7 @@ mvn test -Dtest=CompactionSummaryEvalTest -DskipTests=false -Dpaicli.eval=true \
 
 ### 非交互入口
 
-`Main.main()` 在进入交互循环前分流三种模式（`Main.java:206`）：
+`Main.main()` 在进入交互循环前分流三种模式（`Main.java:28`）：
 
 ```bash
 java -jar target/yagent-1.0-SNAPSHOT.jar wechat setup|start|status|daemon|help
@@ -107,20 +107,22 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
 
 ### 关键文件锚点
 
-两个文件承载了绝大部分分支逻辑，不要靠通读定位：
+`InteractiveSession` 和 `ToolRegistry` 承载了绝大部分分支逻辑，不要靠通读定位：
 
 | 位置 | 内容 |
 |------|------|
-| `Main.java:206` | `main()` 三模式分流（wechat / serve --http / 交互） |
-| `Main.java:408` | 交互主循环 `while (true)` |
-| `Main.java:455` | 斜杠命令主 switch，43 个 `case`（与 `CommandType` 枚举值一一对应，已逐条核对） |
-| `Main.java:873` | `case NONE` —— 普通输入展开 mention 后进 Agent |
-| `Main.java:1656` | `slashCommandHints()`，补全与 slash palette 的唯一数据源 |
+| `Main.java:28` | `main()` 三模式分流（wechat / serve --http / 交互），整个文件只剩这一件事 |
+| `InteractiveSession.java:288` | 交互主循环 `while (true)` |
+| `InteractiveSession.java:354` | `handleCommand()`，斜杠命令主 switch，44 个 `case`（与 `CommandType` 枚举值一一对应，已逐条核对） |
+| `InteractiveSession.java:610` | `runAgentTurn()` —— 普通输入展开 mention 后进 Agent |
+| `SlashCommandCatalog.java:22` | `slashCommandHints()`，补全与 slash palette 的唯一数据源 |
 | `ToolRegistry.java:1570` | `getToolDefinitions()`，发给模型的工具 schema |
 | `ToolRegistry.java:1636` | `executeTool()` 单个分发 |
 | `ToolRegistry.java:1881` | `executeTools()` 并行入口 |
 
-> 行号会随改动漂移，最后一次核实 2026-10-15（逐条 grep 验证过）。发现对不上时按方法名 grep，并顺手把这张表和下文引用同一行号的地方一起更新。
+> 行号会随改动漂移，最后一次核实 2026-10-16（逐条 grep 验证过）。发现对不上时按方法名 grep，并顺手把这张表和下文引用同一行号的地方一起更新。
+
+`cli/` 包的分工（2026-10-16 从 3664 行的 `Main.java` 拆出）：`InteractiveSession` 组装组件并跑主循环，组件是字段，每个斜杠命令一个分支、长的委托出去；`ConfigCommands`（`/config` `/model` `/thinking` 子 Agent 模型）、`BudgetCommands`、`QuotaReporter`、`MemoryCommands`、`SessionCommands`（`/resume` `/export`）、`BrowserCommands`、`InspectCommands`（`/policy` `/audit` `/snapshot` `/restore` MCP 输出）、`WechatCliCommand`、`BetterHarnessCommand` 各管一组命令；`TerminalInput`（读键、转义序列、Ctrl+C 连击、计划审阅按键）、`CancelSupport`（ESC 取消与等待）、`LineReaderSetup`（快捷键、输入历史）、`SlashCommandCatalog`、`StartupScreen`、`CliBootstrap`（日志、`.env`、终端宽度、默认 MCP 配置）、`ServeMode`（`serve --http` / headless）。测试类名仍叫 `Main*Test`，测的是这些类。
 
 ### 一次工具调用的完整链路
 
@@ -185,11 +187,11 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
 `spawn_agent` 和 `recall_memory` 都是条件注册，但注入点不同，导致可用范围不同：
 
 - `recall_memory` 由 **Agent 构造器**注入（`Agent.java:109`），只要建了 Agent 就有；裸 `new ToolRegistry()`（测试里常见）没有它。
-- `spawn_agent` 只在 **`Main` 交互式启动路径**注入（`Main.java:342`）。所以**微信通道 / Runtime API / TUI / headless 都拿不到它**——那不是 bug，是没接线。要在这些入口启用，得在各自的启动路径上也调 `setSubAgentSpawner`。
+- `spawn_agent` 只在 **交互式启动路径**注入（`InteractiveSession.java:208`）。所以**微信通道 / Runtime API / TUI / headless 都拿不到它**——那不是 bug，是没接线。要在这些入口启用，得在各自的启动路径上也调 `setSubAgentSpawner`。
 
 没注入时工具不出现在 `getToolDefinitions()` 里，模型看不见就不会调用，不需要在提示词里解释「此工具当前不可用」。它派一个 `AgentRole.EXPLORER` 子 Agent，工具白名单硬编码为 `read_file` / `list_dir` / `glob_files` / `grep_code`——**不含 `spawn_agent` 本身，递归防护只靠这个白名单，没有深度计数器**。子 Agent 与主 Agent 共享同一个 ToolRegistry（PathGuard 照常生效），但有独立 `conversationHistory`，中间过程不回流，只返回摘要。**「不回流」指的是不进主 Agent 的上下文，不等于不给人看**：交互式路径通过 `ReadOnlyExplorer.setOutputSupplier(renderer::stream)` 把执行过程（思考、工具调用、输出）打到终端，非交互入口（微信 / Runtime API / headless / 测试）保持静默空流。打印不改变返回值，交付物仍然只有摘要。硬轮数上限 12。
 
-子 Agent 可以跑在和主 Agent 不同的模型上：`/config subagent --provider glm --model glm-4.5-air` 写进 `config.json` 的 `subAgent` 段，`Main.resolveSubAgentClient()` 每次派生时重新解析（改完下次即生效）。provider 与 model 都填了才启用，构造失败静默回退主模型。`--base-url` 单独可配，用于同一 provider 有多条计费通道的情况——`GLMClient` 默认把非 `glm-5v*` 的模型路由到 Coding Plan 端点，走标准推理端点的资源包需要显式指定 `https://open.bigmodel.cn/api/paas/v4`。
+子 Agent 可以跑在和主 Agent 不同的模型上：`/config subagent --provider glm --model glm-4.5-air` 写进 `config.json` 的 `subAgent` 段，`ConfigCommands.resolveSubAgentClient()` 每次派生时重新解析（改完下次即生效）。provider 与 model 都填了才启用，构造失败静默回退主模型。`--base-url` 单独可配，用于同一 provider 有多条计费通道的情况——`GLMClient` 默认把非 `glm-5v*` 的模型路由到 Coding Plan 端点，走标准推理端点的资源包需要显式指定 `https://open.bigmodel.cn/api/paas/v4`。
 
 代码库理解走实时探索：`glob_files` 找候选 → `grep_code` 精确定位（优先本机 ripgrep，无则回退 Java 扫描）→ `read_file` 按行段读取。**没有向量检索**——RAG（`search_code` / `/index` / `/search` / `/graph` / `rag` 包）已于 2026-08-31 整体下线，索引天然滞后于代码且与实时探索职责重叠。
 
@@ -239,8 +241,8 @@ Provider 相关的坑：
 
 | 改动 | 必须一起改 |
 |------|------------|
-| 命令入口 | `CliCommandParser.CommandType` 枚举 + `parse()` **和** `Main.java:455` 的 switch **和** `Main.slashCommandHints()`（漏第三处 = 命令能跑但补全/palette 里看不见）+ 测试 + `README.md` + `AGENTS.md` |
-| Plan 审阅交互 | `Main.java` + `PlanReviewInputParser.java` + 测试 + 手工验证（含 raw mode 和回退路径） |
+| 命令入口 | `CliCommandParser.CommandType` 枚举 + `parse()` **和** `InteractiveSession.handleCommand()` 的 switch **和** `SlashCommandCatalog.slashCommandHints()`（漏第三处 = 命令能跑但补全/palette 里看不见）+ 测试 + `README.md` + `AGENTS.md`；命令逻辑超过几行就放进对应的 `*Commands` 类，别往 `InteractiveSession` 里堆 |
+| Plan 审阅交互 | `TerminalInput.createPlanReviewHandler()` + `PlanReviewInputParser.java` + 测试 + 手工验证（含 raw mode 和回退路径） |
 | 工具集 | `ToolRegistry.java` + Agent/SubAgent 提示词 + 文档；新工具是只读的，考虑要不要进 `PlanModeRunner.PLANNING_TOOLS` |
 | 模型 / 接口 | 对应 `*Client.java` + `LlmClientFactory.java` + `.env.example` + 文档 |
 | Web / 搜索 | `web/` + `ToolRegistry` + `.env.example` + 文档 + 测试 |
@@ -255,7 +257,7 @@ Provider 相关的坑：
 - **只有一道压缩**：`ConversationHistoryCompactor` 压 `conversationHistory`，也就是真正发给 LLM 的消息列表。**system 消息一条都不进摘要区**——受保护前缀是开头连续的全部 system（不是只看 index 0），夹在中间的会被提到摘要之前并打 warn；刷新 system prompt 走 `installSystemPrompt()` 而不是裸 `set(0, …)`，后者在不变量被破坏时会静默吃掉 index 0 上的消息（最坏是刚压出来的摘要）。自动阈值按 `window - min(20k, window/4)` 只预留最多 20k token 摘要输出空间。超阈值后**先裁剪、不够再摘要**：最近 3 步之前、超过 4000 字符的工具结果裁成开头 2000 + 结尾 1000（按步数保护，不按用户消息数；只在超阈值时裁，平时不动以免打掉提示词缓存），摘要原文里每条工具结果再只截 800 + 400，细节见 `AGENTS.md`，验证跑 `ToolResultPruningTest,ConversationHistoryCompactorTest`。摘要方式由 `-Dpaicli.compaction.summary=truncate|mapreduce|full` 选，默认 `truncate`：拼成文字后超过 6 万字符截断、只摘前面（丢的是紧挨最近几轮的较新那段）；`mapreduce` 按时间顺序分段摘要再合并（工具调用和结果不拆段，任何一段失败整次作废）；`full` 把旧对话消息原样发出去再追加一条「请总结」，**必须用裁剪之前的消息拼请求**才能命中提示词缓存，失败时退回 `truncate`。三种方式重建结构相同、提示词保留要求一致；对比评测是 `CompactionSummaryEvalTest`，验证跑 `ConversationHistoryCompactorMapReduceTest,ConversationHistoryCompactorFullModeTest,CompactionScenarioTest`。曾经并存的短期记忆「记事本」及其 `ContextCompressor` 已于 2026-09-07 删除——它是模型看不见的副本，压它不减少任何 input token。
 - **微信通道无审批面板**：必须走非交互式默认拒绝策略（`WechatPolicyDecider`）——只读工具默认允许，**`write_file` / `edit_file` / `create_project` 也放行**（靠 workspace `PathGuard` 兜底，不是靠审批），`execute_command` 精确命中白名单，`mcp__*` 命中 MCP 白名单，`revert_turn` 和浏览器会话切换默认拒绝，其余工具不在允许清单内一律拒绝。写入那一档以前漏写在这里，`AGENTS.md` 是对的。
 - **Plan 审阅按键**：`Enter` 执行 / `ESC` 取消 / `I` 补充重规划；方向键不能被误判为 ESC。计划全文在规划阶段已经流式打印，审阅只问这三个选择，没有 `Ctrl+O` 展开了。规划回复以 `【待确认】` 结尾时（模型在提问）不弹审阅，等用户在输入框回答。
-- **退出与取消**：提示符处 Ctrl+C 连击两次退出（`Main.classifyInterrupt()`，缓冲区非空时只清空输入，不计连击），Ctrl+D 一次退出。任务执行中 ESC 是优雅取消，Ctrl+C 走 SIGINT 硬杀——后者靠 `paicli-terminal-restore` shutdown hook 恢复终端属性，别删。ESC 之后：最多等工作线程 3 秒再回提示符，等不到就 `Agent.abandonInterruptedRun()` 作废这一轮；历史里补齐工具结果并追加中断标记；作废轮次的写入按编号丢弃。细节和约束见 `AGENTS.md`，验证跑 `AgentInterruptTest,MainCancelWaitTest,ConversationLedgerTest`。
+- **退出与取消**：提示符处 Ctrl+C 连击两次退出（`TerminalInput.classifyInterrupt()`，缓冲区非空时只清空输入，不计连击），Ctrl+D 一次退出。任务执行中 ESC 是优雅取消，Ctrl+C 走 SIGINT 硬杀——后者靠 `paicli-terminal-restore` shutdown hook 恢复终端属性，别删。ESC 之后：最多等工作线程 3 秒再回提示符，等不到就 `Agent.abandonInterruptedRun()` 作废这一轮；历史里补齐工具结果并追加中断标记；作废轮次的写入按编号丢弃。细节和约束见 `AGENTS.md`，验证跑 `AgentInterruptTest,MainCancelWaitTest,ConversationLedgerTest`。
 - **浏览器**：已知 URL 先 `web_fetch`，SPA / 防爬墙才 fallback 到 Chrome DevTools MCP；读取优先 `take_snapshot` 而非 `take_screenshot`；公开页面不要提前切 shared 模式。
 - **评测**：第一层（确定性判定）见 `docs/eval-layer1.md`，第二层（成本 / 效率 / 健康度）见 `docs/eval-layer2.md`，跑第一层就自动产出第二层；第三层（LLM-as-a-Judge，开放题）见 `docs/eval-layer3.md`，入口是 `Layer3JudgeTest`。第三层有两条铁律：**裁判不能和被测同一个模型**（自判会产出看起来很专业的假分数，撞上时直接跳过，没有降级开关），**校准不过就不跑正题**（`@Order(1)` 强制）。第二层**只报告不让构建失败**，且 `repeats` 至少 3 才读得出信号——实测同题连跑两次 token 能差 90%。`Layer1EvalTest` 要 `-Dpaicli.eval=true` 才跑、真花钱、不进 `-Pquick`；`EvalDatasetTest` 免费且必须留在日常回归里，它守的是「答案键有没有随代码改坏」。**改了 `locate-cases.json` 里锚点所在的代码，先跑 `EvalDatasetTest`**，`ROTTED` 是数据集过期不是模型退化，两者混进一个数字就都治不了。`temperature` 在本仓库是死配置（没有 client 读它），所以评测靠重复采样取多数压方差，单次结果不作数。
 - **不提交** `.env` / 真实 API Key / `target/` 产物。

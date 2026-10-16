@@ -30,7 +30,7 @@ class MainInputNormalizationTest {
      */
     @Test
     void keepsMultilinePasteStructure() {
-        String normalized = Main.prepareSeedBuffer("请把任务拆成可并行的 DAG:\n1. 读 pom.xml\r\n2. 列出 src/main/java");
+        String normalized = TerminalInput.prepareSeedBuffer("请把任务拆成可并行的 DAG:\n1. 读 pom.xml\r\n2. 列出 src/main/java");
 
         assertEquals("请把任务拆成可并行的 DAG:\n1. 读 pom.xml\n2. 列出 src/main/java", normalized);
     }
@@ -40,7 +40,7 @@ class MainInputNormalizationTest {
      */
     @Test
     void keepsSingleLineInputUntouched() {
-        String normalized = Main.prepareSeedBuffer("帮我读取 pom.xml");
+        String normalized = TerminalInput.prepareSeedBuffer("帮我读取 pom.xml");
 
         assertEquals("帮我读取 pom.xml", normalized);
     }
@@ -51,7 +51,7 @@ class MainInputNormalizationTest {
      */
     @Test
     void normalizesLegacyCarriageReturnsWithoutChangingTextLayout() {
-        String normalized = Main.prepareSeedBuffer("第一行\r第二行\r\n第三行");
+        String normalized = TerminalInput.prepareSeedBuffer("第一行\r第二行\r\n第三行");
 
         assertEquals("第一行\n第二行\n第三行", normalized);
     }
@@ -62,7 +62,7 @@ class MainInputNormalizationTest {
      */
     @Test
     void startupHintsKeepSlashCommandDetailsOutOfInitialScreen() {
-        List<String> hints = Main.startupHints();
+        List<String> hints = StartupScreen.startupHints();
 
         assertTrue(hints.stream().anyMatch(hint -> hint.contains("输入 '/' 后按 Tab 补全命令")));
         assertTrue(hints.stream().noneMatch(hint -> hint.contains("/model")));
@@ -76,7 +76,7 @@ class MainInputNormalizationTest {
      */
     @Test
     void startupBannerUsesOpenLayoutWithoutRightBorder() {
-        List<String> lines = Main.startupBannerLines();
+        List<String> lines = StartupScreen.startupBannerLines();
 
         assertTrue(lines.stream().anyMatch(line -> line.contains("yagent")));
         assertTrue(lines.stream().anyMatch(line -> line.contains("v16.1.0")));
@@ -94,7 +94,7 @@ class MainInputNormalizationTest {
      */
     @Test
     void slashCommandTailTipsExposeCommandDescriptions() {
-        var tips = Main.slashCommandTailTips();
+        var tips = SlashCommandCatalog.slashCommandTailTips();
 
         assertTrue(tips.containsKey("/model"));
         assertTrue(tips.get("/model").getMainDesc().get(0).toString().contains("查看当前模型"));
@@ -106,7 +106,7 @@ class MainInputNormalizationTest {
      */
     @Test
     void formatsBetterHarnessProgressForTerminalFeedback() {
-        String progress = Main.formatBetterHarnessProgress(
+        String progress = BetterHarnessCommand.formatBetterHarnessProgress(
                 new BetterHarnessRunner.ProgressEvent(
                         BetterHarnessRunner.ProgressStage.ANALYZING,
                         "Session Evidence 审查完成",
@@ -122,7 +122,7 @@ class MainInputNormalizationTest {
      */
     @Test
     void rendersBetterHarnessMarkdownInsteadOfPrintingSourceMarkers() {
-        String rendered = Main.renderBetterHarnessMarkdown("""
+        String rendered = BetterHarnessCommand.renderBetterHarnessMarkdown("""
                 # PaiCLI Better Harness 报告
 
                 ## 范围与限制
@@ -144,8 +144,8 @@ class MainInputNormalizationTest {
      */
     @Test
     void promptDoesNotUseBottomSpaciousModeByDefault() {
-        assertFalse(Main.defaultSpaciousPrompt(false));
-        assertFalse(Main.defaultSpaciousPrompt(true));
+        assertFalse(TerminalInput.defaultSpaciousPrompt(false));
+        assertFalse(TerminalInput.defaultSpaciousPrompt(true));
     }
 
     /**
@@ -158,7 +158,7 @@ class MainInputNormalizationTest {
         try {
             System.setProperty("paicli.mcp.startup.wait.seconds", "2");
 
-            assertEquals(Duration.ofSeconds(2), Main.mcpStartupWait());
+            assertEquals(Duration.ofSeconds(2), CliBootstrap.mcpStartupWait());
         } finally {
             restoreProperty("paicli.mcp.startup.wait.seconds", old);
         }
@@ -172,7 +172,7 @@ class MainInputNormalizationTest {
     void submittedPromptIsRenderedBackIntoTranscript() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
 
-        Main.printSubmittedPrompt(new PrintStream(sink, true, StandardCharsets.UTF_8), "  开发者是谁？  ");
+        TerminalInput.printSubmittedPrompt(new PrintStream(sink, true, StandardCharsets.UTF_8), "  开发者是谁？  ");
 
         String emitted = sink.toString(StandardCharsets.UTF_8);
         assertTrue(emitted.contains(">"), emitted);
@@ -188,7 +188,7 @@ class MainInputNormalizationTest {
     void submittedSingleLinePromptDoesNotAddExtraBlankLine() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
 
-        Main.printSubmittedPrompt(new PrintStream(sink, true, StandardCharsets.UTF_8), "你好啊");
+        TerminalInput.printSubmittedPrompt(new PrintStream(sink, true, StandardCharsets.UTF_8), "你好啊");
 
         String emitted = sink.toString(StandardCharsets.UTF_8);
         assertEquals(1, emitted.chars().filter(ch -> ch == '\n').count(), emitted);
@@ -203,7 +203,7 @@ class MainInputNormalizationTest {
     void submittedSlashCommandIsRenderedBackIntoTranscript() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
 
-        Main.printSubmittedInput(null, new PrintStream(sink, true, StandardCharsets.UTF_8), "/memory list");
+        TerminalInput.printSubmittedInput(null, new PrintStream(sink, true, StandardCharsets.UTF_8), "/memory list");
 
         String emitted = sink.toString(StandardCharsets.UTF_8);
         assertTrue(emitted.contains(">"), emitted);
@@ -223,7 +223,7 @@ class MainInputNormalizationTest {
             System.setProperty("os.name", "Mac OS X");
             System.clearProperty("java.awt.headless");
 
-            Main.configureAwtForCli();
+            CliBootstrap.configureAwtForCli();
 
             assertEquals("true", System.getProperty("java.awt.headless"));
         } finally {
@@ -244,7 +244,7 @@ class MainInputNormalizationTest {
             System.setProperty("os.name", "Linux");
             System.clearProperty("java.awt.headless");
 
-            Main.configureAwtForCli();
+            CliBootstrap.configureAwtForCli();
 
             assertFalse(System.getProperties().containsKey("java.awt.headless"));
         } finally {
@@ -262,7 +262,7 @@ class MainInputNormalizationTest {
         LineReader lineReader = newLineReader();
         lineReader.getBuffer().write("@image:</tmp/shot.png> 这张图呢");
 
-        Main.clearInputBuffer(lineReader);
+        LineReaderSetup.clearInputBuffer(lineReader);
 
         assertEquals("", lineReader.getBuffer().toString());
     }
@@ -273,8 +273,8 @@ class MainInputNormalizationTest {
      */
     @Test
     void slashCommandHintsCoverContextAndHarnessCommands() {
-        List<String> commands = Main.slashCommandHints().stream()
-                .map(Main.SlashCommandHint::display)
+        List<String> commands = SlashCommandCatalog.slashCommandHints().stream()
+                .map(SlashCommandCatalog.SlashCommandHint::display)
                 .toList();
 
         assertTrue(commands.contains("/compact"));
@@ -291,7 +291,7 @@ class MainInputNormalizationTest {
      */
     @Test
     void slashCommandChoicesAreRenderedDirectlyWithoutJLineConfirmationText() {
-        String choices = Main.formatSlashCommandChoices(120);
+        String choices = SlashCommandCatalog.formatSlashCommandChoices(120);
 
         assertTrue(choices.contains("/model glm-5.3"), choices);
         assertTrue(choices.contains("/model glm-5v-turbo"), choices);
@@ -301,7 +301,7 @@ class MainInputNormalizationTest {
         assertTrue(choices.contains("/model xfyun"), choices);
         assertTrue(choices.contains("/browser status"), choices);
         assertFalse(choices.contains("do you wish"), choices);
-        assertTrue(choices.lines().count() < Main.slashCommandHints().size(),
+        assertTrue(choices.lines().count() < SlashCommandCatalog.slashCommandHints().size(),
                 "choices should be compact multi-column output");
     }
 
@@ -313,10 +313,10 @@ class MainInputNormalizationTest {
     void exportIncludesSystemOnlyHistoryForPromptInspection() {
         List<LlmClient.Message> history = List.of(LlmClient.Message.system("system prompt"));
 
-        assertTrue(Main.hasExportableMessages(history));
-        assertEquals(1, Main.countExportedMessages(history));
+        assertTrue(SessionCommands.hasExportableMessages(history));
+        assertEquals(1, SessionCommands.countExportedMessages(history));
 
-        String markdown = Main.renderConversationExport(history, LocalDateTime.of(2026, 6, 10, 14, 17));
+        String markdown = SessionCommands.renderConversationExport(history, LocalDateTime.of(2026, 6, 10, 14, 17));
 
         assertTrue(markdown.contains("## System"), markdown);
         assertTrue(markdown.contains("system prompt"), markdown);
@@ -342,7 +342,7 @@ class MainInputNormalizationTest {
                 LlmClient.Message.tool("call_1", "工具结果里也有围栏:\n```java\nclass B {}\n```")
         );
 
-        String markdown = Main.renderConversationExport(history, LocalDateTime.of(2026, 6, 10, 14, 30));
+        String markdown = SessionCommands.renderConversationExport(history, LocalDateTime.of(2026, 6, 10, 14, 30));
 
         assertTrue(markdown.contains("**导出时间**: 2026-06-10 14:30"), markdown);
         assertTrue(markdown.contains("## System\n\nsystem prompt"), markdown);
@@ -354,7 +354,7 @@ class MainInputNormalizationTest {
         assertTrue(markdown.contains("````\n工具结果里也有围栏:"), markdown);
         assertTrue(markdown.contains("```java\nclass B {}\n```"), markdown);
         assertTrue(markdown.contains("\n````\n"), markdown);
-        assertEquals(4, Main.countExportedMessages(history));
+        assertEquals(4, SessionCommands.countExportedMessages(history));
     }
 
     /**
@@ -362,7 +362,7 @@ class MainInputNormalizationTest {
      */
     @Test
     void classifiesStandaloneEscapeAsCancelIntent() {
-        assertEquals(Main.EscapeSequenceType.STANDALONE_ESC, Main.classifyEscapeSequence(""));
+        assertEquals(TerminalInput.EscapeSequenceType.STANDALONE_ESC, TerminalInput.classifyEscapeSequence(""));
     }
 
     /**
@@ -371,9 +371,9 @@ class MainInputNormalizationTest {
      */
     @Test
     void classifiesArrowKeysAsControlSequences() {
-        assertEquals(Main.EscapeSequenceType.CONTROL_SEQUENCE, Main.classifyEscapeSequence("[A"));
-        assertEquals(Main.EscapeSequenceType.CONTROL_SEQUENCE, Main.classifyEscapeSequence("[B"));
-        assertEquals(Main.EscapeSequenceType.CONTROL_SEQUENCE, Main.classifyEscapeSequence("OA"));
+        assertEquals(TerminalInput.EscapeSequenceType.CONTROL_SEQUENCE, TerminalInput.classifyEscapeSequence("[A"));
+        assertEquals(TerminalInput.EscapeSequenceType.CONTROL_SEQUENCE, TerminalInput.classifyEscapeSequence("[B"));
+        assertEquals(TerminalInput.EscapeSequenceType.CONTROL_SEQUENCE, TerminalInput.classifyEscapeSequence("OA"));
     }
 
     /**
@@ -381,7 +381,7 @@ class MainInputNormalizationTest {
      */
     @Test
     void classifiesBracketedPasteSequenceSeparately() {
-        assertEquals(Main.EscapeSequenceType.BRACKETED_PASTE, Main.classifyEscapeSequence("[200~hello"));
+        assertEquals(TerminalInput.EscapeSequenceType.BRACKETED_PASTE, TerminalInput.classifyEscapeSequence("[200~hello"));
     }
 
     /**
@@ -394,7 +394,7 @@ class MainInputNormalizationTest {
         history.add("第一条");
         history.add("最近一条");
 
-        assertEquals("最近一条", Main.seedBufferForHistoryNavigation(lineReader, "[A"));
+        assertEquals("最近一条", TerminalInput.seedBufferForHistoryNavigation(lineReader, "[A"));
     }
 
     /**
@@ -405,7 +405,7 @@ class MainInputNormalizationTest {
         LineReader lineReader = newLineReader();
         lineReader.getHistory().add("最近一条");
 
-        assertEquals("", Main.seedBufferForHistoryNavigation(lineReader, "[B"));
+        assertEquals("", TerminalInput.seedBufferForHistoryNavigation(lineReader, "[B"));
     }
 
     /**
@@ -414,8 +414,8 @@ class MainInputNormalizationTest {
     @Test
     void decideEscCancelTriggersOnStandaloneEsc() {
         // 单 ESC（escTail 为空）→ 取消
-        assertTrue(Main.decideEscCancel(27, ""));
-        assertTrue(Main.decideEscCancel(27, null));
+        assertTrue(CancelSupport.decideEscCancel(27, ""));
+        assertTrue(CancelSupport.decideEscCancel(27, null));
     }
 
     /**
@@ -425,11 +425,11 @@ class MainInputNormalizationTest {
     @Test
     void decideEscCancelIgnoresArrowKeyEscapeSequence() {
         // 上方向键 ESC[A → CONTROL_SEQUENCE，不取消
-        assertFalse(Main.decideEscCancel(27, "[A"));
+        assertFalse(CancelSupport.decideEscCancel(27, "[A"));
         // 下方向键
-        assertFalse(Main.decideEscCancel(27, "[B"));
+        assertFalse(CancelSupport.decideEscCancel(27, "[B"));
         // 应用模式方向键
-        assertFalse(Main.decideEscCancel(27, "OA"));
+        assertFalse(CancelSupport.decideEscCancel(27, "OA"));
     }
 
     /**
@@ -437,7 +437,7 @@ class MainInputNormalizationTest {
      */
     @Test
     void decideEscCancelIgnoresBracketedPaste() {
-        assertFalse(Main.decideEscCancel(27, "[200~hello"));
+        assertFalse(CancelSupport.decideEscCancel(27, "[200~hello"));
     }
 
     /**
@@ -446,10 +446,10 @@ class MainInputNormalizationTest {
     @Test
     void decideEscCancelIgnoresNonEscFirstByte() {
         // 普通字符不应触发
-        assertFalse(Main.decideEscCancel((int) 'a', null));
-        assertFalse(Main.decideEscCancel((int) '/', "cancel"));
-        assertFalse(Main.decideEscCancel(0, null));
-        assertFalse(Main.decideEscCancel(-1, null));
+        assertFalse(CancelSupport.decideEscCancel((int) 'a', null));
+        assertFalse(CancelSupport.decideEscCancel((int) '/', "cancel"));
+        assertFalse(CancelSupport.decideEscCancel(0, null));
+        assertFalse(CancelSupport.decideEscCancel(-1, null));
     }
 
     /**
@@ -458,7 +458,7 @@ class MainInputNormalizationTest {
      */
     @Test
     void readEscCancelHandlesNullTerminalSafely() {
-        assertFalse(Main.readEscCancel(null));
+        assertFalse(CancelSupport.readEscCancel(null));
     }
 
     private static void restoreProperty(String key, String value) {

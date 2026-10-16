@@ -58,7 +58,7 @@ mvn test -DskipTests=false                  # 全量回归
 
 1. 规划阶段：`Agent.run(..., RunScope(PLANNING_TOOLS))`。白名单是只读探索工具加 `spawn_agent` / `recall_memory` / `load_skill` / `web_search` / `web_fetch`，没有写入、执行、MCP、浏览器、`save_memory`、`revert_turn`。工具列表照发全量，和普通对话、执行阶段一字不差；白名单外的调用由 `TurnToolPolicy.authorize()` 在执行前拒绝（`TOOL_OUT_OF_SCOPE`），拒绝原因（`PlanModeRunner.OUT_OF_SCOPE_REASON`）列出能用的工具，并点名 ls、git log 这类只读命令也不行——模型看得到 `execute_command`，最容易拿它查东西。不从定义里删：工具定义排在提示词前缀最前面，换一套列表，进出规划阶段时提示词缓存都会从开头整段失效（2026-10-15 之前就是删定义）。工具策略不按原文猜意图，任务写成话题也照样拿得到只读工具。收尾闸门用只读版本。规划说明在 `prompts/modes/plan.md`，随用户消息注入，不进 system prompt。
 2. 审阅：回车执行、ESC 取消、I 补充后重新只读规划（补充要求并进策略输入）。计划文本取 `Agent.lastFinalContent()`——交互式下正文已流式打印，run 返回空串；翻历史找最后一条 assistant 在这一轮失败时会拿到上一轮的回答。
-   规划阶段要先问需求时（2026-10-15 起），模型按 `plan.md` 的约定在回复最后单独一行写 `【待确认】`（`PlanModeRunner.CLARIFICATION_MARKER`）：这时**不进审阅**（没有计划可批），`pendingClarification()` 非空，入口（`Main` 主循环、TUI）保持计划模式，下一条输入作为回答交给 `PlanModeRunner.resume()` 接着只读规划，回答原文同样并进策略输入。ESC（TUI 是 `/cancel`）、重新 `/plan`、`/clear` 都会丢掉这份待回答状态。只认最后一个非空行，不按问号判断——计划里本来就会写拿不准的地方；模型忘了写标记就退回照常弹审阅，用户按 I 回答也能接着规划。
+   规划阶段要先问需求时（2026-10-15 起），模型按 `plan.md` 的约定在回复最后单独一行写 `【待确认】`（`PlanModeRunner.CLARIFICATION_MARKER`）：这时**不进审阅**（没有计划可批），`pendingClarification()` 非空，入口（`InteractiveSession` 主循环、TUI）保持计划模式，下一条输入作为回答交给 `PlanModeRunner.resume()` 接着只读规划，回答原文同样并进策略输入。ESC（TUI 是 `/cancel`）、重新 `/plan`、`/clear` 都会丢掉这份待回答状态。只认最后一个非空行，不按问号判断——计划里本来就会写拿不准的地方；模型忘了写标记就退回照常弹审阅，用户按 I 回答也能接着规划。
 3. 执行阶段：同一个 Agent、同一段对话、不限工具，写入照常走 HITL。
 
 原来的 Plan-and-Execute（`PlanExecuteAgent` + `plan/` 包：规划器不带工具出 DAG，再逐个子任务执行）已删除：规划时看不到代码，又是第三份要同步的主循环（已经漂移过，旧图片剪枝只在另外两条路径里有）。
@@ -75,7 +75,7 @@ grep 'run finished' ~/.paicli/logs/paicli.log | grep -o 'iterations=[0-9]*' | so
 
 核心内置工具 11 个：`read_file` / `write_file` / `edit_file` / `list_dir` / `glob_files` / `grep_code` / `execute_command` / `create_project` / `web_search` / `web_fetch` / `revert_turn`
 
-`edit_file`（2026-10-15 起）按原文精确替换，改已有文件走它，`write_file` 只管新建和整体重写。以前只有 `write_file`，改一行也要整份重写，`read_file` 一次读不全的大文件（`Main.java` 17 万字符，一次只能读 4 万）没重读到的部分会被写坏。
+`edit_file`（2026-10-15 起）按原文精确替换，改已有文件走它，`write_file` 只管新建和整体重写。以前只有 `write_file`，改一行也要整份重写，`read_file` 一次读不全的大文件（当时的 `Main.java` 17 万字符，一次只能读 4 万）没重读到的部分会被写坏。
 - `old_string` 必须恰好出现一次，否则报错并列出出现在哪几行（最多 10 处），`replace_all=true` 才全部替换。找不到时如果 `old_string` 带了 `read_file` 的行号前缀（`   12 | `），提示里单独指出。
 - 整份是 CRLF 的文件：`read_file` 读出来没有 `\r`，匹配前把 `old_string` / `new_string` 的换行换成 `\r\n`，改完仍是 CRLF。混用换行的文件只按原文匹配。
 - 成功时回显改动处及前后 3 行（最多 30 行），格式与 `read_file` 一致；失败信息以「修改文件失败」开头，`looksLikeFailureText` 据此记为失败。
@@ -84,21 +84,21 @@ grep 'run finished' ~/.paicli/logs/paicli.log | grep -o 'iterations=[0-9]*' | so
 
 长期记忆走「注入索引 + 按需取全文」，不做关键词打分预筛：system prompt 注入的是全部可见记忆的索引（id + 内容或摘要），相关性判断交给模型，需要全文时调 `recall_memory`。短条目（≤60 token）整条进索引，模型不必再调工具；只有标 `[需展开]` 的才要取。老实现按 `keywordScore × timeDecay` 打分挑记忆，`matchedWords == 0` 直接返回 0——查询词与记忆用词零重叠时永远召回不到（「上次那个发布的事」召不回「生产环境用蓝绿部署」），已于 2026-09-07 换掉。**不要重新引入 embedding**：记忆规模是几十到几百条，索引本身才几百 token。
 
-另有 `spawn_agent`：派只读子 Agent 做宽范围探索，只返回摘要。它是条件注册的——`ToolRegistry.setSubAgentSpawner()` 注入 `ReadOnlyExplorer` 之后才进 `getToolDefinitions()`，未注入时模型看不见。**当前只有 `Main` 的交互式启动路径注入了它（`Main.java:342`），微信通道 / Runtime API / TUI / headless 都没有**；要在那些入口启用需各自接线。对照之下 `recall_memory` 由 Agent 构造器注入，只要建了 Agent 就有。子 Agent 走 `AgentRole.EXPLORER` + `PromptMode.SUBAGENT_EXPLORER`，工具白名单为 `read_file` / `list_dir` / `glob_files` / `grep_code`。白名单在两处生效：过滤发给模型的工具定义，以及在执行前拒绝名单外的调用。白名单不含 `spawn_agent`，这就是递归防护的全部机制。硬轮数上限 12（`ReadOnlyExplorer.MAX_ITERATIONS`），命中后照常做部分结果收尾。
+另有 `spawn_agent`：派只读子 Agent 做宽范围探索，只返回摘要。它是条件注册的——`ToolRegistry.setSubAgentSpawner()` 注入 `ReadOnlyExplorer` 之后才进 `getToolDefinitions()`，未注入时模型看不见。**当前只有交互式启动路径注入了它（`InteractiveSession` 构造函数），微信通道 / Runtime API / TUI / headless 都没有**；要在那些入口启用需各自接线。对照之下 `recall_memory` 由 Agent 构造器注入，只要建了 Agent 就有。子 Agent 走 `AgentRole.EXPLORER` + `PromptMode.SUBAGENT_EXPLORER`，工具白名单为 `read_file` / `list_dir` / `glob_files` / `grep_code`。白名单在两处生效：过滤发给模型的工具定义，以及在执行前拒绝名单外的调用。白名单不含 `spawn_agent`，这就是递归防护的全部机制。硬轮数上限 12（`ReadOnlyExplorer.MAX_ITERATIONS`），命中后照常做部分结果收尾。
 
-子 Agent 专用模型：`/config subagent --provider <p> --model <m> [--base-url <url>]` 写进 `~/.paicli/config.json` 的 `subAgent` 段，`off` 清除。`Main.resolveSubAgentClient(config, mainClient)` 在每次派生时解析，未配置或构造失败都回退主 Agent 当前客户端。走 `LlmClientFactory.createExplicit()` 而不是 `create()`——后者会把 config 里该 provider 的默认模型盖回来，那样会连主 Agent 一起改。注意 `GLMClient.selectApiUrl()` 把非 `glm-5v*` 模型一律路由到 Coding Plan 端点，标准推理端点的资源包必须显式配 `--base-url`。
+子 Agent 专用模型：`/config subagent --provider <p> --model <m> [--base-url <url>]` 写进 `~/.paicli/config.json` 的 `subAgent` 段，`off` 清除。`ConfigCommands.resolveSubAgentClient(config, mainClient)` 在每次派生时解析，未配置或构造失败都回退主 Agent 当前客户端。走 `LlmClientFactory.createExplicit()` 而不是 `create()`——后者会把 config 里该 provider 的默认模型盖回来，那样会连主 Agent 一起改。注意 `GLMClient.selectApiUrl()` 把非 `glm-5v*` 模型一律路由到 Coding Plan 端点，标准推理端点的资源包必须显式配 `--base-url`。
 
-GLM 思考级别：`/thinking low|high|max|off`（裸 `/thinking` 查看，`on` 作为别名保留但不进补全）写进 `~/.paicli/config.json` 的 `providers.glm.thinkingLevel`，取值 `enabled` / `disabled` / `low` / `high` / `max`，null 不发送字段。链路：`Main.parseThinkingLevel()` 归一 → `Main.applyThinkingLevel()` 写 config 对象 + 当前是 GLM 时 `GLMClient.withThinkingLevel()` 热替换 → 主循环 `config.save()`。**`applyThinkingLevel()` 不落盘是故意的**：`PaiCliConfig` 的路径是类加载期固化的真实 `~/.paicli/config.json`，测试调它要是顺手 save，会用空配置覆盖开发者的配置（与 `applySubAgentConfig` / `parseBudgetUpdate` 同一个拆法）。请求体注入在 `GLMClient.customizeRequestBody()`：开关是嵌套对象 `thinking: {"type": "enabled"|"disabled"}`，强度是与它**同级的顶层** `reasoning_effort`。两条按型号的规则：`reasoning_effort` 只对 GLM-5.2 起的型号发送（`supportsReasoningEffort()`），更早的只发开关；GLM-5.3 系列强制思考（`supportsDisablingThinking()` 为 false），`disabled` 改发 `enabled` + `low`——2026-10-12 实测标准端点对 `disabled` 和 `medium` 都返回 400（code 1210），Coding Plan 端点对 `disabled` 不报错但仍有少量思考，效果约等于 low。只用两代共有的 low / high / max 三档，GLM-5.2 独有的 none / minimal / medium / xhigh 没接。其它 provider 读取该字段但不生效（只在 glm 分支透传）。补全在 `PaiCliCompleter.completeThinking()`。`LlmClientFactory.create()` 和 `createExplicit()`（子 Agent）都读该字段，子 Agent 的 GLM 客户端会跟随同一思考级别（子 Agent 若配了更早的型号，强度自动退化成只开思考）。
+GLM 思考级别：`/thinking low|high|max|off`（裸 `/thinking` 查看，`on` 作为别名保留但不进补全）写进 `~/.paicli/config.json` 的 `providers.glm.thinkingLevel`，取值 `enabled` / `disabled` / `low` / `high` / `max`，null 不发送字段。链路：`ConfigCommands.parseThinkingLevel()` 归一 → `ConfigCommands.applyThinkingLevel()` 写 config 对象 + 当前是 GLM 时 `GLMClient.withThinkingLevel()` 热替换 → 主循环 `config.save()`。**`applyThinkingLevel()` 不落盘是故意的**：`PaiCliConfig` 的路径是类加载期固化的真实 `~/.paicli/config.json`，测试调它要是顺手 save，会用空配置覆盖开发者的配置（与 `applySubAgentConfig` / `parseBudgetUpdate` 同一个拆法）。请求体注入在 `GLMClient.customizeRequestBody()`：开关是嵌套对象 `thinking: {"type": "enabled"|"disabled"}`，强度是与它**同级的顶层** `reasoning_effort`。两条按型号的规则：`reasoning_effort` 只对 GLM-5.2 起的型号发送（`supportsReasoningEffort()`），更早的只发开关；GLM-5.3 系列强制思考（`supportsDisablingThinking()` 为 false），`disabled` 改发 `enabled` + `low`——2026-10-12 实测标准端点对 `disabled` 和 `medium` 都返回 400（code 1210），Coding Plan 端点对 `disabled` 不报错但仍有少量思考，效果约等于 low。只用两代共有的 low / high / max 三档，GLM-5.2 独有的 none / minimal / medium / xhigh 没接。其它 provider 读取该字段但不生效（只在 glm 分支透传）。补全在 `PaiCliCompleter.completeThinking()`。`LlmClientFactory.create()` 和 `createExplicit()`（子 Agent）都读该字段，子 Agent 的 GLM 客户端会跟随同一思考级别（子 Agent 若配了更早的型号，强度自动退化成只开思考）。
 
 多模型前置项已修：`ToolRegistry` 上的 `currentProvider` / `currentModel` 是共享单例字段，后构造的 Agent 会覆盖先构造的。子 Agent 执行期间用 `ModelContext.bind()` 绑定自己的 provider/model，`shouldPreferStepSearch()` 优先读作用域绑定、没有才回退字段。写法与 `CancellationContext` 一致（InheritableThreadLocal，使 `executeTools()` 派生的工作线程能继承）。
 
 代码库理解默认走 Claude Code 式实时探索：`glob_files` 找候选文件、`grep_code` 精确定位符号或字符串、`read_file` 按需读取具体行段。`grep_code` 优先使用本机 `ripgrep`，不可用时回退到 Java 扫描；结果受 `max_results` / `head_limit` / `max_chars` 预算约束，返回 `partial: true` 或 `suggested_reads` 时应继续缩小搜索范围或按建议读取行段。**不提供向量/语义检索**：RAG 相关能力（`search_code` 工具、`/index` `/search` `/graph` 命令、`rag` 包、Embedding 配置）已于 2026-08-31 整体下线。索引天然滞后于代码改动，且与实时探索职责重叠；需要理解代码库时靠多轮 `glob_files` / `grep_code` / `read_file` 迭代，不要重新引入索引层。
 
-子 Agent 的中间过程不回流主 Agent 的 conversationHistory，但交互式启动路径会把它的执行过程打到终端（`ReadOnlyExplorer.setOutputSupplier(renderer::stream)`，`Main.java` 注入）。必须走 `Renderer.stream()` 而不是裸 `System.out`，否则会和 JLine 托管的滚动区域打架；默认值是空流，非交互入口（微信 / Runtime API / headless）不要改。
+子 Agent 的中间过程不回流主 Agent 的 conversationHistory，但交互式启动路径会把它的执行过程打到终端（`ReadOnlyExplorer.setOutputSupplier(renderer::stream)`，`InteractiveSession` 注入）。必须走 `Renderer.stream()` 而不是裸 `System.out`，否则会和 JLine 托管的滚动区域打架；默认值是空流，非交互入口（微信 / Runtime API / headless）不要改。
 
 `/balance`（别名 `/quota`）查当前 provider 的余额或配额，走 `LlmClient.queryBalance()`，默认实现返回「不支持」。**各家给的量不是一回事，展示层不要抹平**：DeepSeek `/user/balance`、Kimi `/v1/users/me/balance`、StepFun `/v1/accounts` 给金额；智谱 `/api/monitor/usage/quota/limit` 只给配额（套餐制下不存在「余额」这个量），且鉴权是 **key 原样放 Authorization，不带 Bearer 前缀**（写成 Bearer 会 401，和没配 key 的症状分不开）；Anthropic / 讯飞等没有公开接口，必须落在 `UNSUPPORTED` 而不是 `ERROR`——渲染成失败会让用户以为是自己配错了。实现必须自己吞掉网络异常转成 `AccountBalance.error`，不能让一次查询把交互主循环炸掉。
 
-每轮任务结束后会打一行当前资源包余量（`Main.printRemainingQuota`），`-Dpaicli.quota.after.turn=false` / `PAICLI_QUOTA_AFTER_TURN=false` 关闭。**只在一轮任务结束时查一次，不是每次 LLM 调用**——一个 ReAct 任务可能转二十轮。查询走独立守护线程且硬上限 2 秒（`BalanceHttp` 自己的 10 秒超时是按 `/balance` 命令定的，用户主动等结果时可以久一点），超时或失败一律静默：这是附带信息，不该在每轮结尾刷红字。
+每轮任务结束后会打一行当前资源包余量（`QuotaReporter.printRemainingQuota`），`-Dpaicli.quota.after.turn=false` / `PAICLI_QUOTA_AFTER_TURN=false` 关闭。**只在一轮任务结束时查一次，不是每次 LLM 调用**——一个 ReAct 任务可能转二十轮。查询走独立守护线程且硬上限 2 秒（`BalanceHttp` 自己的 10 秒超时是按 `/balance` 命令定的，用户主动等结果时可以久一点），超时或失败一律静默：这是附带信息，不该在每轮结尾刷红字。
 
 智谱那条端点是实测挑出来的，别换：`/api/monitor/usage/quota/limit` 只服务 Coding Plan 订阅用户，资源包用户会收到「当前用户不存在coding plan」；`/api/biz/account/query-customer-account-report` 只给现金余额，资源包用户恒为 0；`getTokenMagnitude` 给的是商品面额不是本人余量；`/api/biz/customer/accountSet` 直接回「APIKey not allow access」。只有 `/api/biz/tokenAccounts/list/my` 既认 API Key 又给本人资源包余量，按 `suitableModel` 匹配当前模型（账户下常有多个不同模型的包，加总显示会让人以为当前模型还有很多额度）。
 
@@ -140,7 +140,8 @@ JVM 系统属性：`paicli.anthropic.max.tokens`（默认 32000）/ `paicli.anth
 ```
 src/main/java/com/paicli/
 ├── agent/       Agent.java, PlanModeRunner.java, SubAgent.java, ReadOnlyExplorer.java
-├── cli/         Main.java, CliCommandParser.java, PlanReviewInputParser.java
+├── cli/         Main.java（入口分流）, InteractiveSession.java（交互主循环）, *Commands.java（各组斜杠命令）,
+│               CliCommandParser.java, PlanReviewInputParser.java
 ├── browser/     BrowserSession, BrowserGuard, SensitivePagePolicy
 ├── llm/         GLMClient, DeepSeekClient, StepClient, KimiClient, FreeLlmApiClient, AgnesClient,
 │               XfyunMaaSClient, AnthropicClient(+AnthropicMessageConverter, 非 OpenAI-compatible)
@@ -173,23 +174,23 @@ src/main/java/com/paicli/
 - 思考过程和最终结论之间有一条分界线（`Agent.StreamRenderer.printAnswerDivider()`）。它打在 `onContentDelta` 里三条分支（thinking 面板 / 流式 reasoning / 迟到的 pendingReasoning）汇合之后的那一个点上，所以只画一次；没有思考内容的轮次不画。宽度收在 72 列以内——满宽横线在宽终端上会压过它要分隔的内容。
 - 行内折叠有行数阈值（`FoldPolicy`，默认超过 200 行才折）。**不要改回无条件折叠**：折叠头本身占一行，压三行代码是负收益，还强制用户多按一次 ctrl+o。`-Dpaicli.inline.fold.min.lines=0` 恢复旧的一律折叠，设成很大的数等于关闭折叠。`InlineRendererTest` / `ToolCallRendererTest` 里测折叠机制的用例必须显式把阈值压到 0，否则短夹具走不进折叠路径，测试会假绿。
 - `BottomStatusBar` 现在是 JLine `Status` 托管的底部 dock：由 JLine 维护滚动区域和状态行位置，不再手写 `\n` / `moveUp` / `CLEAR_TO_EOS` 清屏。`*` 输入行跟随 transcript 往下走，屏幕填满后自然落在 dock 上方；**输入前不要把光标绝对定位到 dock 上方一行**（2026-10-12 删掉的 `moveCursorToDockInputRow()`）：屏幕填满时它是空操作，屏幕没填满时（启动、`/clear` 后）会把输入行连同 `printAbove` 的首屏拽到底部，上方整段留白、shell 历史被挤出可视区。`BottomStatusBarTest` 直接检查 mock 终端上没有 `cursor_address` 调用——光标定位走 `terminal.puts()`，只看注入的输出流是查不到的；dock 保留两类信息：上层模式 + MCP/Skill 摘要，下层 Auto Model / model / phase / ctx 百分比与 token / cost / elapsed / cwd。关键字段可用克制的 JLine `AttributedString` 彩色样式突出，但纯文本格式和宽度裁剪逻辑要保持稳定。`ctx` 表示当前仍会带入下一轮请求的上下文估算；`in/out/cache` 表示最近任务的 LLM 调用统计，二者不要混用。
-- 普通任务和斜杠命令提交后，`Main` 会把本轮原始输入以暗色整行块写回 transcript：输入态左提示仍是 `* `，提交回显左提示改为 `>`；单行输入只占一行，不额外追加空白行。普通任务随后再展开 MCP resource / 本地 `@path` 并进入 Agent；不要只依赖 JLine 提交行残留，否则 activity 重绘或 dock 刷新可能让用户输入从可见历史里消失。`/clear` 清空 conversationHistory、待注入 Skill buffer，并重建不含上一轮检索记忆的 system prompt；长期记忆保留。`/compact` 会手动压缩当前 ReAct conversationHistory，不等待上下文阈值触发，保留最近 1 个 user 轮次和 tool_call/tool_result 边界。`/resume` 把某个历史会话的 ledger 回放进当前 conversationHistory（`ConversationReplay`）。三条必须遵守的回放规则：**只取 `mode == "react"`**（`subagent` 属于独立的历史，混进来会把「子 Agent 过程不回流主上下文」这个设计目的破坏掉；旧账本里的 `plan` 记录也跳过。/plan 现在跑在主 Agent 上，记的就是 `react`，回放时规划和执行都会带上）；**`compaction` 事件只能忽略**（它只记了前后条数和 token 数，没有消息体，重建不出压缩后的样子——忽略的后果是回放出压缩前的完整历史，比当时那份更全，下一轮开头的自动压缩会重新收）；**最终 assistant 回复要剥掉 `reasoningContent`**（带工具调用那条要留着给 DeepSeek / Kimi 回灌，收尾那条在活着的历史里本来就不带）。恢复时 system prompt 用当前会话那条，不用账本里的——后者嵌着过期的记忆 / MCP / skill 索引。已知缺口：ledger schema v1 不记项目路径，所以 `/resume` 列表是跨项目的。
+- 普通任务和斜杠命令提交后，`InteractiveSession` 会把本轮原始输入以暗色整行块写回 transcript：输入态左提示仍是 `* `，提交回显左提示改为 `>`；单行输入只占一行，不额外追加空白行。普通任务随后再展开 MCP resource / 本地 `@path` 并进入 Agent；不要只依赖 JLine 提交行残留，否则 activity 重绘或 dock 刷新可能让用户输入从可见历史里消失。`/clear` 清空 conversationHistory、待注入 Skill buffer，并重建不含上一轮检索记忆的 system prompt；长期记忆保留。`/compact` 会手动压缩当前 ReAct conversationHistory，不等待上下文阈值触发，保留最近 1 个 user 轮次和 tool_call/tool_result 边界。`/resume` 把某个历史会话的 ledger 回放进当前 conversationHistory（`ConversationReplay`）。三条必须遵守的回放规则：**只取 `mode == "react"`**（`subagent` 属于独立的历史，混进来会把「子 Agent 过程不回流主上下文」这个设计目的破坏掉；旧账本里的 `plan` 记录也跳过。/plan 现在跑在主 Agent 上，记的就是 `react`，回放时规划和执行都会带上）；**`compaction` 事件只能忽略**（它只记了前后条数和 token 数，没有消息体，重建不出压缩后的样子——忽略的后果是回放出压缩前的完整历史，比当时那份更全，下一轮开头的自动压缩会重新收）；**最终 assistant 回复要剥掉 `reasoningContent`**（带工具调用那条要留着给 DeepSeek / Kimi 回灌，收尾那条在活着的历史里本来就不带）。恢复时 system prompt 用当前会话那条，不用账本里的——后者嵌着过期的记忆 / MCP / skill 索引。已知缺口：ledger schema v1 不记项目路径，所以 `/resume` 列表是跨项目的。
 - ReAct LLM 调用期间，inline renderer 使用固定高度 live thinking 区动态显示 `Thinking...` 和灰色竖线 reasoning 预览；该区域只能清理自己刚打印的几行，不能用独立 JLine `Display.update()` / `CLEAR_TO_EOS` 向上覆盖 transcript。content 或 tool call 开始前先清掉 live 区，再把完整 reasoning 引用块落到正文区，正文回答用低调标记起始，不再刷强标题。
-- 交互期输出应优先走 `Renderer.stream()`；`Main`、`PlanModeRunner` 都支持把输出流接到 inline renderer，避免直接争抢 stdout。
+- 交互期输出应优先走 `Renderer.stream()`；`InteractiveSession`、`PlanModeRunner` 都支持把输出流接到 inline renderer，避免直接争抢 stdout。
 - Phase 22 开始，`InlineRenderer` 可绑定当前 `LineReader`；当 `LineReader.isReading()` 为 true 时，`Renderer.stream()` 的完整行输出优先通过 `LineReader#printAbove` 显示在输入行上方，未绑定 / 非读取态 / 测试路径回退到原 `PrintStream`。
 - Markdown 表格渲染要按当前终端列宽分配列宽；长内容在单元格内部换行，不能依赖终端自动折行把整行表格打散。
 - ReAct 正常结束后不再把 `📊 Token: ...` 打进正文区；token/cost/elapsed 会保留在底部强状态行，phase 回到 `idle`。
 - 默认 CLI 启动路径应尽早建立 `Terminal -> LineReader -> Renderer`，启动 Banner、模型加载、MCP 启动、Skill summary、ReAct 提示和退出提示都应走 `Renderer.stream()`；除 fatal bootstrap / runtime API / legacy TUI 降级外，不要在交互主路径新增裸 `System.out.println`。
 - 启动期 MCP 不得阻塞首屏：CLI 默认最多等待 8 秒（`PAICLI_MCP_STARTUP_WAIT_SECONDS` / `-Dpaicli.mcp.startup.wait.seconds` 可调），超时后保留未完成 server 为 `STARTING` 并后台继续初始化；`/mcp` 查看最新状态。
 - `LineReader` 使用 `PaiCliHighlighter` 做输入实时高亮：slash 命令、`@` 引用、`@image:`、`@clipboard`、敏感词和明显危险 shell 片段会在编辑阶段被标记；不要把这类视觉提示混入最终提交文本。
-- 提示符处的 Ctrl+C 是**连击退出**：缓冲区非空时清空输入；空输入下第一次提示「再按一次 Ctrl+C 退出」，连续第二次才走和 Ctrl+D 相同的退出路径。判定逻辑抽在 `Main.classifyInterrupt()`，改动要同步 `MainInterruptExitTest`。不要改成一按就退——Ctrl+C 的肌肉记忆是「取消当前动作」，误触会连带丢掉整段 conversationHistory。
-- 任务执行期间 `enterRawMode()` 保留 `ISIG`，此时 Ctrl+C 是 SIGINT 直接终止 JVM，恢复终端属性的 `finally` 不会执行。`Main` 在建好 terminal 后注册了 `paicli-terminal-restore` shutdown hook 兜底，**删掉它会让用户的终端在这条路径上被留在不回显状态**。任务执行中的优雅取消是 ESC，不是 Ctrl+C。
+- 提示符处的 Ctrl+C 是**连击退出**：缓冲区非空时清空输入；空输入下第一次提示「再按一次 Ctrl+C 退出」，连续第二次才走和 Ctrl+D 相同的退出路径。判定逻辑抽在 `TerminalInput.classifyInterrupt()`，改动要同步 `MainInterruptExitTest`。不要改成一按就退——Ctrl+C 的肌肉记忆是「取消当前动作」，误触会连带丢掉整段 conversationHistory。
+- 任务执行期间 `enterRawMode()` 保留 `ISIG`，此时 Ctrl+C 是 SIGINT 直接终止 JVM，恢复终端属性的 `finally` 不会执行。`InteractiveSession` 在建好 terminal 后注册了 `paicli-terminal-restore` shutdown hook 兜底，**删掉它会让用户的终端在这条路径上被留在不回显状态**。任务执行中的优雅取消是 ESC，不是 Ctrl+C。
 - ESC 取消后对话历史必须还能继续用，三条约束别改掉：
   - **留中断标记**：`Agent` 在取消检查点补齐没有结果的工具调用（接口要求每个调用后面紧跟结果，少一条下一次请求就 400），再以 user 身份追加 `Agent.INTERRUPT_MARKER` / `INTERRUPT_MARKER_DURING_TOOLS`。叫停之后才收完的那次回复不进历史。不留标记的话，模型下一轮只看到一个没被回答的请求，可能回头把它做完。
-  - **先等再回提示符**：`Main.runWithCancelSupport` 在 ESC 后最多等工作线程 3 秒（`Main.CANCEL_WAIT`）。等不到，就调 `Agent.abandonInterruptedRun()` 作废这一轮，并当场把历史收拾好。2026-10-06 实测过等不到的场景：单个 `web_fetch` 抓 HTTP/1.1 的慢网页，线程中断拉不出阻塞的 socket 读取，要等服务器返回才醒（最长 30 秒）；HTTP/2 的流等待可以被中断，几毫秒就退出了。等待结束后要调 `discardPendingInput()` 丢掉等待期间敲的按键，否则用户连按的 ESC 会把下一个任务刚开始就取消掉（实测撞到过）。
+  - **先等再回提示符**：`CancelSupport.runWithCancelSupport` 在 ESC 后最多等工作线程 3 秒（`CancelSupport.CANCEL_WAIT`）。等不到，就调 `Agent.abandonInterruptedRun()` 作废这一轮，并当场把历史收拾好。2026-10-06 实测过等不到的场景：单个 `web_fetch` 抓 HTTP/1.1 的慢网页，线程中断拉不出阻塞的 socket 读取，要等服务器返回才醒（最长 30 秒）；HTTP/2 的流等待可以被中断，几毫秒就退出了。等待结束后要调 `discardPendingInput()` 丢掉等待期间敲的按键，否则用户连按的 ESC 会把下一个任务刚开始就取消掉（实测撞到过）。
   - **作废的轮次写入一律丢弃**：`Agent` 给每一轮发编号，历史和账本的写入都经过 `appendDeliveryAndLedger` 核对编号；自动压缩先在副本上算，写回前也核对。TUI、微信取消时不等工作线程，靠下一轮 `run` 开始时补齐。`/clear`、`/resume` 会作废还挂着的那一轮，`/compact` 前先把它收拾干净。
 - `ConversationLedger` 写入前会摘掉线程的中断标志、写完再还回去：取消路径正是在已被中断的线程上补结果和标记的，`FileChannel` 遇到中断会抛 `ClosedByInterruptException`，这一条就丢了，`/resume` 之后第一次请求就 400。
-- `LineReader` 使用 `PaiCliCompleter` 做上下文补全：`/model` provider、`/mcp` 子命令与 server、`/skill` 子命令与 skill name、`/task` / `/browser` / `/snapshot` 子命令、`@image:` 本地路径、本地 `@path` 和 MCP resource `@server:uri` 引用都应从同一个 completer 出口维护。行首敲 `/` 时 `Main.configureSlashCommandHint()` 的 widget 会顺手调 `LIST_CHOICES` 直接列出命令（路径中间的 `/` 不触发）；裸 `/` 只列 28 个顶层命令、每个一行（`PaiCliCompleter.completeTopLevelCommands()`），全部 86 条带子命令的提示比一屏还高；顶层命令后再按 Tab 才列子命令。
+- `LineReader` 使用 `PaiCliCompleter` 做上下文补全：`/model` provider、`/mcp` 子命令与 server、`/skill` 子命令与 skill name、`/task` / `/browser` / `/snapshot` 子命令、`@image:` 本地路径、本地 `@path` 和 MCP resource `@server:uri` 引用都应从同一个 completer 出口维护。行首敲 `/` 时 `LineReaderSetup.configureSlashCommandHint()` 的 widget 会顺手调 `LIST_CHOICES` 直接列出命令（路径中间的 `/` 不触发）；裸 `/` 只列 28 个顶层命令、每个一行（`PaiCliCompleter.completeTopLevelCommands()`），全部 86 条带子命令的提示比一屏还高；顶层命令后再按 Tab 才列子命令。
 - 普通用户输入进入 Agent 前会先展开 MCP resource mention，再由 `LocalPathMentionExpander` 展开本地 `@path`：文件会内联为 `<file>` 块，目录会内联为 `<directory>` 列表；绝对路径或符号链接逃逸项目根时保持原文不展开。
 - `LineReader` 使用 `PaiCliHistory` 持久化输入历史到 `~/.paicli/history/input.history`；如果 `paicli.history.file` / `PAICLI_HISTORY_FILE` 指向目录，也会自动使用该目录下的 `input.history`，避免把目录当文件读；默认忽略空白、重复、明显密钥/Bearer、base64 图片和超长输入，用户可用 `/history clear` 清空本机输入历史。
 - 启动期会加载 `~/.paicli/PAI.md`、项目根 `PAI.md`、项目根 `.paicli/PAI.md`、`PAI.local.md`、`.paicli/PAI.local.md`，按此顺序注入 Project Context；`@relative/path.md` 可导入项目根内文件，总注入内容有字符预算，避免项目记忆变成 token 噪音。
@@ -211,7 +212,7 @@ src/main/java/com/paicli/
 - 只有一道压缩：`ConversationHistoryCompactor` 压 `conversationHistory`（真正发给 LLM 的消息）。短期记忆「记事本」及其 `ContextCompressor` 已于 2026-09-07 删除：它与 conversationHistory 并行维护、模型看不见，压它不减少任何 input token，却要花真实 LLM 调用
 - 侧仓快照（`SideGitManager`）撞上 `LockFailedException` 时自动清理残留锁并**只重试一次**。硬杀留锁是必然会再发生的：任务执行中 Ctrl+C 走 SIGINT，`paicli-terminal-restore` shutdown hook 只恢复终端属性，管不到 JGit 的锁；不自动恢复的话一次意外中断会让之后每一轮快照都失败（实际发生过，挂了 9 天）。删锁有三道闸，缺一不可：**必须在 `config.snapshotsRoot()` 之内**（用户项目里的 `.git/index.lock` 可能正被他的 IDE 持有，删掉直接破坏用户工作）、**年龄超过 5 分钟**（同机开两个 PaiCLI 是正常用法，不能抢活锁）、**必须是普通文件**。两个反直觉点：`LockFailedException.getFile()` 返回的是**被锁的文件**（`index`）不是锁本身（`index.lock`），直接拿去删会删掉 git 索引；路径比较必须 `toRealPath()` 不能只 `normalize()`，macOS 上 `/var`、`/tmp` 是指向 `/private/…` 的符号链接，否则该清的锁会被当成「根目录之外」放过。
 - 快照失败信息走 `SnapshotService.describeFailure()` 沿 cause 链拼，不要只打 `e.getMessage()`。JGit 的 `JGitInternalException` message 是固定文案「Exception caught during execution of add command」，真正的原因（连解决办法都写在 message 里）全在 cause 里——只打最外层的代价就是那 9 天没人查得出来。
-- 压缩的最后一步是原地替换 `conversationHistory`，必须走 `replaceInPlace()`：先备份再 `clear()` + `addAll()`，失败时逐条回滚并原样抛出。裸写 `clear()` 后跟 `addAll()` 有一个短但真实的窗口，中间抛任何 Throwable（现实来源是 `addAll` 分配数组时 OOM）就把这个**长生命周期**字段留在空列表上——进程还活着，下一轮 run 从「只有一条 system prompt」重开，整段对话静默蒸发。捕获 `Throwable` 而不是 `Exception`，因为 OOM 是 Error，调用点的 `catch (Exception)` 接不住。回滚后不要吞：上层 `Main.runWithCancelSupport` 的 `future.get()` 会把 Error 裹进 `ExecutionException` 转成一条「执行失败」，会话继续而历史完整，比带着没压过的历史继续调 LLM 干净。
+- 压缩的最后一步是原地替换 `conversationHistory`，必须走 `replaceInPlace()`：先备份再 `clear()` + `addAll()`，失败时逐条回滚并原样抛出。裸写 `clear()` 后跟 `addAll()` 有一个短但真实的窗口，中间抛任何 Throwable（现实来源是 `addAll` 分配数组时 OOM）就把这个**长生命周期**字段留在空列表上——进程还活着，下一轮 run 从「只有一条 system prompt」重开，整段对话静默蒸发。捕获 `Throwable` 而不是 `Exception`，因为 OOM 是 Error，调用点的 `catch (Exception)` 接不住。回滚后不要吞：上层 `CancelSupport.runWithCancelSupport` 的 `future.get()` 会把 Error 裹进 `ExecutionException` 转成一条「执行失败」，会话继续而历史完整，比带着没压过的历史继续调 LLM 干净。
 - **压缩绝不能碰 system 消息。** `ConversationHistoryCompactor` 的受保护前缀是开头**连续的全部** system 消息（不是只看 index 0），摘要区里若还夹着 system，原样提到摘要之前并打 warn。工具白名单、路径约束、审批规则都写在 system prompt 里，一旦被摘要就从「指令」降级成「对以前发生过什么的转述」，而且全程静默：`compact()` 照样返回 true，provider 收到没有 system 的请求也不报错。
 - 刷新 system prompt 一律走 `installSystemPrompt()`，不要写回裸 `set(0, …)`。裸 set 等于无条件断言 index 0 是 system；真被破坏时它会把 index 0 上的消息静默覆盖掉——最坏情况是刚压出来的那条摘要，表面上 system prompt「自己恢复了」，实际赔进去一整段上下文。现在的行为是位置对就替换、不对就插入并 warn，`AgentSystemPromptInvariantTest` 守这条。
 - 长期记忆的类型是 `user` / `feedback` / `project` / `reference`（对齐 Claude Code）。这四类是**写入质量的抓手**——回答「什么值得存」，不是检索用的分类。与 `scope`（project / global）部分重叠但不等价：USER 通常 global、PROJECT 通常 project，而 FEEDBACK / REFERENCE 两种 scope 都合理。老数据里的 `FACT` / `CONVERSATION` 等由 `MemoryType.parseOrDefault` 归到 `PROJECT`，**不能改回 `valueOf`**——解析失败会让老记忆在加载时被静默丢弃
@@ -307,13 +308,13 @@ src/main/java/com/paicli/
 
 ### 2. 改命令入口 → 联动
 
-`Main.java` + `CliCommandParser.java` + 测试 + `README.md` + `AGENTS.md`
+`CliCommandParser.java` + `InteractiveSession.handleCommand()` + `SlashCommandCatalog.slashCommandHints()` + 测试 + `README.md` + `AGENTS.md`；命令逻辑超过几行就放进对应的 `*Commands` 类
 
 未识别的 `/xxx` 在 CLI 层直接报"未知命令"，不回退给 Agent。
 
 ### 3. 改 Plan 审阅交互 → 联动
 
-`Main.java` + `PlanReviewInputParser.java` + 测试 + 手工验证
+`TerminalInput.createPlanReviewHandler()` + `PlanReviewInputParser.java` + 测试 + 手工验证
 
 ### 4. 改工具集 → 联动
 
@@ -379,12 +380,12 @@ src/main/java/com/paicli/
 
 ## 给新线程的导航
 
-1. 先看本文件 → 2. `README.md` → 3. `Main.java` → 4. 按任务进入对应模块
+1. 先看本文件 → 2. `README.md` → 3. `InteractiveSession.java` → 4. 按任务进入对应模块
 
 | 任务类型 | 先看 |
 |----------|------|
-| CLI 命令 | Main.java + CliCommandParser.java |
-| /plan 计划模式 | PlanModeRunner.java + Agent.java（`RunScope`）+ TurnToolPolicy.java（调用时拒绝白名单外的工具）+ Main.java（审阅按键） |
+| CLI 命令 | CliCommandParser.java + InteractiveSession.java + 对应的 *Commands.java |
+| /plan 计划模式 | PlanModeRunner.java + Agent.java（`RunScope`）+ TurnToolPolicy.java（调用时拒绝白名单外的工具）+ TerminalInput.java（审阅按键） |
 | 工具调用 | ToolRegistry.java + Agent.java |
 | 代码搜索 | ToolRegistry.java (`glob_files` / `grep_code` / `read_file`) |
 | 模型/API | llm/*Client.java + LlmClientFactory.java |

@@ -25,7 +25,7 @@ class MainHeadlessAgentTest {
         String oldHome = System.getProperty("user.home");
         System.setProperty("user.home", tempDir.toString());
         try {
-            Agent agent = Main.createHeadlessAgent(new StreamingStubClient(ANSWER));
+            Agent agent = ServeMode.createHeadlessAgent(new StreamingStubClient(ANSWER));
 
             assertEquals(ANSWER, agent.run("你是哪个模型？"));
         } finally {
