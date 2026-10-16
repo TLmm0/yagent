@@ -1,0 +1,51 @@
+; yagent 命令沙箱允许联网（PAICLI_SANDBOX_NETWORK=on）时追加的规则。
+;
+; 「系统网络服务」一段原样移植自 OpenAI Codex：
+;   https://github.com/openai/codex  codex-rs/sandboxing/src/seatbelt_network_policy.sbpl，
+;   以及 seatbelt.rs 里的 MACOS_SEATBELT_TLS_TRUST_POLICY（提交 696b4502dfaa，2026-08-21）
+; 原文版权归 OpenAI，按 Apache License 2.0 授权：https://www.apache.org/licenses/LICENSE-2.0
+; 本项目的改动：前面加上放行 TCP/UDP 的两行；unix socket 仍只放行 JVM attach 那一种，
+; 由 CommandSandbox 在本段之后重新收紧。
+
+(allow network-outbound (remote ip))
+(allow network-inbound (local ip))
+(allow network-bind (local ip))
+(allow system-socket (socket-domain AF_INET) (socket-domain AF_INET6))
+; macOS 的域名解析经 mDNSResponder 的 unix socket 完成，不放行它就只能走代理。
+(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
+
+; ===== 系统网络服务（移植自 Codex seatbelt_network_policy.sbpl）=====
+; when network access is enabled, these policies are added after those in seatbelt_base_policy.sbpl
+; proxy-specific allow rules are injected by codex-core based on environment.
+; Ref https://source.chromium.org/chromium/chromium/src/+/main:sandbox/policy/mac/network.sb;drc=f8f264d5e4e7509c913f4c60c2639d15905a07e4
+
+; allow only safe AF_SYSTEM sockets used for local platform services.
+(allow system-socket
+  (require-all
+    (socket-domain AF_SYSTEM)
+    (socket-protocol 2)
+  )
+)
+
+(allow mach-lookup
+    ; Used by platform helpers that resolve user directory locations.
+    (global-name "com.apple.bsd.dirhelper")
+    (global-name "com.apple.system.opendirectoryd.membership")
+
+    ; Communicate with the security server for TLS certificate information.
+    (global-name "com.apple.SecurityServer")
+    (global-name "com.apple.networkd")
+    (global-name "com.apple.ocspd")
+    (global-name "com.apple.trustd.agent")
+
+    ; Read network configuration.
+    (global-name "com.apple.SystemConfiguration.DNSConfiguration")
+    (global-name "com.apple.SystemConfiguration.configd")
+)
+
+(allow sysctl-read
+  (sysctl-name-regex #"^net.routetable")
+)
+
+; System libcurl needs this service for TLS（移植自 Codex MACOS_SEATBELT_TLS_TRUST_POLICY）
+(allow mach-lookup (global-name "com.apple.TrustEvaluationAgent"))
