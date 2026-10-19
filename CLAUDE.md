@@ -103,7 +103,7 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
 
 **`/plan` 不是第三条路径**（2026-10-13 起）：`agent/PlanModeRunner.java` 让同一个主 Agent 跑两次 run——规划阶段用 `Agent.RunScope(PLANNING_TOOLS, …)` 只能调只读工具，输出计划；用户在审阅里回车 / ESC / I 之后，执行阶段不限工具。两个阶段发给模型的工具列表一字不差，白名单外的调用由 `TurnToolPolicy.authorize()` 在执行前拒绝（`TOOL_OUT_OF_SCOPE`，原因写明是规划阶段的限制、只读命令也不行）。**别改回从定义里删工具**：工具定义排在提示词前缀最前面，2026-10-15 之前就是删定义，进入规划时整段历史按原价重算，批准执行换回全量时规划那几轮又算一遍。原来的 Plan-and-Execute（`PlanExecuteAgent` + `plan/` 包，规划器不带工具出 DAG）已删除：规划时看不到代码，又是第三份要同步的主循环，已经出现过漂移。规划说明在 `prompts/modes/plan.md`，随用户消息注入，不进 system prompt。规划阶段要先问需求时，回复最后单独一行写 `【待确认】`：这时不进审阅，入口保持计划模式，下一条输入交给 `PlanModeRunner.resume()` 接着只读规划（2026-10-15 起；之前对着一串问题也弹「按这份计划执行」）。标记的字符串在 `plan.md` 和 `PlanModeRunner.CLARIFICATION_MARKER` 两处，`PlanModeRunnerTest` 守着两边一致。
 
-两条路径共享 `ToolRegistry` / `MemoryManager` / `SnapshotService`。**不要给某一条路径造孤立能力**——新增工具或记忆行为要让两条路径都能用。并行工具执行统一走 `ToolRegistry.executeTools()`（默认最多 4 并发，结果保持原始顺序），不要在 Agent 里手写 for-loop。
+两条路径共享 `ToolRegistry` / `MemoryManager` / `SnapshotService`。**不要给某一条路径造孤立能力**——新增工具或记忆行为要让两条路径都能用。并行工具执行统一走 `ToolRegistry.executeTools()`（默认最多 4 并发，结果保持原始顺序），不要在 Agent 里手写 for-loop。真正的执行入口是带回调的双参数版本 `executeTools(list, onFinished)`，单参数版本是 `final`：测试替身要覆写双参数那个，否则 Agent 走带回调的路径时会被悄悄绕过。
 
 ### 关键文件锚点
 
@@ -224,7 +224,7 @@ Provider 相关的坑：
 - 启动顺序必须是 `Terminal → LineReader → Renderer`；inline 首屏通过 `InlineRenderer.installStartupScreen(...)` 挂到 `LineReader.CALLBACK_INIT`，不能在 `readLine` 前裸写 stdout，否则 logo 会被首次重绘滚出可视区。
 - `BottomStatusBar` 由 JLine `Status` 托管滚动区域，不要手写 `\n` / `moveUp` / `CLEAR_TO_EOS`，也不要在输入前把光标绝对定位到 dock 上方——屏幕没填满时（启动、`/clear` 后）会在首屏上方留出一大段空白，2026-10-12 刚删掉。
 - 行内折叠有阈值：`FoldPolicy` 默认超过 200 行才折，短代码块/单个工具调用直接铺开。`-Dpaicli.inline.fold.min.lines=N`（0 = 一律折叠，很大 = 从不折叠）。
-- live thinking 区只能清理自己刚打印的几行，不能用独立 `Display.update()` / `CLEAR_TO_EOS` 向上覆盖 transcript。
+- live thinking 区只能清理自己刚打印的几行，不能用独立 `Display.update()` / `CLEAR_TO_EOS` 向上覆盖 transcript。它也是工具执行期间（`Running web_search... 12s`）和自动压缩时的转圈；**显示期间往终端写东西必须走 `writeAboveActivity()`，交互式输出（审批、palette）前后 `suspendActivity()` / `resumeActivity()`**，否则下一次擦除会把刚写的内容抹掉。锁顺序 transcriptLock → 活动区 → out。
 - 状态栏 `ctx` = 仍会带入下一轮请求的上下文估算；`in/out/cache` = 最近一次任务的 LLM 调用统计。**两者语义不同，不要混用。**
 
 ### MCP

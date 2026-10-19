@@ -103,6 +103,23 @@ public interface Renderer extends AutoCloseable {
         endThinking();
     }
 
+    /**
+     * 工具执行期间的等待提示：转圈 + 已等秒数，label 写还在等哪些工具。
+     *
+     * <p>工具执行期间屏幕上原本没有任何动静，搜索 MCP 卡 60 秒时用户只能看到输出停了。
+     * 没有活动面板的渲染器忽略。期间工具自己的输出（子 Agent 过程、diff、审批框）照常显示，
+     * 渲染器负责让提示始终待在这些输出下面。</p>
+     */
+    default void beginToolWait(String label) {
+    }
+
+    /** 有工具跑完时更新 label，不重置已等秒数。 */
+    default void updateToolWait(String label) {
+    }
+
+    default void endToolWait() {
+    }
+
     /** 当前渲染器希望 LineReader 使用的左侧输入提示。 */
     default String inputPrompt() {
         return "> ";

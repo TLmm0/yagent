@@ -169,6 +169,17 @@ public final class TurnToolPolicy {
     public List<ToolExecutionResult> execute(ToolRegistry registry,
                                              List<ToolInvocation> invocations,
                                              ToolExposure exposure) {
+        return execute(registry, invocations, exposure, null);
+    }
+
+    /**
+     * 同 {@link #execute(ToolRegistry, List, ToolExposure)}，每个工具有结果时回调 {@code onFinished}：
+     * 被策略拒绝的当场回调，放行的在跑完那一刻回调（见 {@link ToolRegistry#executeTools(List, java.util.function.Consumer)}）。
+     */
+    public List<ToolExecutionResult> execute(ToolRegistry registry,
+                                             List<ToolInvocation> invocations,
+                                             ToolExposure exposure,
+                                             java.util.function.Consumer<ToolExecutionResult> onFinished) {
         Objects.requireNonNull(registry, "registry");
         if (invocations == null || invocations.isEmpty()) {
             return List.of();
@@ -185,7 +196,11 @@ public final class TurnToolPolicy {
                 allowed.add(invocation);
                 allowedIndexes.add(i);
             } else {
-                merged.set(i, blockedResult(invocation, decision));
+                ToolExecutionResult blocked = blockedResult(invocation, decision);
+                merged.set(i, blocked);
+                if (onFinished != null) {
+                    onFinished.accept(blocked);
+                }
             }
         }
 
@@ -194,7 +209,7 @@ public final class TurnToolPolicy {
                 acquireBrowserLease();
             }
             // 实际执行逻辑在这
-            List<ToolExecutionResult> executed = registry.executeTools(allowed);
+            List<ToolExecutionResult> executed = registry.executeTools(allowed, onFinished);
             int resultCount = executed == null ? 0 : executed.size();
             for (int i = 0; i < allowed.size(); i++) {
                 ToolExecutionResult result = i < resultCount

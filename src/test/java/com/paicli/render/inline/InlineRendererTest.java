@@ -45,6 +45,70 @@ class InlineRendererTest {
     }
 
     /**
+     * 工具等待期间经 transcript 写的输出（子 Agent 过程、工具结果摘要）都留在转圈上面，转圈收起后不留痕迹。
+     */
+    @Test
+    void toolWaitSpinnerStaysBelowTranscriptOutput() {
+        ByteArrayOutputStream sink = new ByteArrayOutputStream();
+        Terminal terminal = Mockito.mock(Terminal.class);
+        Mockito.when(terminal.getType()).thenReturn("xterm-256color");
+        Mockito.when(terminal.getSize()).thenReturn(new Size(120, 40));
+        Mockito.when(terminal.writer()).thenReturn(
+                new PrintWriter(new OutputStreamWriter(sink, StandardCharsets.UTF_8), true));
+        PrintStream out = new PrintStream(sink, true, StandardCharsets.UTF_8);
+
+        InlineRenderer renderer = new InlineRenderer(terminal, out);
+        try {
+            renderer.beginToolWait("Running spawn_agent");
+            renderer.stream().print("[explorer-1] ");
+            renderer.stream().println("list_dir src");
+            renderer.stream().println("[explorer-1] read_file Agent.java");
+
+            List<String> during = VirtualScreen.replay(sink.toString(StandardCharsets.UTF_8)).lines();
+            assertEquals("[explorer-1] list_dir src", during.get(0), during.toString());
+            assertEquals("[explorer-1] read_file Agent.java", during.get(1), during.toString());
+            assertTrue(during.get(2).contains("Running spawn_agent..."), during.toString());
+
+            renderer.endToolWait();
+            assertEquals(List.of("[explorer-1] list_dir src", "[explorer-1] read_file Agent.java"),
+                    VirtualScreen.replay(sink.toString(StandardCharsets.UTF_8)).lines());
+        } finally {
+            renderer.close();
+        }
+    }
+
+    /**
+     * 回到提示符时转圈必须已经收起：ESC 后这一轮被作废，卡住的工具线程没机会收起它，
+     * 否则它会一直在输入行上重画。
+     */
+    @Test
+    void returningToThePromptClearsAStaleSpinner() {
+        ByteArrayOutputStream sink = new ByteArrayOutputStream();
+        Terminal terminal = Mockito.mock(Terminal.class);
+        Mockito.when(terminal.getType()).thenReturn("xterm-256color");
+        Mockito.when(terminal.getSize()).thenReturn(new Size(120, 40));
+        Mockito.when(terminal.writer()).thenReturn(
+                new PrintWriter(new OutputStreamWriter(sink, StandardCharsets.UTF_8), true));
+        PrintStream out = new PrintStream(sink, true, StandardCharsets.UTF_8);
+
+        InlineRenderer renderer = new InlineRenderer(terminal, out);
+        try {
+            renderer.beginToolWait("Running web_fetch");
+            renderer.beforeInput();
+
+            String afterPrompt = sink.toString(StandardCharsets.UTF_8);
+            assertFalse(VirtualScreen.replay(afterPrompt).lines().stream()
+                    .anyMatch(line -> line.contains("Running web_fetch")), afterPrompt);
+            // 卡住的线程后来才跑完，不能把转圈重新画出来
+            renderer.updateToolWait("Running web_fetch");
+            assertFalse(VirtualScreen.replay(sink.toString(StandardCharsets.UTF_8)).lines().stream()
+                    .anyMatch(line -> line.contains("Running web_fetch")));
+        } finally {
+            renderer.close();
+        }
+    }
+
+    /**
      * 终端过小时自动关闭状态栏。
      * 窄小终端上状态栏会挤掉正文，不如不显示。
      */

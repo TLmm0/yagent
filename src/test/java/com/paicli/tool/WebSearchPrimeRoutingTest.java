@@ -9,6 +9,9 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -84,6 +87,97 @@ class WebSearchPrimeRoutingTest {
 
         assertEquals(1, received.size());
         assertTrue(text.contains("[fallback]") && text.contains("https://fallback.example"), text);
+    }
+
+    /**
+     * 2026-10-14 实测：搜索 MCP 间歇性不响应，每次都等满 MCP 的 60 秒才退回 provider，屏幕上整整一分钟没动静。
+     */
+    @Test
+    void stopsWaitingForAHangingSearchMcpAndFallsBack() throws Exception {
+        CountDownLatch released = new CountDownLatch(1);
+        ToolRegistry registry = new ToolRegistry();
+        register(registry, args -> {
+            try {
+                released.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return PRIME_RESULT;
+        });
+        registry.setSearchProvider(fallbackProvider());
+        System.setProperty(ToolRegistry.SEARCH_PRIME_TIMEOUT_PROPERTY, "1");
+        try {
+            long started = System.nanoTime();
+            String text = registry.webSearch("agent", 5);
+            long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+            assertTrue(text.contains("[fallback]"), text);
+            assertTrue(elapsedMillis < 5_000, "应在超时后立即退回 provider，实际等了 " + elapsedMillis + "ms");
+        } finally {
+            released.countDown();
+            System.clearProperty(ToolRegistry.SEARCH_PRIME_TIMEOUT_PROPERTY);
+        }
+    }
+
+    @Test
+    void skipsTheSearchMcpForAWhileAfterItFails() {
+        AtomicInteger calls = new AtomicInteger();
+        ToolRegistry registry = new ToolRegistry();
+        register(registry, args -> {
+            calls.incrementAndGet();
+            return "MCP error: quota exceeded";
+        });
+        registry.setSearchProvider(fallbackProvider());
+
+        String first = registry.webSearch("agent", 5);
+        String second = registry.webSearch("agent 2", 5);
+
+        assertEquals(1, calls.get(), "失败一次后冷却期内不该再先等它一轮");
+        assertTrue(first.contains("[fallback]") && second.contains("[fallback]"), first + "\n" + second);
+    }
+
+    @Test
+    void reRegisteringTheSearchMcpEndsTheCooldown() {
+        ToolRegistry registry = new ToolRegistry();
+        register(registry, args -> "MCP error: quota exceeded");
+        registry.setSearchProvider(fallbackProvider());
+        registry.webSearch("agent", 5);
+
+        // /mcp restart 会重新注册工具
+        register(registry, args -> PRIME_RESULT);
+        String text = registry.webSearch("agent", 5);
+
+        assertTrue(text.contains("智谱 Coding Plan"), text);
+    }
+
+    @Test
+    void retriesTheSearchMcpOnceTheCooldownIsOver() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        ToolRegistry registry = new ToolRegistry();
+        register(registry, args -> calls.incrementAndGet() == 1 ? "MCP error: quota exceeded" : PRIME_RESULT);
+        registry.setSearchProvider(fallbackProvider());
+        System.setProperty(ToolRegistry.SEARCH_PRIME_COOLDOWN_PROPERTY, "1");
+        try {
+            registry.webSearch("agent", 5);
+            Thread.sleep(1_200);
+            String text = registry.webSearch("agent", 5);
+
+            assertEquals(2, calls.get());
+            assertTrue(text.contains("智谱 Coding Plan"), text);
+        } finally {
+            System.clearProperty(ToolRegistry.SEARCH_PRIME_COOLDOWN_PROPERTY);
+        }
+    }
+
+    private static SearchProvider fallbackProvider() {
+        return new SearchProvider() {
+            public String name() { return "fallback"; }
+            public boolean isReady() { return true; }
+            public String unavailableHint() { return ""; }
+            public List<SearchResult> search(String query, int topK) {
+                return List.of(SearchResult.of(1, "兜底结果", "https://fallback.example", ""));
+            }
+        };
     }
 
     private static void register(ToolRegistry registry, java.util.function.Function<String, String> invoker) {

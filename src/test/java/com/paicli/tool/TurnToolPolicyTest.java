@@ -518,7 +518,8 @@ class TurnToolPolicyTest {
         private String browserResult = "browser";
 
         @Override
-        public List<ToolExecutionResult> executeTools(List<ToolInvocation> invocations) {
+        public List<ToolExecutionResult> executeTools(List<ToolInvocation> invocations,
+                                                      java.util.function.Consumer<ToolExecutionResult> onFinished) {
             executed.addAll(invocations);
             return invocations.stream()
                     .map(invocation -> new ToolExecutionResult(
@@ -546,7 +547,8 @@ class TurnToolPolicyTest {
         private final AtomicInteger peak = new AtomicInteger();
 
         @Override
-        public List<ToolExecutionResult> executeTools(List<ToolInvocation> invocations) {
+        public List<ToolExecutionResult> executeTools(List<ToolInvocation> invocations,
+                                                      java.util.function.Consumer<ToolExecutionResult> onFinished) {
             int now = active.incrementAndGet();
             peak.updateAndGet(previous -> Math.max(previous, now));
             try {

@@ -138,6 +138,21 @@ public class ToolRegistry {
     private static final ThreadLocal<Boolean> SANDBOX_ESCALATION_APPROVED = ThreadLocal.withInitial(() -> false);
     private final AuditLog auditLog = new AuditLog();
     private SearchProvider searchProvider;
+    /**
+     * web_search 里调智谱搜索 MCP 的等待上限。不用 MCP 通用的 60 秒：正常返回 2 秒左右，
+     * 2026-10-14 实测它会间歇性不响应，每次都要等满 60 秒才退回 provider，用户看到的是整整一分钟没有动静。
+     */
+    static final String SEARCH_PRIME_TIMEOUT_PROPERTY = "paicli.search.prime.timeout.seconds";
+    private static final long DEFAULT_SEARCH_PRIME_TIMEOUT_SECONDS = 15;
+    /**
+     * 智谱搜索 MCP 失败一次后，这么久之内的 web_search 直接走 provider，不再先等它一轮。
+     * 不做成整个会话都不再试：只订了 Coding Plan 的账户走 provider 是 1113 余额不足，
+     * MCP 一次偶发超时就让后面所有搜索都失败，代价比隔几分钟再试一次大得多。
+     */
+    static final String SEARCH_PRIME_COOLDOWN_PROPERTY = "paicli.search.prime.cooldown.seconds";
+    private static final long DEFAULT_SEARCH_PRIME_COOLDOWN_SECONDS = 300;
+    /** System.nanoTime() 时间点，在它之前跳过搜索 MCP；0 表示没在冷却。 */
+    private volatile long searchPrimeSkipUntilNanos;
     private WebFetcher webFetcher;
     private HtmlExtractor htmlExtractor;
     private NetworkPolicy networkPolicy;
@@ -1339,12 +1354,12 @@ public class ToolRegistry {
         // 配了智谱 Coding Plan 的搜索 MCP 就优先走它：额度算在套餐里，而内置的智谱搜索 API
         // 按次扣账户余额，只订了套餐的用户那条路一直是 1113 余额不足。走不通（报错、格式不对）才退回 provider。
         String searchPrimeTool = searchPrimeToolName();
-        if (searchPrimeTool != null) {
+        if (searchPrimeTool != null && !searchPrimeCoolingDown()) {
             ObjectNode args = mapper.createObjectNode();
             args.put("search_query", query.trim());
             // 不走 executeToolOutput：HitlToolRegistry 覆写了它，每次搜索都会弹 MCP 审批。
             // 这里参数是固定的只读搜索，和内置 web_search 本身一样不需要审批。
-            ToolOutput output = executeToolOutputUncapped(searchPrimeTool, args.toString());
+            ToolOutput output = callSearchPrime(searchPrimeTool, args.toString());
             List<SearchResult> results = output.successful()
                     ? WebSearchPrimeResults.parse(output.text())
                     : null;
@@ -1354,7 +1369,14 @@ public class ToolRegistry {
                 }
                 return searchResultOutput("智谱 Coding Plan", query, results);
             }
-            log.warn("web_search_prime unusable, falling back to search provider: {}",
+            if (CancellationContext.isCancelled() || Thread.currentThread().isInterrupted()) {
+                return ToolOutput.failure("用户取消了此次工具调用");
+            }
+            long cooldownSeconds = positiveSecondsProperty(
+                    SEARCH_PRIME_COOLDOWN_PROPERTY, DEFAULT_SEARCH_PRIME_COOLDOWN_SECONDS);
+            searchPrimeSkipUntilNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(cooldownSeconds);
+            log.warn("web_search_prime unusable, falling back to search provider and skipping it for {}s: {}",
+                    cooldownSeconds,
                     output.text() == null ? "" : output.text().lines().findFirst().orElse(""));
         }
         SearchProvider provider = searchProvider();
@@ -1380,12 +1402,79 @@ public class ToolRegistry {
         return ToolOutput.discovered(formatSearchResults(providerName, query, results), discoveredUrls);
     }
 
+    /**
+     * 执行一个工具并在它跑完的那一刻记日志、回调。按工具记耗时：并行一批里卡住的是哪一个，
+     * 以前日志只有「Executing N tool calls」和下一轮的请求，看不出来。
+     */
+    private ToolExecutionResult runInvocation(ToolInvocation invocation, Consumer<ToolExecutionResult> onFinished) {
+        long startedAt = System.nanoTime();
+        ToolOutput output = executeToolOutput(invocation.name(), invocation.argumentsJson());
+        ToolExecutionResult result = ToolExecutionResult.completed(invocation, output, elapsedMillis(startedAt));
+        log.info("Tool finished: {} elapsedMs={} successful={}",
+                invocation.name(), result.elapsedMillis(), result.successful());
+        if (onFinished != null) {
+            try {
+                onFinished.accept(result);
+            } catch (RuntimeException e) {
+                log.warn("Tool finished callback failed for {}", invocation.name(), e);
+            }
+        }
+        return result;
+    }
+
     private String searchPrimeToolName() {
         return mcpTools.keySet().stream()
                 .filter(WebSearchPrimeResults::isSearchPrimeTool)
                 .sorted()
                 .findFirst()
                 .orElse(null);
+    }
+
+    private boolean searchPrimeCoolingDown() {
+        long skipUntil = searchPrimeSkipUntilNanos;
+        return skipUntil != 0 && System.nanoTime() - skipUntil < 0;
+    }
+
+    /**
+     * 在独立线程里调搜索 MCP，最多等 {@value #SEARCH_PRIME_TIMEOUT_PROPERTY} 秒。
+     *
+     * <p>超时后不陪 MCP 等满它自己的 60 秒：那个线程是守护线程，留给它自己超时收场，结果丢弃，这里直接退回 provider。
+     * 每次新建线程而不用线程池：取消标记和模型上下文都是 InheritableThreadLocal，
+     * 池里复用的线程带着的是创建它那一轮的值。</p>
+     */
+    private ToolOutput callSearchPrime(String toolName, String argumentsJson) {
+        long timeoutSeconds = positiveSecondsProperty(
+                SEARCH_PRIME_TIMEOUT_PROPERTY, DEFAULT_SEARCH_PRIME_TIMEOUT_SECONDS);
+        FutureTask<ToolOutput> task = new FutureTask<>(() -> executeToolOutputUncapped(toolName, argumentsJson));
+        Thread thread = new Thread(task, "paicli-search-prime");
+        thread.setDaemon(true);
+        thread.start();
+        try {
+            return task.get(timeoutSeconds, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            task.cancel(true);
+            return ToolOutput.failure("搜索 MCP " + timeoutSeconds + " 秒内没有响应");
+        } catch (InterruptedException e) {
+            task.cancel(true);
+            Thread.currentThread().interrupt();
+            return ToolOutput.failure("用户取消了此次工具调用");
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            return ToolOutput.failure("搜索 MCP 调用失败: " + cause.getMessage());
+        }
+    }
+
+    private static long positiveSecondsProperty(String property, long defaultValue) {
+        String raw = System.getProperty(property);
+        if (raw == null || raw.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            long parsed = Long.parseLong(raw.trim());
+            return parsed > 0 ? parsed : defaultValue;
+        } catch (NumberFormatException e) {
+            return defaultValue;
+        }
     }
 
     private static boolean isHttpUrl(String value) {
@@ -1592,6 +1681,10 @@ public class ToolRegistry {
         String toolName = descriptor.namespacedName();
         McpRegisteredTool registered = new McpRegisteredTool(descriptor, invoker);
         mcpTools.put(toolName, registered);
+        if (WebSearchPrimeResults.isSearchPrimeTool(toolName)) {
+            // /mcp restart 之后重新注册：用户已经处理过它，不必等冷却结束才再试
+            searchPrimeSkipUntilNanos = 0;
+        }
         tools.put(toolName, new Tool(
                 toolName,
                 mcpDescription(descriptor),
@@ -1878,7 +1971,19 @@ public class ToolRegistry {
      * 含浏览器工具的批次按原顺序串行，避免同一浏览器会话内的页面状态互相覆盖；
      * 其余批次并行执行，超时后取消未完成任务，已完成工具不受影响。
      */
-    public List<ToolExecutionResult> executeTools(List<ToolInvocation> invocations) {
+    public final List<ToolExecutionResult> executeTools(List<ToolInvocation> invocations) {
+        return executeTools(invocations, null);
+    }
+
+    /**
+     * 同 {@link #executeTools(List)}，每个工具跑完时（不是整批结束时）回调 {@code onFinished}。
+     * 回调在执行工具的线程上发生，并行时会并发调用；超时被取消的工具不回调。
+     *
+     * <p>这是真正的执行入口，要替换执行行为（测试替身）就覆写这一个；单参数版本是 final，
+     * 免得覆写了它、Agent 走带回调的这条路时被悄悄绕过。</p>
+     */
+    public List<ToolExecutionResult> executeTools(List<ToolInvocation> invocations,
+                                                  Consumer<ToolExecutionResult> onFinished) {
         if (invocations == null || invocations.isEmpty()) {
             return List.of();
         }
@@ -1888,10 +1993,7 @@ public class ToolRegistry {
                     .toList();
         }
         if (invocations.size() == 1) {
-            ToolInvocation invocation = invocations.get(0);
-            long startedAt = System.nanoTime();
-            ToolOutput output = executeToolOutput(invocation.name(), invocation.argumentsJson());
-            return List.of(ToolExecutionResult.completed(invocation, output, elapsedMillis(startedAt)));
+            return List.of(runInvocation(invocations.get(0), onFinished));
         }
         // 两种情况按原顺序逐个执行：浏览器工具共用同一个页面状态；同一批里有两个以上写文件调用时，
         // 它们可能改的是同一个文件（模型常在一轮里对同一文件发多个 edit_file），并行时都基于旧内容修改，
@@ -1905,9 +2007,7 @@ public class ToolRegistry {
                     results.add(ToolExecutionResult.failed(invocation, "用户取消了此次工具调用"));
                     continue;
                 }
-                long startedAt = System.nanoTime();
-                ToolOutput output = executeToolOutput(invocation.name(), invocation.argumentsJson());
-                results.add(ToolExecutionResult.completed(invocation, output, elapsedMillis(startedAt)));
+                results.add(runInvocation(invocation, onFinished));
             }
             return results;
         }
@@ -1925,9 +2025,7 @@ public class ToolRegistry {
                         if (CancellationContext.isCancelled()) {
                             return ToolExecutionResult.failed(invocation, "用户取消了此次工具调用");
                         }
-                        long startedAt = System.nanoTime();
-                        ToolOutput output = executeToolOutput(invocation.name(), invocation.argumentsJson());
-                        return ToolExecutionResult.completed(invocation, output, elapsedMillis(startedAt));
+                        return runInvocation(invocation, onFinished);
                     })
                     .toList();
 

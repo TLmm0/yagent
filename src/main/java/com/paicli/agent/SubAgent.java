@@ -315,6 +315,11 @@ public class SubAgent {
                         ? filterAllowedTools(toolRegistry.getToolDefinitions())
                         : null;
                 TurnToolPolicy.ToolExposure toolExposure = activeToolPolicy.expose(toolDefinitions);
+                // 调用之前记一笔：LLM 卡住时日志里最后一行停在这里，才分得清是在等模型还是在等工具。
+                // 2026-10-14 一次子 Agent 无声卡了 3 分钟，日志只停在「executing 3 tool calls」，判断不了卡在哪。
+                log.info("[{}] calling LLM: iteration={}, messages={}, tools={}",
+                        name, budget.iteration(), conversationHistory.size(),
+                        toolExposure.definitions() == null ? 0 : toolExposure.definitions().size());
                 LlmClient.ChatResponse response = llmClient.chat(
                         conversationHistory,
                         toolExposure.definitions(),
@@ -438,6 +443,7 @@ public class SubAgent {
         out.println(AnsiStyle.section("⚠️ [" + name + "] 执行预算已触发，正在整理部分结果"));
 
         try {
+            log.info("[{}] calling LLM for partial result: messages={}", name, conversationHistory.size());
             LlmClient.ChatResponse response = llmClient.chat(
                     conversationHistory,
                     List.of(),

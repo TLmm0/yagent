@@ -216,9 +216,10 @@ class AgentInterruptTest {
     /** 执行工具时用户按了 ESC：先置取消，再交给真实实现，让它返回「用户取消了此次工具调用」。 */
     private static final class CancellingToolRegistry extends ToolRegistry {
         @Override
-        public List<ToolExecutionResult> executeTools(List<ToolInvocation> invocations) {
+        public List<ToolExecutionResult> executeTools(List<ToolInvocation> invocations,
+                                                      java.util.function.Consumer<ToolExecutionResult> onFinished) {
             CancellationContext.current().cancel();
-            return super.executeTools(invocations);
+            return super.executeTools(invocations, onFinished);
         }
     }
 
@@ -228,7 +229,8 @@ class AgentInterruptTest {
         private final CountDownLatch release = new CountDownLatch(1);
 
         @Override
-        public List<ToolExecutionResult> executeTools(List<ToolInvocation> invocations) {
+        public List<ToolExecutionResult> executeTools(List<ToolInvocation> invocations,
+                                                      java.util.function.Consumer<ToolExecutionResult> onFinished) {
             entered.countDown();
             boolean interrupted = false;
             while (true) {

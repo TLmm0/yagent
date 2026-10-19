@@ -67,7 +67,7 @@ DeepSeek 当前不发送图片输入：`supportsImageInput()` 返回 false，含
 
 各 provider：zhipu(`GLM_API_KEY` + 可选 `ZHIPU_SEARCH_ENGINE`) / serpapi(`SERPAPI_KEY`) / searxng(`SEARXNG_URL`)
 
-provider 之前还有两条 MCP 优先路：Step 3.7 Flash + `mcp__step_search__web_search`（结果是纯文本，不授信 URL）；注册了任意 `mcp__*__web_search_prime`（智谱 Coding Plan 搜索 MCP）时内置 `web_search` 优先走它，`WebSearchPrimeResults` 把它双重编码的 JSON 解析成 `SearchResult`，`link` 字段进 `discoveredUrls` 授信；模型直接调这个 MCP 时同样授信。MCP 报错或格式不对（解析返回 null）才退回 provider，确实没搜到（空数组）不退回。内置路径调用 MCP 时绕过 HITL（参数固定的只读搜索）。
+provider 之前还有两条 MCP 优先路：Step 3.7 Flash + `mcp__step_search__web_search`（结果是纯文本，不授信 URL）；注册了任意 `mcp__*__web_search_prime`（智谱 Coding Plan 搜索 MCP）时内置 `web_search` 优先走它，`WebSearchPrimeResults` 把它双重编码的 JSON 解析成 `SearchResult`，`link` 字段进 `discoveredUrls` 授信；模型直接调这个 MCP 时同样授信。MCP 报错、格式不对（解析返回 null）或 15 秒内没响应才退回 provider，确实没搜到（空数组）不退回。退回之后 5 分钟内的 `web_search` 直接走 provider，不再先等它一轮；`/mcp restart` 重新注册这个工具时冷却立即结束（2026-10-18 起：之前它间歇性不响应时每次都要等满 MCP 的 60 秒，屏幕上整整一分钟没动静）。等待上限和冷却时长分别是 `-Dpaicli.search.prime.timeout.seconds` / `-Dpaicli.search.prime.cooldown.seconds`。**冷却别改成整个会话不再试**：只订了 Coding Plan 的账户走 provider 是 1113 余额不足，一次偶发超时就会让之后所有搜索失败。模型直接调这个 MCP 工具时不受这两条约束，仍是 MCP 通用的 60 秒。内置路径调用 MCP 时绕过 HITL（参数固定的只读搜索）。
 
 ### Web Fetch Security (NetworkPolicy)
 

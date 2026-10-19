@@ -109,6 +109,21 @@ public class WechatTerminalRenderer implements Renderer {
     }
 
     @Override
+    public void beginToolWait(String label) {
+        delegate.beginToolWait(label);
+    }
+
+    @Override
+    public void updateToolWait(String label) {
+        delegate.updateToolWait(label);
+    }
+
+    @Override
+    public void endToolWait() {
+        delegate.endToolWait();
+    }
+
+    @Override
     public String inputPrompt() {
         return delegate.inputPrompt();
     }

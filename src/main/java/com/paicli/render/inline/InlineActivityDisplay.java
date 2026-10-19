@@ -21,6 +21,10 @@ import java.util.concurrent.TimeUnit;
  * It intentionally avoids {@code Display.update(...)} because an independent
  * JLine Display does not share layout ownership with the transcript and status
  * renderer; once scrollback moves, Display can clear from the wrong origin.
+ *
+ * <p>正因为只擦自己打印的那几行，区域显示期间别处往终端写东西必须走 {@link #writeAbove}：
+ * 先擦掉区域、写完再在新输出下面重画。直接写的话，下一次擦除会从错的位置往上清，把刚写的内容抹掉。
+ * 思考期间没有别的输出，这条以前不需要；工具等待期间子 Agent 过程、diff、审批框都会往屏幕写。
  */
 final class InlineActivityDisplay implements AutoCloseable {
 
@@ -45,6 +49,8 @@ final class InlineActivityDisplay implements AutoCloseable {
     private long startedNanos;
     private int frame;
     private int renderedRows;
+    /** 大于 0 时不画也不重画：审批框这类交互式输出占着光标，转圈不能插进去。 */
+    private int suspendDepth;
 
     InlineActivityDisplay(Terminal terminal, PrintStream renderLock) {
         this(terminal, renderLock, null);
@@ -138,6 +144,51 @@ final class InlineActivityDisplay implements AutoCloseable {
         renderLocked();
     }
 
+    /** 只换 label，不重置已等秒数和转圈帧。没在显示时什么都不做。 */
+    synchronized void updateLabel(String label) {
+        if (closed || !active || label == null || label.isBlank()) {
+            return;
+        }
+        this.label = label.trim();
+        renderLocked();
+    }
+
+    /**
+     * 区域显示期间往终端写东西走这里：擦掉区域 → 写 → 在新输出下面重画。
+     * 区域没在显示时直接写。调用方持有的锁只能是 transcript 锁（顺序：transcript 锁 → 本对象 → 输出流）。
+     */
+    void writeAbove(Runnable output) {
+        synchronized (this) {
+            if (!active || closed) {
+                output.run();
+                return;
+            }
+            synchronized (renderLock) {
+                PrintWriter writer = terminalWriter();
+                clearRenderedArea(writer);
+                writer.flush();
+                terminal.flush();
+                output.run();
+                renderLocked();
+            }
+        }
+    }
+
+    /** 交互式输出（审批框、palette）开始前调用：擦掉区域，暂停重画，直到对应的 {@link #resume()}。 */
+    synchronized void suspend() {
+        suspendDepth++;
+        clearLocked();
+    }
+
+    synchronized void resume() {
+        if (suspendDepth > 0) {
+            suspendDepth--;
+        }
+        if (suspendDepth == 0 && active && !closed) {
+            renderLocked();
+        }
+    }
+
     synchronized void appendThinking(String delta) {
         if (closed || delta == null || delta.isEmpty()) {
             return;
@@ -201,7 +252,7 @@ final class InlineActivityDisplay implements AutoCloseable {
     }
 
     private void renderLocked() {
-        if (!active || closed) {
+        if (!active || closed || suspendDepth > 0) {
             return;
         }
         synchronized (renderLock) {

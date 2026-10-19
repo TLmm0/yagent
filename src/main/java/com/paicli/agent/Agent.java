@@ -680,11 +680,24 @@ public class Agent {
         int trigger = memoryManager.getContextProfile().compressionTriggerTokens();
         int beforeMessages = conversationHistory.size();
         long beforeTokens = estimateCurrentContextTokens();
+        // 和压缩器自己的判断用同一个估算：没超阈值时它什么都不做，这里也就不闪一下转圈
+        boolean overTrigger = com.paicli.memory.TokenBudget.estimateMessagesTokens(conversationHistory) >= trigger;
         try {
+            if (overTrigger) {
+                // 生成摘要要调一次模型，可能要等几十秒；以前这段时间屏幕上没有任何动静
+                renderer().beginThinking("Compacting context");
+            }
             // 在副本上压：生成摘要要调一次模型，取消后线程可能卡在这次调用里，
             // 醒来再整份写回就会覆盖掉下一轮的历史。写回前按编号核对，这一轮已作废就丢弃。
             List<LlmClient.Message> working = new ArrayList<>(conversationHistory);
-            ConversationHistoryCompactor.Outcome outcome = historyCompactor.compactWhenNeeded(working, trigger);
+            ConversationHistoryCompactor.Outcome outcome;
+            try {
+                outcome = historyCompactor.compactWhenNeeded(working, trigger);
+            } finally {
+                if (overTrigger) {
+                    renderer().endThinking();
+                }
+            }
             if (outcome.changed() && replaceHistoryIfCurrent(working)) {
                 recordCompaction("automatic", beforeMessages, beforeTokens);
                 renderer().stream().println("📦 上下文接近窗口上限，" + outcome.describe() + "。");
@@ -1038,7 +1051,10 @@ public class Agent {
             log.info("Executing {} tool calls in parallel (iteration={})", invocations.size(), iteration);
         }
         // 实际就这一行执行
-        List<ToolExecutionResult> results = turnToolPolicy.execute(toolRegistry, invocations, toolExposure);
+        List<ToolExecutionResult> results;
+        try (ToolWaitIndicator waiting = ToolWaitIndicator.start(renderer(), invocations)) {
+            results = turnToolPolicy.execute(toolRegistry, invocations, toolExposure, waiting::finished);
+        }
         for (ToolExecutionResult result : results) {
             log.debug("Tool result preview [{}]: {}", result.name(), preview(result.result(), 300));
             emitToolResultSummary(result);

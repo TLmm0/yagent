@@ -181,7 +181,8 @@ class AgentWebSearchDecisionTest {
         }
 
         @Override
-        public List<ToolExecutionResult> executeTools(List<ToolInvocation> invocations) {
+        public List<ToolExecutionResult> executeTools(List<ToolInvocation> invocations,
+                                                      java.util.function.Consumer<ToolExecutionResult> onFinished) {
             executedInvocations.addAll(invocations);
             if (stubWebSearchResult != null
                     && invocations.size() == 1
@@ -196,7 +197,7 @@ class AgentWebSearchDecisionTest {
                         false,
                         List.of()));
             }
-            return super.executeTools(invocations);
+            return super.executeTools(invocations, onFinished);
         }
     }
 

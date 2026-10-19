@@ -11,7 +11,9 @@ import java.io.OutputStreamWriter;
 import java.io.PrintStream;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -92,6 +94,77 @@ class InlineActivityDisplayTest {
         String output = terminalSink.toString(StandardCharsets.UTF_8);
         assertFalse(output.contains("yagent"),
                 "idle activity display must not paint when status updates: " + output);
+    }
+
+    /**
+     * 转圈显示期间别处写的输出留在它上面，转圈始终在最下面；收起后不留痕迹。
+     * 以前活动区只在思考时用，那时没有别的输出；工具等待期间子 Agent 过程、diff 都会写屏，
+     * 不先擦再重画的话，下一次擦除会从错的位置往上清，把刚写的内容抹掉。
+     */
+    @Test
+    void outputWrittenAboveTheSpinnerSurvivesAndTheSpinnerStaysBelow() {
+        ByteArrayOutputStream sink = new ByteArrayOutputStream();
+        Terminal terminal = mockAnsiTerminal(sink);
+        PrintStream out = new PrintStream(sink, true, StandardCharsets.UTF_8);
+
+        try (InlineActivityDisplay display = new InlineActivityDisplay(terminal, out)) {
+            out.print("before\n");
+            display.begin("Running spawn_agent");
+            display.writeAbove(() -> out.print("[explorer-1] list_dir src\n"));
+            display.writeAbove(() -> out.print("[explorer-1] grep_code Agent\n"));
+
+            List<String> during = VirtualScreen.replay(sink.toString(StandardCharsets.UTF_8)).lines();
+            assertEquals("before", during.get(0), during.toString());
+            assertEquals("[explorer-1] list_dir src", during.get(1), during.toString());
+            assertEquals("[explorer-1] grep_code Agent", during.get(2), during.toString());
+            assertEquals(4, during.size(), during.toString());
+            assertTrue(during.get(3).contains("Running spawn_agent... (esc to cancel, "), during.toString());
+
+            display.end();
+        }
+
+        List<String> after = VirtualScreen.replay(sink.toString(StandardCharsets.UTF_8)).lines();
+        assertEquals(List.of("before", "[explorer-1] list_dir src", "[explorer-1] grep_code Agent"), after);
+    }
+
+    /** 审批框这类交互式输出期间转圈让开，结束后在它下面接着转。 */
+    @Test
+    void suspendedSpinnerStaysHiddenUntilResumed() {
+        ByteArrayOutputStream sink = new ByteArrayOutputStream();
+        Terminal terminal = mockAnsiTerminal(sink);
+        PrintStream out = new PrintStream(sink, true, StandardCharsets.UTF_8);
+
+        try (InlineActivityDisplay display = new InlineActivityDisplay(terminal, out)) {
+            display.begin("Running write_file");
+            display.suspend();
+            display.updateLabel("Running write_file");
+            out.print("? 允许写入 a.txt [y/n] y\n");
+
+            List<String> whilePrompting = VirtualScreen.replay(sink.toString(StandardCharsets.UTF_8)).lines();
+            assertEquals(List.of("? 允许写入 a.txt [y/n] y"), whilePrompting);
+
+            display.resume();
+            List<String> resumed = VirtualScreen.replay(sink.toString(StandardCharsets.UTF_8)).lines();
+            assertEquals(2, resumed.size(), resumed.toString());
+            assertTrue(resumed.get(1).contains("Running write_file..."), resumed.toString());
+        }
+    }
+
+    /** 跑完一个工具只换 label，不重开计时，屏幕上仍然只有一行转圈。 */
+    @Test
+    void updateLabelRewritesTheSpinnerInPlace() {
+        ByteArrayOutputStream sink = new ByteArrayOutputStream();
+        Terminal terminal = mockAnsiTerminal(sink);
+        PrintStream out = new PrintStream(sink, true, StandardCharsets.UTF_8);
+
+        try (InlineActivityDisplay display = new InlineActivityDisplay(terminal, out)) {
+            display.begin("Running web_search ×2, web_fetch");
+            display.updateLabel("Running web_search");
+
+            List<String> lines = VirtualScreen.replay(sink.toString(StandardCharsets.UTF_8)).lines();
+            assertEquals(1, lines.size(), lines.toString());
+            assertTrue(lines.get(0).contains("Running web_search... (esc to cancel, "), lines.toString());
+        }
     }
 
     private static Terminal mockAnsiTerminal(ByteArrayOutputStream sink) {

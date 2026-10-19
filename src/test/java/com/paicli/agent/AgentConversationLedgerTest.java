@@ -147,7 +147,8 @@ class AgentConversationLedgerTest {
 
     private static final class StubToolRegistry extends ToolRegistry {
         @Override
-        public List<ToolExecutionResult> executeTools(List<ToolInvocation> invocations) {
+        public List<ToolExecutionResult> executeTools(List<ToolInvocation> invocations,
+                                                      java.util.function.Consumer<ToolExecutionResult> onFinished) {
             ToolInvocation invocation = invocations.get(0);
             return List.of(new ToolExecutionResult(
                     invocation.id(),

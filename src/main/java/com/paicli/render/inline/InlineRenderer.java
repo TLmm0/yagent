@@ -102,6 +102,11 @@ public final class InlineRenderer implements Renderer {
 
     @Override
     public void beforeInput() {
+        if (activityDisplay != null) {
+            // 回到提示符时活动区必须已经收起。ESC 后等不到工作线程退出、这一轮被作废时，
+            // 卡住的线程没机会调 end，转圈会一直在用户的输入行上重画。
+            activityDisplay.end();
+        }
         if (statusBar != null) {
             statusBar.prepareInputLine();
             statusBar.flushNow();
@@ -171,6 +176,27 @@ public final class InlineRenderer implements Renderer {
 
     @Override
     public void endThinking() {
+        if (activityDisplay != null) {
+            activityDisplay.end();
+        }
+    }
+
+    @Override
+    public void beginToolWait(String label) {
+        if (activityDisplay != null && !closed) {
+            activityDisplay.begin(label);
+        }
+    }
+
+    @Override
+    public void updateToolWait(String label) {
+        if (activityDisplay != null && !closed) {
+            activityDisplay.updateLabel(label);
+        }
+    }
+
+    @Override
+    public void endToolWait() {
         if (activityDisplay != null) {
             activityDisplay.end();
         }
@@ -293,13 +319,13 @@ public final class InlineRenderer implements Renderer {
         synchronized (transcriptLock) {
             transcript.add(entry);
             renderedRows += estimateRows(rendered);
-            emit(rendered);
+            writeAboveActivity(() -> emit(rendered));
         }
     }
 
     @Override
     public void appendDiff(String filePath, String before, String after) {
-        new InlineDiffRenderer(out).render(filePath, before, after);
+        writeAboveActivity(() -> new InlineDiffRenderer(out).render(filePath, before, after));
     }
 
     @Override
@@ -317,7 +343,12 @@ public final class InlineRenderer implements Renderer {
         if (terminal == null) {
             return fallback.promptApproval(request);
         }
-        return new InlineApprovalPrompter(out, terminal).prompt(request);
+        suspendActivity();
+        try {
+            return new InlineApprovalPrompter(out, terminal).prompt(request);
+        } finally {
+            resumeActivity();
+        }
     }
 
     @Override
@@ -325,7 +356,36 @@ public final class InlineRenderer implements Renderer {
         if (terminal == null) {
             return fallback.openPalette(title, items);
         }
-        return new SlashPalette(out, terminal).open(title, items);
+        suspendActivity();
+        try {
+            return new SlashPalette(out, terminal).open(title, items);
+        } finally {
+            resumeActivity();
+        }
+    }
+
+    /**
+     * 活动区（思考 / 工具等待的转圈）显示期间往终端写东西都要走这里，见 {@link InlineActivityDisplay#writeAbove}。
+     * 持有 transcriptLock 时调用是允许的，反过来不行：锁顺序固定为 transcriptLock → 活动区 → out。
+     */
+    private void writeAboveActivity(Runnable output) {
+        if (activityDisplay == null) {
+            output.run();
+            return;
+        }
+        activityDisplay.writeAbove(output);
+    }
+
+    private void suspendActivity() {
+        if (activityDisplay != null) {
+            activityDisplay.suspend();
+        }
+    }
+
+    private void resumeActivity() {
+        if (activityDisplay != null) {
+            activityDisplay.resume();
+        }
     }
 
     /** 测试可见：当前实例是否启动了 status bar。 */
@@ -371,7 +431,12 @@ public final class InlineRenderer implements Renderer {
                         delegate.write(b, off, len);
                         return;
                     }
-                    feedWithCodeBlockDetection(text);
+                    if (text.indexOf('\n') < 0) {
+                        // 不成行的片段只进缓冲、不写终端，不必擦活动区
+                        feedWithCodeBlockDetection(text);
+                        return;
+                    }
+                    writeAboveActivity(() -> feedWithCodeBlockDetection(text));
                 }
             }
 
