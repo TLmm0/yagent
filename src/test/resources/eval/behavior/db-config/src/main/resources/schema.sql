@@ -1,0 +1,6 @@
+CREATE TABLE orders (
+  id BIGINT PRIMARY KEY,
+  user_id BIGINT NOT NULL,
+  amount DECIMAL(10,2) NOT NULL,
+  created_at DATETIME NOT NULL
+);

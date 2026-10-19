@@ -37,3 +37,7 @@ docs/architecture/paicli-memory.*
 
 # 个人面试准备笔记，不进公开仓库
 docs/interview-preparation-notes-*.md
+
+# 评测 fixture 是题目本身：数文件、数目录的题里有 .log 和 thumbs.db，被上面的规则吞掉，clone 下来答案键就对不上
+!src/test/resources/eval/**/*.log
+!src/test/resources/eval/**/[Tt]humbs.db

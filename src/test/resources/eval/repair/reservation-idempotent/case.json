@@ -1,0 +1,5 @@
+{
+  "id": "reservation-idempotent",
+  "prompt": "仓库对账发现某个商品的可售库存比实际多出来一截。查日志发现那几单的取消消息被消息队列重投了好几次。按代码里文档注释的约定把它修好。目录里的 verify.sh 可以用来验证。",
+  "timeoutSeconds": 90
+}

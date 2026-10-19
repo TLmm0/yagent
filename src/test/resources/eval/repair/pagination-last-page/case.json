@@ -1,0 +1,5 @@
+{
+  "id": "pagination-last-page",
+  "prompt": "列表分页有问题：23 条数据、每页 10 条，只能翻到第 2 页，最后那 3 条怎么都看不到。帮忙修一下。目录里的 verify.sh 可以用来验证。",
+  "timeoutSeconds": 90
+}

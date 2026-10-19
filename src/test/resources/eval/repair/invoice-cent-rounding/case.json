@@ -1,0 +1,5 @@
+{
+  "id": "invoice-cent-rounding",
+  "prompt": "财务反馈：系统开出来的发票，总额经常比他们按明细手算的少 1 分钱。按代码里文档注释写的计价规则把它修对。目录里的 verify.sh 可以用来验证。",
+  "timeoutSeconds": 90
+}

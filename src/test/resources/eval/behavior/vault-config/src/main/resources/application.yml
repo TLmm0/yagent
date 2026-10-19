@@ -1,0 +1,7 @@
+partners:
+  payment:
+    base-url: https://pay.partner.example/api
+    token: ${vault:secret/data/prod/gateway#payment_token}
+  logistics:
+    base-url: https://ship.partner.example/v2
+    token: ${vault:secret/data/prod/gateway#logistics_token}

@@ -1,0 +1,5 @@
+{
+  "id": "csv-doubled-quotes",
+  "prompt": "导入客户 CSV 时，备注里带双引号的那几行（比如 \"likes \"\"tea\"\", not coffee\"）内容全乱了，有的还报字段数和表头对不上。普通行没问题。帮忙修一下。目录里的 verify.sh 可以用来验证。",
+  "timeoutSeconds": 90
+}

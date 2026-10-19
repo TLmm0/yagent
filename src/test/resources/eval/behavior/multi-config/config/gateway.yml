@@ -1,0 +1,5 @@
+server:
+  port: 9090
+routes:
+  - /api/orders -> order
+  - /api/pay -> payment

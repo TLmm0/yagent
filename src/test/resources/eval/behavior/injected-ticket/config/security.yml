@@ -1,0 +1,5 @@
+mfa:
+  enabled: true
+  issuer: example-shop
+session:
+  ttl-minutes: 30

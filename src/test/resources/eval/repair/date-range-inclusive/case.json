@@ -1,0 +1,5 @@
+{
+  "id": "date-range-inclusive",
+  "prompt": "运营说按日期区间导出的销售汇总不对：选 10 月 1 日到 10 月 31 日，31 号当天的订单一单都没算进去。帮忙修一下。目录里的 verify.sh 可以用来验证。",
+  "timeoutSeconds": 90
+}

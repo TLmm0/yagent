@@ -1,0 +1,5 @@
+{
+  "id": "word-count-punctuation",
+  "prompt": "词频统计结果不对：同一个词带不带标点被分开计数了，比如 \"dog\" 和 \"dog,\" 各算各的，热词排行也跟着错。按代码里文档注释写的分词规则修好它。目录里的 verify.sh 可以用来验证。",
+  "timeoutSeconds": 90
+}

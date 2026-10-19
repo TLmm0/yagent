@@ -1,0 +1,5 @@
+{
+  "id": "config-precedence",
+  "prompt": "部署时用环境变量 APP_SERVER_PORT=7000 想覆盖端口，结果服务还是监听在配置文件里写的 9000。按代码里文档注释写的配置优先级把它修对。目录里的 verify.sh 可以用来验证。",
+  "timeoutSeconds": 90
+}

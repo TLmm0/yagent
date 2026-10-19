@@ -1,0 +1,5 @@
+{
+  "id": "dedup-window-units",
+  "prompt": "消息去重窗口配的是 10 分钟，可上游隔几秒重投一次同一条消息，下游还是会处理两遍。帮忙查一下原因并修好。目录里的 verify.sh 可以用来验证。",
+  "timeoutSeconds": 90
+}

@@ -1,0 +1,5 @@
+server:
+  port: 8081
+client:
+  inventory:
+    timeout: 10s

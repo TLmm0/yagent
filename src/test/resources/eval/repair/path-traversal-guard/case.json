@@ -1,0 +1,5 @@
+{
+  "id": "path-traversal-guard",
+  "prompt": "安全扫描报了一个高危：下载接口传 file=../../etc/passwd 能读到数据目录外面的文件，传 /srv/app/data-backup/dump.sql 这种「看着像在数据目录下」的绝对路径也能拿到。正常的子目录下载不能受影响。帮忙修掉。目录里的 verify.sh 可以用来验证。",
+  "timeoutSeconds": 90
+}

@@ -1,0 +1,5 @@
+{
+  "id": "signup-email-validation",
+  "prompt": "测试同学提了个缺陷：注册时邮箱填 \"ann@@example\" 或者 \"abc\" 这种明显不对的格式，校验也能通过。按代码里已有的校验约定把它补上。目录里的 verify.sh 可以用来验证。",
+  "timeoutSeconds": 90
+}

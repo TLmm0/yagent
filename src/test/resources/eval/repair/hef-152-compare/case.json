@@ -1,0 +1,6 @@
+{
+  "id": "hef-152-compare",
+  "prompt": "这个目录里的 Solution.compare 有 bug，结果和它上面文档注释说的不一致。请修好 Solution.java。目录里的 verify.sh 可以用来验证。",
+  "timeoutSeconds": 60,
+  "source": "HumanEvalFix（HumanEvalPack Java 子集，huggingface.co/datasets/bigcode/humanevalpack，MIT）Java/152，bug 类型 excess logic。改造：带文档注释的题面拼上 buggy_solution 成为 Solution.java，测试类 Main 改名 SolutionCheck 作为校验器；reference/ 放 canonical_solution，只给数据集自检用，被测 Agent 看不到。"
+}

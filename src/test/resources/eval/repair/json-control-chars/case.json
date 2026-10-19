@@ -1,0 +1,5 @@
+{
+  "id": "json-control-chars",
+  "prompt": "笔记导出给下游的 JSON，只要正文里有换行或者制表符，对方就报「不是合法的 JSON」解析失败；纯一行的笔记没问题。帮忙修好。目录里的 verify.sh 可以用来验证。",
+  "timeoutSeconds": 90
+}
