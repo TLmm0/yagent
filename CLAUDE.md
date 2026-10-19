@@ -212,6 +212,8 @@ Provider 相关的坑：
 
 `prompt/PromptAssembler.java` 按 `PromptMode` 组装。内置 prompt 在 `src/main/resources/prompts/`（`base.md` + `modes/` + `approvals/` + `context/` + `personalities/`），支持 `~/.paicli/prompts/` 和 `.paicli/prompts/` 覆盖。
 
+编码工作方式（先读再改、改完验证、git 克制等）在 `modes/agent.md` 的 `## Working Style`，不在 `base.md`：`base.md` 也会拼进只读子 Agent 的提示词，它改不了文件。`base.md` 不逐个列工具（2026-10-19 删掉：工具定义随请求单独发送，列表还漏了 `load_skill` 和浏览器工具）。Runtime Context 的环境信息（操作系统、项目根、git、模型）来自 `EnvironmentInfo`，**git 状态只在进程里取一次**——system prompt 每次 run 都重建、排在缓存前缀最前面，别改成每轮重取。
+
 `prompt/ProjectMemoryLoader.java` 启动时按序注入 `~/.paicli/PAI.md` → 项目根 `PAI.md` → `.paicli/PAI.md` → `PAI.local.md` → `.paicli/PAI.local.md`，有字符预算上限。
 
 ### 渲染层（改交互前必读）

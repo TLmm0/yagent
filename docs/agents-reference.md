@@ -244,7 +244,8 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 ### Prompt Layering (Phase 19)
 
 - 组装顺序：base → personality → mode → approval → runtime_context → project_context → skills → context_mgmt → handoff
-- runtime_context 每轮注入当前日期和系统时区，供相对日期理解使用
+- runtime_context 每轮注入当前日期和系统时区，供相对日期理解使用；主 Agent 另加操作系统、执行命令用的 shell、项目根目录、git 分支和改动数、当前模型（2026-10-19 起，`EnvironmentInfo`）。git 部分每个项目根在进程里只取一次并写明是快照：system prompt 每次 run 都重建，每轮重取 git 状态会让整段对话的提示词缓存每轮失效
+- `modes/agent.md` 里有 `## Working Style`（先读再改、照现有写法、只做要求的事、改完验证、卡住换思路、git 克制、不泄露密钥）和 `## Response Style`；模型不支持工具时去掉 Working Style。`base.md` 不再逐个列工具：工具定义随请求单独发送，再列一遍是重复且会过时
 - project_context 顺序：`PAI.md` 项目记忆 → 长期记忆索引 → MCP resources 索引
 - 覆盖优先级：jar 内置 < 用户级 ~/.paicli/prompts/ < 项目级 .paicli/prompts/
 - 必要校验：base.md 和最终 prompt 必须包含 `## Language`

@@ -9,6 +9,7 @@ import com.paicli.lsp.LspDiagnosticReport;
 import com.paicli.memory.ConversationHistoryCompactor;
 import com.paicli.memory.ExplicitMemoryHints;
 import com.paicli.memory.MemoryManager;
+import com.paicli.prompt.EnvironmentInfo;
 import com.paicli.prompt.PromptAssembler;
 import com.paicli.prompt.PromptContext;
 import com.paicli.prompt.PromptMode;
@@ -671,6 +672,9 @@ public class Agent {
                 .memoryContext(memoryContext)
                 .externalContext(buildExternalContext())
                 .skillIndex(buildSkillIndex())
+                .environmentContext(EnvironmentInfo.describe(
+                        Path.of(toolRegistry.getProjectPath()),
+                        llmClient == null ? null : llmClient.getProviderName() + " / " + llmClient.getModelName()))
                 .toolsEnabled(llmClient == null || llmClient.supportsTools())
                 .build());
     }

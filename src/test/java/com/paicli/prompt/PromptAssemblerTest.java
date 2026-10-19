@@ -6,6 +6,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -105,6 +106,72 @@ class PromptAssemblerTest {
         assertFalse(prompt.contains("## Tool Policy"));
         assertFalse(prompt.contains("`read_file` - 读取文件内容"));
         assertFalse(prompt.contains("当需要操作文件、执行命令或创建项目时，请使用工具调用"));
+    }
+
+    /**
+     * 编码 Agent 的工作方式：先读再改、照现有写法、只做要求的事、改完验证、git 克制。
+     * 以前提示词里大部分篇幅在讲联网规则，这些反而一条没有。
+     */
+    @Test
+    void agentPromptCarriesTheCodingWorkflow() {
+        String prompt = PromptAssembler.createDefault().assemble(PromptMode.AGENT, PromptContext.empty());
+
+        assertTrue(prompt.contains("## Working Style"));
+        assertTrue(prompt.contains("改完要验证"));
+        assertTrue(prompt.contains("没跑过的验证不能写成跑过"));
+        assertTrue(prompt.contains("用户没要求时不提交、不推送"));
+        assertTrue(prompt.contains("`git reset --hard`"));
+        assertTrue(prompt.contains("## Response Style"));
+        assertTrue(prompt.contains("`路径:行号`"));
+    }
+
+    /**
+     * 工具清单不再写在提示词里：工具定义随每次请求单独发给模型，再列一遍是重复，而且会过时
+     * （删之前就漏了 load_skill 和浏览器工具）。
+     */
+    @Test
+    void promptNoLongerDuplicatesTheToolList() {
+        String prompt = PromptAssembler.createDefault().assemble(PromptMode.AGENT, PromptContext.empty());
+
+        assertFalse(prompt.contains("## Tools\n"), prompt);
+        assertFalse(prompt.contains("`read_file` - 读取文件内容"));
+        assertTrue(prompt.contains("## Tool Policy"), "工具使用规则要保留");
+    }
+
+    /** 没有工具时「改完要验证」这类说法无从做起，去掉；回复格式照样适用，保留。 */
+    @Test
+    void workingStyleIsDroppedWhenToolsAreDisabled() {
+        String prompt = PromptAssembler.createDefault().assemble(PromptMode.AGENT, PromptContext.builder()
+                .toolsEnabled(false)
+                .build());
+
+        assertFalse(prompt.contains("## Working Style"));
+        assertFalse(prompt.contains("改完要验证"));
+        assertTrue(prompt.contains("## Response Style"));
+        assertTrue(prompt.contains("## Role"), "Working Style 后面的段落不能被一起删掉");
+    }
+
+    @Test
+    void environmentContextGoesIntoRuntimeContext() {
+        String prompt = PromptAssembler.createDefault().assemble(PromptMode.AGENT, PromptContext.builder()
+                .environmentContext("- 操作系统: macOS 26.0 (aarch64)\n- 当前模型: glm / glm-5.3")
+                .build());
+
+        int runtime = prompt.indexOf("## Runtime Context");
+        int nextSection = prompt.indexOf("\n## ", runtime + 1);
+        String section = prompt.substring(runtime, nextSection < 0 ? prompt.length() : nextSection);
+        assertTrue(section.contains("当前日期"), section);
+        assertTrue(section.contains("- 操作系统: macOS 26.0 (aarch64)"), section);
+        assertTrue(section.contains("- 当前模型: glm / glm-5.3"), section);
+    }
+
+    @Test
+    void stripSectionRemovesOnlyTheNamedSection() {
+        String text = "## A\na\n\n## Working Style\nw1\nw2\n\n## B\nb";
+
+        assertEquals("## A\na\n\n## B\nb", PromptAssembler.stripSection(text, "Working Style"));
+        assertEquals("## A\na", PromptAssembler.stripSection("## A\na\n\n## Working Style\nw", "Working Style"));
+        assertEquals(text, PromptAssembler.stripSection(text, "Missing"));
     }
 
     /**

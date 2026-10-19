@@ -33,9 +33,13 @@ public class PromptAssembler {
             append(prompt, noToolsSection());
         }
         append(prompt, repository.loadRequired("personalities/calm.md"));
-        append(prompt, applyVariables(repository.loadRequired(mode.resourcePath()), ctx));
+        String modePrompt = applyVariables(repository.loadRequired(mode.resourcePath()), ctx);
+        if (!ctx.toolsEnabled()) {
+            modePrompt = stripSection(modePrompt, "Working Style");
+        }
+        append(prompt, modePrompt);
         append(prompt, repository.loadRequired("approvals/" + approvalMode(ctx) + ".md"));
-        append(prompt, runtimeContext());
+        append(prompt, runtimeContext(ctx.environmentContext()));
         append(prompt, dynamicSection("Project Context", ctx.projectMemoryContext(), ctx.memoryContext(),
                 ctx.externalContext()));
         append(prompt, dynamicSection("Skills", ctx.skillIndex()));
@@ -59,11 +63,14 @@ public class PromptAssembler {
         };
     }
 
-    private static String runtimeContext() {
+    private static String runtimeContext(String environmentContext) {
         ZoneId zone = ZoneId.systemDefault();
-        return "## Runtime Context\n\n"
+        String base = "## Runtime Context\n\n"
                 + "- 当前日期: " + LocalDate.now(zone) + "\n"
                 + "- 当前时区: " + zone;
+        return environmentContext == null || environmentContext.isBlank()
+                ? base
+                : base + "\n" + environmentContext.trim();
     }
 
     private static String applyVariables(String template, PromptContext context) {
@@ -95,6 +102,12 @@ public class PromptAssembler {
     private static String stripToolSections(String base) {
         String withoutTools = base.replaceFirst("(?s)\\n## Tools\\n.*?(?=\\n## Browser Policy\\n)", "\n");
         return withoutTools.replaceFirst("(?s)\\n## Tool Policy\\n.*?(?=\\n## Browser Policy\\n)", "\n");
+    }
+
+    /** 去掉一个 {@code ## <title>} 段落（到下一个二级标题或结尾为止）。段落不存在时原样返回。 */
+    static String stripSection(String text, String title) {
+        return text.replaceFirst("(?ms)^## " + java.util.regex.Pattern.quote(title) + "\\n.*?(?=^## |\\z)", "")
+                .trim();
     }
 
     private static String noToolsSection() {
