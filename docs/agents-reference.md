@@ -197,6 +197,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 - load_skill 工具把 SKILL.md 正文(5KB 截断)写入 SkillContextBuffer
 - Agent / SubAgent 每轮调模型前（LSP 诊断之后）取出 buffer，作为一条 user 消息追加进对话，所以同一次 run 里就能读到正文；run 开头的前置注入只兜底「加载完还没来得及取就结束」的情况
 - buffer 一次性消费，同名去重，不设个数上限（正文取出后留在对话历史里，上下文占用归压缩管）
+- 附带文件（references/ 等）是第三层：`load_skill(name, file="references/...")` 直接返回文件内容，正文末尾自动列出可读文件；只能读该 skill 自己目录里的文件（拒绝绝对路径、`~`、`..`，按真实路径判软链），单文件 20000 字符截断。`read_file` 读不到 skill 目录（在项目根外）
 
 ### Better Harness
 

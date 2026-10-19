@@ -299,6 +299,9 @@ src/main/java/com/paicli/
 - system prompt 索引段注入主 Agent 和子 Agent 两处提示词，上限 20 个 / 4KB
 - `load_skill` → SkillContextBuffer → 同一次 run 的下一次调模型之前，作为一条 user 消息注入（两条路径都在循环顶部、LSP 诊断之后取）；run 结束前没来得及取的，拼到下一条输入前面
 - 不要退回「只在下一条用户输入前置」：那样模型照 skill 描述先调 `load_skill`，本次任务里拿到的只有一句「已加载」，全程看不到正文
+- 渐进加载三层：system prompt 只放索引（名字 + description）→ `load_skill(name)` 注入 SKILL.md 正文 → `load_skill(name, file="references/...")` 读附带文件（2026-10-19 起，`skill/SkillFiles.java`）。正文末尾自动附上附带文件清单；附带文件直接作为工具结果返回，不走注入缓冲；子目录返回文件清单。只能读这个 skill 自己目录里的文件：绝对路径、`~`、`..` 一律拒，再按展开软链后的真实路径判边界，指向外面的软链不列也不读；单文件 2 万字符截断
+- 别改回让模型用 `read_file` 读 skill 目录：内置 skill 解压在 `~/.paicli/skills-cache/`、用户级在 `~/.paicli/skills/`，都在项目根外，PathGuard 必然拒绝；也别为此放宽 PathGuard。skill 目录对工具只读，SKILL.md 里不要再写「把新经验写回 references」
+- 改了内置 skill 的任何文件要上调 `SkillBuiltinExtractor.CURRENT_VERSION`：缓存只在版本号变了时才重新解压，不调的话用户机器上一直是旧文件；新增文件还要加进它的硬编码清单
 
 ## 修改时的硬规则
 

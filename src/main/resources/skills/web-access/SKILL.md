@@ -3,7 +3,7 @@ name: web-access
 description: |
   所有联网与浏览器操作的决策手册：搜索、网页抓取、读 SPA / 防爬墙站点、访问需要登录的页面、抓取社交媒体内容（微信公众号、知乎专栏、Twitter、小红书等）。
   触发场景：用户要求搜索信息、阅读网页、调研话题、看公众号 / 知乎文章、读 GitHub 仓库内容、查看登录后的页面、抓取动态渲染站点。先调 load_skill 再决定用哪条工具链。
-version: "1.0.0"
+version: "1.1.0"
 author: yagent
 tags: [web, browser, fetch]
 ---
@@ -82,13 +82,13 @@ curl -s 'https://r.jina.ai/https://example.com/article'
 
 `references/site-patterns/<domain>.md` 按域名累积已知陷阱与有效模式。
 
-**用法**：确定目标站点后先列目录看有没有命中：
+**用法**：确定目标站点后，对照本指引末尾的附带文件清单看有没有这个域名；命中就先读它，把"已知陷阱"和"有效模式"作为先验：
 
-```bash
-ls ~/.paicli/skills-cache/web-access/references/site-patterns/
+```
+load_skill(name="web-access", file="references/site-patterns/<domain>.md")
 ```
 
-命中的话先 `read_file` 读对应文件，把"已知陷阱"和"有效模式"作为先验。已有：
+不要用 `read_file` 或 `execute_command` 去读：skill 目录在项目外，`read_file` 读不到，命令要审批。已有：
 
 - `mp.weixin.qq.com.md`（微信公众号文章）
 - `zhuanlan.zhihu.com.md`（知乎专栏）
@@ -97,11 +97,11 @@ ls ~/.paicli/skills-cache/web-access/references/site-patterns/
 - `github.com.md`（GitHub）
 - `juejin.cn.md`（掘金）
 
-**写回机制**：操作中如果发现新站点的陷阱或有效模式，主动写到 `~/.paicli/skills/web-access/references/site-patterns/<domain>.md`（用户级目录，不要写 jar 内置缓存），格式参考已有文件。
+**发现新经验时**：操作中如果发现新站点的陷阱或有效模式，在回复末尾用两三行告诉用户（站点、陷阱、有效做法），由用户决定要不要沉淀。不要自己写文件：skill 目录对工具是只读的。
 
 ## CDP 工具速查
 
-完整 28 个 chrome-devtools MCP 工具速查见 `references/cdp-cheatsheet.md`。常用流：
+完整 28 个 chrome-devtools MCP 工具速查用 `load_skill(name="web-access", file="references/cdp-cheatsheet.md")` 读取。常用流：
 
 ```
 navigate_page → wait_for（等关键元素出现）→ take_snapshot → 抽取
@@ -120,4 +120,4 @@ navigate_page → wait_for（等关键元素出现）→ take_snapshot → 抽�
 - 不要默认 `take_screenshot`：截图比 DOM 文本更贵，先用 snapshot；只有视觉问题再截图
 - 不要为了"全面"在敏感页面批量操作：每个改写型操作都强制审批，会卡住流程
 - 不要替用户输用户名密码：yagent 不做自动登录
-- 不要把 references/ 写回 jar 缓存目录：写到 `~/.paicli/skills/web-access/references/site-patterns/` 用户级目录
+- 不要用 `read_file` / `execute_command` 读 skill 目录，也不要尝试往里写：读用 `load_skill` 的 `file` 参数，新经验告诉用户

@@ -21,6 +21,7 @@ import com.paicli.runtime.CancellationContext;
 import com.paicli.snapshot.RestoreResult;
 import com.paicli.snapshot.SnapshotService;
 import com.paicli.skill.Skill;
+import com.paicli.skill.SkillFiles;
 import com.paicli.skill.SkillContextBuffer;
 import com.paicli.skill.SkillRegistry;
 import com.paicli.web.FetchResult;
@@ -1091,8 +1092,12 @@ public class ToolRegistry {
     private void registerSkillTools() {
         tools.put("load_skill", new Tool(
                 "load_skill",
-                "Load full SKILL.md instructions for a skill the system has indexed (see the \"可用 Skills\" section in this system prompt). Call this when a skill's description matches the current task. Pass the exact kebab-case skill name. The full body is added to the conversation right after this call, under \"## 已加载 Skill：<name>\" — read it before deciding your next step. Don't reload the same skill twice in one session.",
-                createParameters(new Param("name", "string", "the exact kebab-case skill name (e.g. web-access)", true)),
+                "Load full SKILL.md instructions for a skill the system has indexed (see the \"可用 Skills\" section in this system prompt). Call this when a skill's description matches the current task. Pass the exact kebab-case skill name. The full body is added to the conversation right after this call, under \"## 已加载 Skill：<name>\" — read it before deciding your next step. Don't reload the same skill twice in one session. "
+                        + "The body ends with a list of files bundled with the skill (e.g. references/...); to read one, call again with the same name plus file=<that relative path> — its content is returned directly as this tool's result. read_file cannot reach skill directories.",
+                createParameters(
+                        new Param("name", "string", "the exact kebab-case skill name (e.g. web-access)", true),
+                        new Param("file", "string", "optional: a file bundled with the skill, relative to the skill directory "
+                                + "(e.g. references/cdp-cheatsheet.md). Omit to load SKILL.md itself; a directory returns its file list", false)),
                 args -> {
                     String name = args.get("name");
                     if (name == null || name.isBlank()) {
@@ -1109,6 +1114,11 @@ public class ToolRegistry {
                         }
                         return "Skill '" + name + "' 已被禁用，可用 /skill on " + name + " 启用";
                     }
+                    String file = args.get("file");
+                    if (file != null && !file.isBlank()) {
+                        // 第三层：附带文件直接作为工具结果返回。它是参考资料不是指引，不必像正文那样走 user 消息注入
+                        return SkillFiles.read(skill, file);
+                    }
                     String body = skill.body();
                     int originalLen = body == null ? 0 : body.length();
                     int max = 5 * 1024;
@@ -1117,6 +1127,8 @@ public class ToolRegistry {
                         injected = injected.substring(0, max)
                                 + "\n\n...(skill body truncated, full content via /skill show " + name + ")";
                     }
+                    // 清单拼在截断之后：正文再长，模型也得知道还有哪些文件、怎么读
+                    injected += SkillFiles.listingNote(skill);
                     if (skillContextBuffer != null) {
                         skillContextBuffer.push(name, injected);
                     }
