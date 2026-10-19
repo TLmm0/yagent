@@ -116,11 +116,11 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
 | `InteractiveSession.java:354` | `handleCommand()`，斜杠命令主 switch，44 个 `case`（与 `CommandType` 枚举值一一对应，已逐条核对） |
 | `InteractiveSession.java:610` | `runAgentTurn()` —— 普通输入展开 mention 后进 Agent |
 | `SlashCommandCatalog.java:22` | `slashCommandHints()`，补全与 slash palette 的唯一数据源 |
-| `ToolRegistry.java:1570` | `getToolDefinitions()`，发给模型的工具 schema |
-| `ToolRegistry.java:1636` | `executeTool()` 单个分发 |
-| `ToolRegistry.java:1881` | `executeTools()` 并行入口 |
+| `ToolRegistry.java:1671` | `getToolDefinitions()`，发给模型的工具 schema |
+| `ToolRegistry.java:1741` | `executeTool()` 单个分发 |
+| `ToolRegistry.java:1986` | `executeTools()` 并行入口 |
 
-> 行号会随改动漂移，最后一次核实 2026-10-16（逐条 grep 验证过）。发现对不上时按方法名 grep，并顺手把这张表和下文引用同一行号的地方一起更新。
+> 行号会随改动漂移，最后一次核实 2026-10-19（逐条 grep 验证过）。发现对不上时按方法名 grep，并顺手把这张表和下文引用同一行号的地方一起更新。
 
 `cli/` 包的分工（2026-10-16 从 3664 行的 `Main.java` 拆出）：`InteractiveSession` 组装组件并跑主循环，组件是字段，每个斜杠命令一个分支、长的委托出去；`ConfigCommands`（`/config` `/model` `/thinking` 子 Agent 模型）、`BudgetCommands`、`QuotaReporter`、`MemoryCommands`、`SessionCommands`（`/resume` `/export`）、`BrowserCommands`、`InspectCommands`（`/policy` `/audit` `/snapshot` `/restore` MCP 输出）、`WechatCliCommand`、`BetterHarnessCommand` 各管一组命令；`TerminalInput`（读键、转义序列、Ctrl+C 连击、计划审阅按键）、`CancelSupport`（ESC 取消与等待）、`LineReaderSetup`（快捷键、输入历史）、`SlashCommandCatalog`、`StartupScreen`、`CliBootstrap`（日志、`.env`、终端宽度、默认 MCP 配置）、`ServeMode`（`serve --http` / headless）。测试类名仍叫 `Main*Test`，测的是这些类。
 
@@ -186,7 +186,7 @@ PaiCLI 是对标 Claude Code 的 Java Agent CLI，已交付 23 期。Banner 版�
 
 `spawn_agent` 和 `recall_memory` 都是条件注册，但注入点不同，导致可用范围不同：
 
-- `recall_memory` 由 **Agent 构造器**注入（`Agent.java:109`），只要建了 Agent 就有；裸 `new ToolRegistry()`（测试里常见）没有它。
+- `recall_memory` 由 **Agent 构造器**注入（`Agent.java:110`），只要建了 Agent 就有；裸 `new ToolRegistry()`（测试里常见）没有它。
 - `spawn_agent` 只在 **交互式启动路径**注入（`InteractiveSession.java:208`）。所以**微信通道 / Runtime API / TUI / headless 都拿不到它**——那不是 bug，是没接线。要在这些入口启用，得在各自的启动路径上也调 `setSubAgentSpawner`。
 
 没注入时工具不出现在 `getToolDefinitions()` 里，模型看不见就不会调用，不需要在提示词里解释「此工具当前不可用」。它派一个 `AgentRole.EXPLORER` 子 Agent，工具白名单硬编码为 `read_file` / `list_dir` / `glob_files` / `grep_code`——**不含 `spawn_agent` 本身，递归防护只靠这个白名单，没有深度计数器**。子 Agent 与主 Agent 共享同一个 ToolRegistry（PathGuard 照常生效），但有独立 `conversationHistory`，中间过程不回流，只返回摘要。**「不回流」指的是不进主 Agent 的上下文，不等于不给人看**：交互式路径通过 `ReadOnlyExplorer.setOutputSupplier(renderer::stream)` 把执行过程（思考、工具调用、输出）打到终端，非交互入口（微信 / Runtime API / headless / 测试）保持静默空流。打印不改变返回值，交付物仍然只有摘要。硬轮数上限 12。
@@ -255,7 +255,7 @@ Provider 相关的坑：
 
 ## 其他关键约束
 
-- **记忆**：长期记忆的主路径是 `/save` 或用户明确要求保存，不做通用的自动事实提取；**但有一条例外**——`Agent.run()` 每轮都会调用 `storeExplicitBrowserMemoryHint`（`Agent.java:244`）：用户这句话里同时有明确的保存意图（「记住」「记一下」「以后记得」……）和浏览器登录复用的说法时，由代码按关键词（不经过模型判断、也不走 `/save`）写一条 **global** 作用域的记忆，域名取自历史 user 消息里的最后一个 URL（包括 @ 展开进来的文件内容）。以前这里只写了「不自动提取事实」，后来又写成「用户并没有要求保存」，两种说法都不准确（2026-10-15 对照 `ExplicitMemoryHints` 更正）。只存跨会话稳定事实，默认项目级作用域。检索走「索引 + `recall_memory` 按需取全文」，由模型判断相关性，不做关键词打分预筛（`MemoryIndexBuilder`）。`PAI.md` 管团队共享规则，不要把一次性协作经验写进去。
+- **记忆**：长期记忆的主路径是 `/save` 或用户明确要求保存，不做通用的自动事实提取；**但有一条例外**——`Agent.run()` 每轮都会调用 `storeExplicitBrowserMemoryHint`（`Agent.java:247`）：用户这句话里同时有明确的保存意图（「记住」「记一下」「以后记得」……）和浏览器登录复用的说法时，由代码按关键词（不经过模型判断、也不走 `/save`）写一条 **global** 作用域的记忆，域名取自历史 user 消息里的最后一个 URL（包括 @ 展开进来的文件内容）。以前这里只写了「不自动提取事实」，后来又写成「用户并没有要求保存」，两种说法都不准确（2026-10-15 对照 `ExplicitMemoryHints` 更正）。只存跨会话稳定事实，默认项目级作用域。检索走「索引 + `recall_memory` 按需取全文」，由模型判断相关性，不做关键词打分预筛（`MemoryIndexBuilder`）。`PAI.md` 管团队共享规则，不要把一次性协作经验写进去。
 - **只有一道压缩**：`ConversationHistoryCompactor` 压 `conversationHistory`，也就是真正发给 LLM 的消息列表。**system 消息一条都不进摘要区**——受保护前缀是开头连续的全部 system（不是只看 index 0），夹在中间的会被提到摘要之前并打 warn；刷新 system prompt 走 `installSystemPrompt()` 而不是裸 `set(0, …)`，后者在不变量被破坏时会静默吃掉 index 0 上的消息（最坏是刚压出来的摘要）。自动阈值按 `window - min(20k, window/4)` 只预留最多 20k token 摘要输出空间。超阈值后**先裁剪、不够再摘要**：最近 3 步之前、超过 4000 字符的工具结果裁成开头 2000 + 结尾 1000（按步数保护，不按用户消息数；只在超阈值时裁，平时不动以免打掉提示词缓存），摘要原文里每条工具结果再只截 800 + 400，细节见 `AGENTS.md`，验证跑 `ToolResultPruningTest,ConversationHistoryCompactorTest`。摘要方式由 `-Dpaicli.compaction.summary=truncate|mapreduce|full` 选，默认 `truncate`：拼成文字后超过 6 万字符截断、只摘前面（丢的是紧挨最近几轮的较新那段）；`mapreduce` 按时间顺序分段摘要再合并（工具调用和结果不拆段，任何一段失败整次作废）；`full` 把旧对话消息原样发出去再追加一条「请总结」，**必须用裁剪之前的消息拼请求**才能命中提示词缓存，失败时退回 `truncate`。三种方式重建结构相同、提示词保留要求一致；对比评测是 `CompactionSummaryEvalTest`，验证跑 `ConversationHistoryCompactorMapReduceTest,ConversationHistoryCompactorFullModeTest,CompactionScenarioTest`。曾经并存的短期记忆「记事本」及其 `ContextCompressor` 已于 2026-09-07 删除——它是模型看不见的副本，压它不减少任何 input token。
 - **微信通道无审批面板**：必须走非交互式默认拒绝策略（`WechatPolicyDecider`）——只读工具默认允许，**`write_file` / `edit_file` / `create_project` 也放行**（靠 workspace `PathGuard` 兜底，不是靠审批），`execute_command` 精确命中白名单，`mcp__*` 命中 MCP 白名单，`revert_turn` 和浏览器会话切换默认拒绝，其余工具不在允许清单内一律拒绝。写入那一档以前漏写在这里，`AGENTS.md` 是对的。
 - **Plan 审阅按键**：`Enter` 执行 / `ESC` 取消 / `I` 补充重规划；方向键不能被误判为 ESC。计划全文在规划阶段已经流式打印，审阅只问这三个选择，没有 `Ctrl+O` 展开了。规划回复以 `【待确认】` 结尾时（模型在提问）不弹审阅，等用户在输入框回答。
