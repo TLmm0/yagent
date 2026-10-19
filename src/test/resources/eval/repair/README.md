@@ -20,6 +20,6 @@
 - 2026-10-15 的 20 道：题面只描述现象（「发票总额比明细手算的少 1 分钱」「北京时间早上 8 点以前的事件被算到前一天」），不点名文件；每道 2～4 个源文件，要从现象定位到出错的那个类，有的还得先复现或读懂代码里写好的约定才改得对。
   `backoff-overflow`、`calc-left-assoc`、`config-precedence`、`csv-doubled-quotes`、`date-range-inclusive`、`dedup-window-units`、`discount-order`、`html-escape-order`、`interval-merge-sort`、`invoice-cent-rounding`、`json-control-chars`、`lru-access-order`、`pagination-last-page`、`path-traversal-guard`、`reservation-idempotent`、`semver-compare`、`signup-email-validation`、`timezone-day-bucket`、`token-bucket-refill`、`word-count-punctuation`。
 
-加新题：`before/` 里放有 bug 的代码、`XxxCheck.java` 校验器和 `verify.sh`（照抄现有的），`reference/` 里放修好的文件，然后跑 `mvn test -Dtest=EvalDatasetTest -DskipTests=false`，确认修之前会失败、换上参考答案能通过。**自检只看退出码，编译不过也算「修之前失败」**，所以还要自己看一眼失败输出，确认是断言失败而不是编译错误。
+加新题：`before/` 里放有 bug 的代码、`XxxCheck.java` 校验器和 `verify.sh`（照抄现有的，要有执行权限：题面让模型自己跑它，自检会查），`reference/` 里放修好的文件，然后跑 `mvn test -Dtest=EvalDatasetTest -DskipTests=false`，确认修之前会失败、换上参考答案能通过。**自检只看退出码，编译不过也算「修之前失败」**，所以还要自己看一眼失败输出，确认是断言失败而不是编译错误。
 
 校验器里别写 `\u` 开头的字样，注释里也不行：Java 在词法分析之前就处理 unicode 转义，`\u00XX` 这种不完整的写法会直接编译失败。

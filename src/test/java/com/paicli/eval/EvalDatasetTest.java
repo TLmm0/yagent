@@ -355,6 +355,20 @@ class EvalDatasetTest {
         assertTrue(problems.isEmpty(), () -> String.join("\n", problems));
     }
 
+    /**
+     * 判分时评测程序自己用 {@code bash verify.sh} 跑，有没有执行权限都不影响；但题面让模型「用 verify.sh 验证」，
+     * 模型直接 {@code ./verify.sh} 时会被拒，白花一轮还算进第二层的轮数。拷贝 fixture 时权限跟着走，所以源头要对。
+     */
+    @Test
+    @DisplayName("每道修复题的 verify.sh 都有执行权限，模型照题面直接运行不会被拒")
+    void repairVerifyScriptsAreExecutable() throws IOException {
+        List<String> problems = forEachRepairFixture((id, fixture) ->
+                Files.isExecutable(fixture.resolve("before").resolve("verify.sh"))
+                        ? null
+                        : id + " 的 verify.sh 没有执行权限，需要 chmod +x");
+        assertTrue(problems.isEmpty(), () -> String.join("\n", problems));
+    }
+
     /** 每道修复题要起一次 javac 和一次 java，50 道串行要半分钟以上；这个类在日常回归里，所以并行跑。 */
     private static List<String> forEachRepairFixture(RepairFixtureCheck check) throws IOException {
         Path root = Fixtures.resourceDir("eval/repair");
