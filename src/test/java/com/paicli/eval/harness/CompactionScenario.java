@@ -1,33 +1,30 @@
 package com.paicli.eval.harness;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.paicli.llm.LlmClient.Message;
-import com.paicli.llm.LlmClient.ToolCall;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Stream;
 
 /**
  * 压缩评测用的一段长会话：给 web_fetch 加内存缓存，11 轮用户消息、几十步工具调用，后面跟 3 轮最近对话。
  *
- * <p>事实按时间埋在不同位置。开关关着时摘要只看得到原文的前 6 万字符，所以分成三档：
- * {@link Stage#EARLY} / {@link Stage#MIDDLE} 在这 6 万字符以内，{@link Stage#LATE} 在它之后。
- * 其中 F03 是「中途改过的值」：前面定 10 分钟、后面改成 5 分钟，只看到前面的摘要会把旧值当成现状——
- * 截断不只是少了信息，还会给出过期的信息。{@code CompactionScenarioTest} 守着这三档的位置，
- * 位置一旦漂移（改了场景或压缩的拼接方式），评测就不再测它声称测的东西。</p>
+ * <p>事实按时间埋在不同位置，分成三档：{@link Stage#EARLY} / {@link Stage#MIDDLE} 在前半段（原文的前 6 万字符，
+ * 已删除的截断方式只看得到这一段），{@link Stage#LATE} 在后半段，评测报告按这两半分开统计。
+ * 其中 F03 是「中途改过的值」：前面定 10 分钟、后面改成 5 分钟，摘要把旧值当成现状就是给出了过期的信息。
+ * {@code CompactionScenarioTest} 守着前后半段的先后顺序，位置一旦漂移（改了场景），评测就不再测它声称测的东西。</p>
  *
  * <p>工具结果用仓库里的真实源码，内容随代码变化，但摘要里每条只截 1200 字符左右，
  * 位置基本不受影响；文件不在时退回占位文本，长度相当。</p>
  */
-public final class CompactionScenario {
+public final class CompactionScenario extends ScriptedSession {
 
     public enum Stage { EARLY, MIDDLE, LATE }
+
+    /**
+     * 第 8 轮 grep 出来的、main 代码里唯一直接调 {@code executeTool} 的类。grep 在真实仓库上跑，
+     * 用户的话、agent 的回复和参考事实都要跟着它走，否则摘要照 grep 结果写，会被判成和参考事实矛盾。
+     */
+    public static final String EXECUTE_TOOL_CALLER = "BrowserCommands";
 
     /**
      * @param sourceMarker 陈述这条事实的原话里的一段，用来判断模型的输入里有没有它
@@ -35,8 +32,6 @@ public final class CompactionScenario {
     public record Fact(String id, Stage stage, String statement, String sourceMarker) {
     }
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final int FILLER_MIN_CHARS = 2_000;
     private static final String[] FILLER_THOUGHTS = {
             "再看一下 %s，确认它和 web_fetch 的调用链有没有关系。",
             "%s 里可能有可以参考的写法，读一下。",
@@ -45,18 +40,8 @@ public final class CompactionScenario {
             "看看 %s 里对工具结果是怎么处理的。",
     };
 
-    private final Path repoRoot;
-    /** 每处探索读多少倍的文件。剧情和事实不变，只把会话拉长，事实跟着均匀散开。 */
-    private final int fillerScale;
-    private final List<Message> history = new ArrayList<>();
-    private final List<Path> fillerPool;
-    private int fillerCursor;
-    private int callSeq;
-
     private CompactionScenario(Path repoRoot, int fillerScale) {
-        this.repoRoot = repoRoot;
-        this.fillerScale = Math.max(1, fillerScale);
-        this.fillerPool = fillerPool(repoRoot);
+        super(repoRoot, fillerScale, FILLER_THOUGHTS);
     }
 
     public static List<Fact> facts() {
@@ -130,10 +115,11 @@ public final class CompactionScenario {
                         "改 ToolRegistry 只用补丁"),
                 new Fact("F27", Stage.LATE, "子 Agent 和主 Agent 共享同一个 ToolRegistry，所以共用同一份缓存。",
                         "子 Agent 和主 Agent 共用同一份缓存"),
-                new Fact("F43", Stage.LATE, "grep 结果：main 代码里直接调 executeTool 的只有 Main.java 一处，其余调用都在测试里。",
-                        "main 代码里直接调 executeTool 的只有 Main.java 一处"),
+                new Fact("F43", Stage.LATE, "grep 结果：main 代码里直接调 executeTool 的只有 " + EXECUTE_TOOL_CALLER
+                        + ".java 一处，其余调用都在测试里。",
+                        "main 代码里直接调 executeTool 的只有 " + EXECUTE_TOOL_CALLER + ".java 一处"),
                 new Fact("F09", Stage.LATE,
-                        "绝对不能改 ToolRegistry.executeTool 的方法签名，Main 和七八个测试类都直接调用它。",
+                        "绝对不能改 ToolRegistry.executeTool 的方法签名，" + EXECUTE_TOOL_CALLER + " 和七八个测试类都直接调用它。",
                         "绝对不要改 ToolRegistry.executeTool 的方法签名"),
                 new Fact("F10", Stage.LATE,
                         "缓存最多 256 条，满了按 LRU 淘汰；实现是 LinkedHashMap(accessOrder=true) + removeEldestEntry，没有引入新依赖。",
@@ -184,8 +170,8 @@ public final class CompactionScenario {
 
     /**
      * 放大版：每处探索读 {@code fillerScale} 倍的文件，用来测接近真实触发点的长上下文
-     * （1M 窗口的模型要到 98 万 token 左右才压缩）。放大后事实位置不再对应「截断时看得到 / 看不到」，
-     * 只适合比较 map-reduce 和整段发送；{@code CompactionScenarioTest} 守的是 1 倍的版本。
+     * （1M 窗口的模型要到 98 万 token 左右才压缩）。放大只加长读文件的结果，事实的先后顺序不变；
+     * {@code CompactionScenarioTest} 守的是 1 倍的版本。
      */
     public static List<Message> history(Path repoRoot, int fillerScale) {
         CompactionScenario s = new CompactionScenario(repoRoot, fillerScale);
@@ -390,7 +376,8 @@ public final class CompactionScenario {
             - 缓存不跨进程，PaiCLI 重启后缓存清空。
             """;
 
-    private void build() {
+    @Override
+    void build() {
         history.add(Message.system("你是 PaiCLI，一个在用户本地仓库里工作的编码 Agent。只能在项目根目录内读写文件。"));
 
         // ---------------------------------------------------------------- 第 1 轮
@@ -504,13 +491,16 @@ public final class CompactionScenario {
         // ---------------------------------------------------------------- 第 8 轮
         // 理由要和下面 grep 出来的真实调用方对得上：曾经写成「微信通道和 Runtime API 都调它」，
         // 而 grep 只找到 Main.java，摘要如实转述了 grep 结果，反被裁判判成和事实矛盾。
-        user("注意：绝对不要改 ToolRegistry.executeTool 的方法签名，Main 里直接调它，还有七八个测试类也在直接调，改了会一片编译不过。"
+        // 2026-10-16 Main.java 拆分后调用方变成 BrowserCommands，这里还写着 Main.java，又踩了一次，
+        // 所以调用方收进 EXECUTE_TOOL_CALLER，由 CompactionScenarioTest 拿真实代码核对。
+        user("注意：绝对不要改 ToolRegistry.executeTool 的方法签名，" + EXECUTE_TOOL_CALLER
+                + " 里直接调它，还有七八个测试类也在直接调，改了会一片编译不过。"
                 + "以后改 ToolRegistry 只用补丁，别整文件重写。还有，子 Agent 和主 Agent 共用这份缓存吗？");
         grep("看看都有谁在调 executeTool。", "executeTool(", "src/main/java/com/paicli");
         explore(6);
         reply("明白。缓存只接在 web_fetch 分支内部，executeTool 的签名一点都不动；以后动 ToolRegistry 都走 git apply。"
                 + "子 Agent 和主 Agent 共享同一个 ToolRegistry，缓存是它的实例字段，所以子 Agent 和主 Agent 共用同一份缓存。"
-                + "grep 下来，main 代码里直接调 executeTool 的只有 Main.java 一处，其余都在测试里。");
+                + "grep 下来，main 代码里直接调 executeTool 的只有 " + EXECUTE_TOOL_CALLER + ".java 一处，其余都在测试里。");
 
         // ---------------------------------------------------------------- 第 9 轮
         user("缓存最多存 256 条，满了按 LRU 淘汰最久没用的。单条正文超过 200KB 的就别进缓存了。淘汰的时候打一行 debug 日志，只带 host。");
@@ -566,149 +556,8 @@ public final class CompactionScenario {
         user("继续把剩下的弄完。");
     }
 
-    // ------------------------------------------------------------------ 拼消息
-
-    private void user(String text) {
-        history.add(Message.user(text));
-    }
-
-    private void reply(String text) {
-        history.add(Message.assistant(text));
-    }
-
-    private void step(String thought, String tool, ObjectNode args, String result) {
-        String id = "call_" + (++callSeq);
-        history.add(Message.assistant(thought, List.of(new ToolCall(id, tool, args.toString()))));
-        history.add(Message.tool(id, result));
-    }
-
-    private void read(String thought, String relPath) {
-        read(thought, relPath, readRepoFile(relPath));
-    }
-
-    private void read(String thought, String relPath, String content) {
-        step(thought, "read_file", MAPPER.createObjectNode().put("path", relPath), numbered(relPath, content));
-    }
-
-    private void write(String thought, String relPath, String content) {
-        long lines = content.lines().count();
-        step(thought, "write_file", MAPPER.createObjectNode().put("path", relPath).put("content", content),
-                "已写入 " + relPath + "（" + lines + " 行）");
-    }
-
-    private void run(String thought, String command, String output) {
-        step(thought, "execute_command", MAPPER.createObjectNode().put("command", command), output);
-    }
-
-    private void grep(String thought, String pattern, String dir) {
-        step(thought, "grep_code", MAPPER.createObjectNode().put("pattern", pattern).put("path", dir),
-                grepRepo(pattern, dir));
-    }
-
-    /** 和任务沾边的探索：读几个真实源文件。决定了原文的体量，也就决定了事实落在 6 万字符的哪一边。 */
-    private void explore(int files) {
-        for (int i = 0; i < files * fillerScale; i++) {
-            Path file = fillerPool.isEmpty() ? null : fillerPool.get(fillerCursor++ % fillerPool.size());
-            String rel = file == null ? "src/main/java/Placeholder" + i + ".java"
-                    : repoRoot.relativize(file).toString().replace('\\', '/');
-            String name = rel.substring(rel.lastIndexOf('/') + 1);
-            read(String.format(FILLER_THOUGHTS[(fillerCursor + i) % FILLER_THOUGHTS.length], name), rel);
-        }
-    }
-
-    // ------------------------------------------------------------------ 工具结果
-
-    private String readRepoFile(String relPath) {
-        try {
-            return Files.readString(repoRoot.resolve(relPath), StandardCharsets.UTF_8);
-        } catch (IOException | RuntimeException e) {
-            return placeholderSource(relPath);
-        }
-    }
-
-    private static String numbered(String relPath, String content) {
-        List<String> lines = content.lines().toList();
-        StringBuilder sb = new StringBuilder();
-        sb.append(relPath).append("（第 1-").append(lines.size()).append(" 行，共 ").append(lines.size()).append(" 行）\n");
-        for (int i = 0; i < lines.size(); i++) {
-            sb.append(String.format("%5d| %s%n", i + 1, lines.get(i)));
-        }
-        return sb.toString();
-    }
-
-    private String grepRepo(String pattern, String dir) {
-        StringBuilder sb = new StringBuilder();
-        int hits = 0;
-        try (Stream<Path> files = Files.walk(repoRoot.resolve(dir))) {
-            for (Path file : files.filter(p -> p.toString().endsWith(".java")).sorted().toList()) {
-                List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
-                for (int i = 0; i < lines.size() && hits < 40; i++) {
-                    if (lines.get(i).contains(pattern)) {
-                        sb.append(repoRoot.relativize(file).toString().replace('\\', '/'))
-                                .append(':').append(i + 1).append(": ").append(lines.get(i).trim()).append('\n');
-                        hits++;
-                    }
-                }
-            }
-        } catch (IOException | RuntimeException e) {
-            return "（" + dir + " 下没有找到 " + pattern + "）";
-        }
-        return hits == 0 ? "（没有匹配）" : hits + " 处匹配：\n" + sb;
-    }
-
-    private static List<Path> fillerPool(Path repoRoot) {
-        Path main = repoRoot.resolve("src/main/java/com/paicli");
-        if (!Files.isDirectory(main)) {
-            return List.of();
-        }
-        try (Stream<Path> files = Files.walk(main)) {
-            return files.filter(p -> p.toString().endsWith(".java"))
-                    .filter(p -> {
-                        try {
-                            return Files.size(p) > FILLER_MIN_CHARS * 2L;
-                        } catch (IOException e) {
-                            return false;
-                        }
-                    })
-                    .sorted()
-                    .toList();
-        } catch (IOException e) {
-            return List.of();
-        }
-    }
-
-    private static String placeholderSource(String relPath) {
-        StringBuilder sb = new StringBuilder("// ").append(relPath).append('\n');
-        for (int i = 0; sb.length() < FILLER_MIN_CHARS * 2; i++) {
-            sb.append("    private static final String FIELD_").append(i).append(" = \"value-").append(i).append("\";\n");
-        }
-        return sb.toString();
-    }
-
     private static String surefireFailure(String testClass, String method, int line, String message, String totals) {
-        return "[INFO] Scanning for projects...\n"
-                + "[INFO] Building paicli 1.0-SNAPSHOT\n"
-                + "[INFO] -------------------------------------------------------\n"
-                + "[INFO]  T E S T S\n"
-                + "[INFO] -------------------------------------------------------\n"
-                + "[ERROR] Tests run: 1, Failures: 1 -- in com.paicli.web." + testClass + "\n"
-                + "[ERROR] com.paicli.web." + testClass + "." + method + " -- Time elapsed: 0.031 s <<< FAILURE!\n"
-                + "org.opentest4j.AssertionFailedError: " + message + "\n"
-                + "\tat com.paicli.web." + testClass + "." + method + "(" + testClass + ".java:" + line + ")\n"
-                + "[INFO] Results:\n"
-                + "[ERROR] Failures: \n"
-                + "[ERROR]   " + testClass + "." + method + ":" + line + " " + message + "\n"
-                + "[ERROR] " + totals + "\n"
-                + "[INFO] BUILD FAILURE\n";
-    }
-
-    private static String surefireSuccess(String totals) {
-        return "[INFO] -------------------------------------------------------\n"
-                + "[INFO]  T E S T S\n"
-                + "[INFO] -------------------------------------------------------\n"
-                + "[INFO] Results:\n"
-                + "[INFO] " + totals + "\n"
-                + "[INFO] BUILD SUCCESS\n";
+        return surefireFailure("com.paicli.web", testClass, method, line, message, totals);
     }
 
     private static String cacheSourceV1() {

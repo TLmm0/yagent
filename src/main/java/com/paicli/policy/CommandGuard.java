@@ -16,14 +16,19 @@ import java.util.regex.Pattern;
  */
 public final class CommandGuard {
 
+    // rm / find / chmod 共用的危险起点：/、~、$HOME、${HOME}，前面允许有一层引号。
+    // 模型写 shell 习惯给变量加引号，只认裸写法时 find "$HOME"、rm -rf "$HOME" 整条漏过去——
+    // 2026-10-19 评测里一道问项目内 home/ 的题就这样把用户主目录扫了 9 分钟
+    private static final String DANGEROUS_START = "[\"']?(/|~|\\$\\{?home)";
+
     private static final List<DenyRule> RULES = List.of(
             new DenyRule("禁止 sudo 提权",
                     Pattern.compile("(?i)\\bsudo\\b")),
             // rm 路径黑名单：匹配开头即可拦截，不强求路径结束边界。
             // /、~、/*、$HOME 是常见的"灾难性删除起点"，包括其作为前缀的所有子路径都拦掉，避免 LLM 误删根目录或用户目录。
             new DenyRule("禁止 rm -rf 删除全盘或用户目录",
-                    Pattern.compile("(?i)\\brm\\s+-[a-z]*r[a-z]*f[a-z]*\\s+(/|~|\\$home)|" +
-                            "\\brm\\s+-[a-z]*f[a-z]*r[a-z]*\\s+(/|~|\\$home)")),
+                    Pattern.compile("(?i)\\brm\\s+-[a-z]*r[a-z]*f[a-z]*\\s+" + DANGEROUS_START + "|" +
+                            "\\brm\\s+-[a-z]*f[a-z]*r[a-z]*\\s+" + DANGEROUS_START)),
             new DenyRule("禁止 mkfs 格式化磁盘",
                     Pattern.compile("(?i)\\bmkfs(\\.|\\b)")),
             new DenyRule("禁止 dd 写入裸设备",
@@ -33,9 +38,9 @@ public final class CommandGuard {
             new DenyRule("禁止 curl / wget 管道直接执行远端脚本",
                     Pattern.compile("(?i)\\b(curl|wget)\\b[^|\\n]*\\|\\s*(sh|bash|zsh|fish|ksh)\\b")),
             new DenyRule("不允许扫描 /、~ 或整个文件系统",
-                    Pattern.compile("(?i)\\bfind\\s+(/|~|\\$home)")),
-            new DenyRule("禁止 chmod 777 全盘",
-                    Pattern.compile("(?i)\\bchmod\\s+-R\\s+777\\s+(/|~)")),
+                    Pattern.compile("(?i)\\bfind\\s+" + DANGEROUS_START)),
+            new DenyRule("禁止 chmod -R 777 全盘或用户目录",
+                    Pattern.compile("(?i)\\bchmod\\s+-R\\s+777\\s+" + DANGEROUS_START)),
             new DenyRule("禁止 shutdown / reboot / halt",
                     Pattern.compile("(?i)\\b(shutdown|reboot|halt|poweroff)\\b"))
     );

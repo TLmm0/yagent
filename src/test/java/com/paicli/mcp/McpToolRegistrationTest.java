@@ -39,6 +39,23 @@ class McpToolRegistrationTest {
     }
 
     /**
+     * 工具定义按名字排序输出，与注册先后无关。
+     * 工具定义排在提示词缓存前缀最前面，顺序漂移会让每轮缓存整段失效。
+     */
+    @Test
+    void toolDefinitionsAreSortedByName(@TempDir Path tempDir) throws Exception {
+        withAuditDir(tempDir, () -> {
+            ToolRegistry registry = new ToolRegistry();
+            registry.registerMcpTool(sampleDescriptor("zeta", "last"), args -> "");
+            registry.registerMcpTool(sampleDescriptor("alpha", "first"), args -> "");
+
+            List<String> names = registry.getToolDefinitions().stream().map(LlmClient.Tool::name).toList();
+            assertEquals(names.stream().sorted().toList(), names);
+            assertEquals(names, registry.getToolDefinitions().stream().map(LlmClient.Tool::name).toList());
+        });
+    }
+
+    /**
      * 结构化 MCP 输出经过批量执行后不丢失。
      * 批量执行会重新包装结果，图片等结构化内容容易在这一步被压成纯文本。
      */

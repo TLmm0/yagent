@@ -108,7 +108,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 
 - 只有一道压缩：`ConversationHistoryCompactor` 压 `conversationHistory`（真正发给 LLM 的消息）
 - 压缩先裁剪、不够再摘要：超阈值时先把最近 3 步之前、超过 4000 字符的工具结果裁成开头 2000 + 结尾 1000（不调模型），裁完低于阈值就不摘要；摘要时每条工具结果只截开头 800 + 结尾 400 拼进摘要原文
-- 摘要方式 `-Dpaicli.compaction.summary=truncate|mapreduce|full`（或环境变量 `PAICLI_COMPACTION_SUMMARY`），默认 `truncate`：拼成文字后超过 6 万字符截断、只摘前面；`mapreduce` 超上限时按时间顺序分段（每段 ≥ 6 万字符、最多 16 段）4 并发摘要后合并，调用次数为「段数 + 1」，一步不拆、任何一段失败整次作废；`full` 把旧对话消息原样发出去再追加一条「请总结」，用裁剪之前的消息拼请求以命中提示词缓存，失败时退回 `truncate`
+- 摘要方式 `-Dpaicli.compaction.summary=mapreduce|full`（或环境变量 `PAICLI_COMPACTION_SUMMARY`），默认 `mapreduce`，认不出来的取值按默认处理：拼成文字后超上限时按时间顺序分段（每段 ≥ 6 万字符、最多 16 段）各段同时摘要（段数即并发数）后合并，调用次数为「段数 + 1」，一步不拆、任何一段失败整次作废；`full` 把旧对话消息原样发出去再追加一条「请总结」，用裁剪之前的消息拼请求以命中提示词缓存，失败时退回 `mapreduce`。原来的 `truncate`（超过 6 万字符截断、只摘前面）2026-10-20 删除
 - 切割在 user message 边界，保留最近 3 个 user 起算的尾部
 - 两条路径（ReAct 主 Agent，含 /plan；SubAgent）都接入
 - 曾经并存的短期记忆「记事本」及其 `ContextCompressor` 已于 2026-09-07 删除：它与 conversationHistory 并行维护、没有任何一条路通向模型，压缩它不减少 input token 却要花真实 LLM 调用。其配套的 `extractFacts()`（对话 → 自动提取事实入长期记忆）零调用方，且与「不自动提取事实」的约束冲突，一并删除
@@ -243,9 +243,11 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 
 ### Prompt Layering (Phase 19)
 
+- 全部内置模型指令模板的管理入口是 `src/main/resources/prompts/README.md`。摘要、收尾检查、计划衔接、上下文注入、Harness、评测裁判原来的 Java 字符串已迁入对应子目录；这些内部指令只读内置资源，命名变量只替换一遍，保留原来的空白和覆盖范围。
 - 组装顺序：base → personality → mode → approval → runtime_context → project_context → skills → context_mgmt → handoff
 - runtime_context 每轮注入当前日期和系统时区，供相对日期理解使用；主 Agent 另加操作系统、执行命令用的 shell、项目根目录、git 分支和改动数、当前模型（2026-10-19 起，`EnvironmentInfo`）。git 部分每个项目根在进程里只取一次并写明是快照：system prompt 每次 run 都重建，每轮重取 git 状态会让整段对话的提示词缓存每轮失效
-- `modes/agent.md` 里有 `## Working Style`（先读再改、照现有写法、只做要求的事、改完验证、卡住换思路、git 克制、不泄露密钥）和 `## Response Style`；模型不支持工具时去掉 Working Style。`base.md` 不再逐个列工具：工具定义随请求单独发送，再列一遍是重复且会过时
+- `modes/agent.md` 里有 `## Working Style`（先读再改、缺的是事实就先问、照现有写法、只做要求的事、改完验证、卡住换思路、git 克制、不泄露密钥）和 `## Response Style`；模型不支持工具时去掉 Working Style。「缺的是事实就先问」是 2026-10-19 补的：原来只写了「小事自己定」，评测里模型把替用户编新闻正文也当成小事，编完写进文件，再在回复里请用户补充。第一版只说「不要先编一份写进文件」，复测三次模型都改成先写占位文字或套话、再在回复里说明是占位，所以又写明这一轮不建不改文件，占位也算。`base.md` 不再逐个列工具：工具定义随请求单独发送，再列一遍是重复且会过时
+- `base.md` 的 Tool Policy 写明用户说的目录名、相对路径按项目根解析，`usr` / `home` / `etc` 这类和系统目录同名的，项目里有就用项目里的（2026-10-19：评测里模型 `ls -d usr` 已经看到项目里有 `usr/`，还是去数了系统 `/usr`）
 - project_context 顺序：`PAI.md` 项目记忆 → 长期记忆索引 → MCP resources 索引
 - 覆盖优先级：jar 内置 < 用户级 ~/.paicli/prompts/ < 项目级 .paicli/prompts/
 - 必要校验：base.md 和最终 prompt 必须包含 `## Language`

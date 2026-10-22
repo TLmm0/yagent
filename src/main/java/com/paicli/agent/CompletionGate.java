@@ -1,6 +1,7 @@
 package com.paicli.agent;
 
 import com.paicli.llm.LlmClient;
+import com.paicli.prompt.PromptRepository;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -129,7 +130,7 @@ public final class CompletionGate {
          * 每条闸门提示的开头。提示是以 user 消息注入的，不说明来源的话模型会当成用户在质疑它，
          * 最后一条回复就变成对「质疑」的答辩——2026-10-12 第三层评测里实际发生过，交付出去的只剩答辩。
          */
-        static final String ORIGIN_NOTE = "（收尾检查：这条是程序自动发出的，不是用户说的话。给用户的回复里不要回应或提到它。）\n";
+        static final String ORIGIN_NOTE = PromptRepository.loadBuiltinRequired("agent/completion/origin.md");
 
         public static Decision accept() {
             return ACCEPTED;
@@ -278,9 +279,7 @@ public final class CompletionGate {
         if (!content.isEmpty()) {
             return null;
         }
-        return "上一轮没有产生任何输出，也没有发起工具调用。\n"
-                + "请重新作答：任务已完成就直接给出结论；还需要信息就调用工具；"
-                + "确实做不了就说明卡在哪里。不要返回空内容。";
+        return PromptRepository.loadBuiltinRequired("agent/completion/empty-response.md");
     }
 
     private String checkTextualToolCall(String content, Facts facts) {
@@ -297,9 +296,8 @@ public final class CompletionGate {
         while (matcher.find()) {
             String candidate = matcher.group(1);
             if (facts.availableToolNames().contains(candidate)) {
-                return "你把对工具 " + candidate + " 的调用写成了正文，没有走工具调用通道，所以它没有被执行。\n"
-                        + "请通过工具调用机制重新发起这次调用，不要把 JSON 打印在回答里。\n"
-                        + "如果你本来就只是想展示这段 JSON 给用户看，请加上文字说明，不要让整条回答只有一个 JSON。";
+                return PromptRepository.renderBuiltinRequired("agent/completion/textual-tool-call.md",
+                        Map.of("tool", candidate));
             }
         }
         return null;
@@ -326,13 +324,9 @@ public final class CompletionGate {
                 : String.join(" / ", sorted(facts.invokedToolNames()));
         // 最后一句不能省：非交互入口（Runtime API、微信、评测）只交付最后一条回复。
         // 只要求「改说法」时，模型的最后一条回复往往只剩一段更正说明，前面那份完整回答就这样被换掉了。
-        return "你的回答里有「" + String.join("」「", phrases) + "」这样的说法，但本次运行从未调用过 "
-                + String.join("，", missing) + "。\n"
-                + "实际调用过的工具：" + invoked + "。\n"
-                + "如果这是在说你这次做了改动或验证：要么现在真正去执行，要么修正说法——"
-                + "把「已完成」改成「建议这样做」，并明确指出哪些内容只是方案而不是已经生效的改动。\n"
-                + "如果只是在讲代码、文档或项目历史里本来就有的事实，不是你这次做的，原意保留即可，不需要为此去跑命令。\n"
-                + "无论哪种情况，都把完整的回答重新写一遍，不要只回一段更正说明：这条回复会作为最终结果交付。";
+        return PromptRepository.renderBuiltinRequired("agent/completion/unverified-claim.md",
+                Map.of("phrases", String.join("」「", phrases),
+                        "missing", String.join("，", missing), "invoked", invoked));
     }
 
     /**
@@ -407,9 +401,7 @@ public final class CompletionGate {
         if (content.isEmpty()) {
             return null;
         }
-        return "在交付之前复查一遍你刚才的结论：其中有没有没被工具结果直接支持的推断？\n"
-                + "有的话，要么补充验证，要么在结论里明确标注为推测。\n"
-                + "复查无误就把最终结论完整地重新给出一次，不需要说明你做过复查。";
+        return PromptRepository.loadBuiltinRequired("agent/completion/self-check.md");
     }
 
     /**

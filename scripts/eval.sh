@@ -5,7 +5,7 @@
 #   scripts/eval.sh quick        第一层 + 第二层，每题跑 1 次（248 题，估计 1～1.5 小时，花钱；只看有没有大面积挂，第二层指标不可信）
 #   scripts/eval.sh layer1       第一层 + 第二层，每题跑 3 次（估计 3～4 小时，花钱；结论以这个为准）
 #   scripts/eval.sh layer3       第三层 LLM 裁判：校准 + 开放题（花钱；裁判默认 deepseek/deepseek-v4-pro）
-#   scripts/eval.sh compaction   压缩摘要三种方式对比（很贵，整段发送每次约 33 万 token）
+#   scripts/eval.sh compaction   压缩摘要两种方式对比（很贵，整段发送每次约 33 万 token）
 #   scripts/eval.sh all          layer1 → layer3 依次跑
 #
 # 预设后面可以接任意 -D 参数，原样传给 mvn，例如：
@@ -161,6 +161,19 @@ done
 # ---------------------------------------------------------------- 汇总
 
 elapsed=$(( $(date +%s) - started_at ))
+
+# mvn 退出码 0 只说明命中率没低于下限，不等于每道题都过了：把各层的命中率从日志里摘出来放进汇总。
+# 2026-10-19 之前这里只印「全部通过」，quick 挂了 3 道、第三层挂了 1 道时也这么写
+rates=""
+layer=""
+while IFS= read -r line; do
+  case "$line" in
+    第*评测结果*) layer="${line%%评测结果*}" ;;
+    命中率\ *) rates+="  ${layer:-评测}：${line}"$'\n' ;;
+    校准一致率*) rates+="  第三层裁判${line}"$'\n' ;;
+  esac
+done < "$LOG"
+
 {
   echo "━━━━━━━━ 汇总 ━━━━━━━━"
   echo "总用时：$(( elapsed / 60 )) 分 $(( elapsed % 60 )) 秒"
@@ -172,15 +185,16 @@ elapsed=$(( $(date +%s) - started_at ))
     echo "  每次尝试的完整对话在同名目录下（target/eval-reports/<报告名>/）"
   fi
   echo "完整日志：${LOG#$REPO/}"
+  [[ -n "$rates" ]] && printf '各层结果：\n%s' "$rates"
   if (( status == 0 )); then
-    echo "结果：全部通过"
+    echo "结果：各阶段都跑完了，命中率没低于下限。这不等于每道题都过了，失败的题看上面各层的表"
   else
     echo "结果：「${failed_stage}」失败（退出码 ${status}）。命中率低于下限也算失败，往上翻日志看是哪个套件。"
   fi
 } | tee -a "$LOG"
 
 if (( status == 0 )); then
-  notify "$preset 跑完了" "全部通过，用时 $(( elapsed / 60 )) 分钟"
+  notify "$preset 跑完了" "用时 $(( elapsed / 60 )) 分钟，各层命中率见日志末尾"
 else
   notify "$preset 失败" "$failed_stage 没过，看日志"
 fi

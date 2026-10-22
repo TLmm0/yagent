@@ -31,6 +31,7 @@ import com.paicli.tool.TurnToolPolicy;
 import com.paicli.tool.UntrustedContent;
 import com.paicli.util.TerminalMarkdownRenderer;
 import com.paicli.image.ImageReferenceParser;
+import com.paicli.prompt.PromptRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,6 +44,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -57,12 +59,12 @@ public class Agent {
      * 分不清那是被用户叫停的，可能回头把它做完。
      */
     static final String INTERRUPT_MARKER =
-            "[用户中断了本次请求：这一轮没有完成，不要自动重做被中断的操作，按用户接下来的指示处理]";
+            PromptRepository.loadBuiltinRequired("agent/interrupted.md");
     static final String INTERRUPT_MARKER_DURING_TOOLS =
-            "[用户在工具执行期间中断了本次请求：没执行完的工具调用已标记为取消，不要自动重做，按用户接下来的指示处理]";
+            PromptRepository.loadBuiltinRequired("agent/interrupted-during-tools.md");
     /** 作废一轮时给没有结果的工具调用补的结果。线程还没退出，工具可能已经部分执行，不能说成「没执行」。 */
     static final String ABANDONED_TOOL_RESULT =
-            "[工具调用被用户中断，结果没有记录下来：它可能已经部分执行，依赖它之前先确认实际状态]";
+            PromptRepository.loadBuiltinRequired("agent/abandoned-tool-result.md");
 
     private LlmClient llmClient;
     private final ToolRegistry toolRegistry;
@@ -104,7 +106,7 @@ public class Agent {
         this.toolRegistry.setContextProfile(memoryManager.getContextProfile());
         this.toolRegistry.setCurrentModel(llmClient.getProviderName(), llmClient.getModelName());
         this.memoryManager.setProjectPath(this.toolRegistry.getProjectPath());
-        this.toolRegistry.setMemoryWriter(memoryManager::storeFact);
+        this.toolRegistry.setMemoryWriter(memoryManager::saveFromTool);
         // 注入后 recall_memory 才出现在工具定义里：system prompt 注入的是记忆索引，
         // 模型判断某条相关时用这个工具取全文。
         this.toolRegistry.setMemoryRecaller(ToolRegistry.MemoryRecaller.of(
@@ -240,7 +242,7 @@ public class Agent {
 
     private String runTurn(ExpandedInput deliveredInput, SubmittedInput submittedUserInput, RunScope scope) {
         String userInput = deliveredInput.text();
-        log.info("ReAct run started: inputLength={}, scope={}", userInput.length(), scope);
+        log.info("ReAct 开始运行: inputLength={}, scope={}", userInput.length(), scope);
         lastFinalContent = null;
         TurnToolPolicy turnToolPolicy = TurnToolPolicy.fromUserInput(submittedUserInput);
         pruneHistoricalImagePayloads();
@@ -275,7 +277,7 @@ public class Agent {
         // budget 仅在显式 token / 硬轮数预算命中或检测到死循环时兜底；默认不限制轮数。
         while (true) {
             if (CancellationContext.isCancelled()) {
-                log.info("ReAct run cancelled before iteration");
+                log.info("ReAct 已取消（发起本轮调用前）");
                 sealInterruptedTurn();
                 pushStatus(budget, startNanos, "idle");
                 return "⏹️ 已取消当前任务。";
@@ -290,7 +292,7 @@ public class Agent {
                     && budget.consumeStagnationNudge()) {
                 // 先提醒一次而不是直接收尾：模型打转多半是没意识到自己在重复，一句提醒常能跳出来。
                 // 提醒每次 run 只发一次，之后再次攒满循环节才真正收尾。
-                log.info("Stagnation detected in ReAct loop; nudging model once before finalizing");
+                log.info("ReAct 循环检测到停滞，先提醒模型一次，再次停滞才收尾");
                 appendConversationMessage(
                         LlmClient.Message.user(
                                 budget.stagnationNudgeInstruction(budget.stagnationWindow())),
@@ -313,7 +315,7 @@ public class Agent {
                 if (scope.restrictsTools()) {
                     toolExposure = toolExposure.restrictCallsTo(scope.toolAllowlist(), scope.outOfScopeReason());
                 }
-                logRequestContext("react iteration=" + iteration, toolExposure.definitions());
+                logRequestContext("ReaAct iteration=" + iteration, toolExposure.definitions());
                 streamRenderer.beginThinking();
                 // 调用 LLM
                 LlmClient.ChatResponse response = llmClient.chat(
@@ -321,10 +323,10 @@ public class Agent {
                         toolExposure.definitions(),
                         streamRenderer
                 );
-                LlmTraceLogger.logReasoning(log, "react iteration=" + iteration, llmClient, response.reasoningContent());
+                LlmTraceLogger.logReasoning(log, "ReAct iteration=" + iteration, llmClient, response.reasoningContent());
                 if (CancellationContext.isCancelled()) {
                     // 这次回复是在用户叫停之后才收完的，不进历史；用中断标记告诉模型上一轮没有完成。
-                    log.info("ReAct run cancelled after LLM response");
+                    log.info("ReAct 已取消（收到模型回复后）");
                     sealInterruptedTurn();
                     streamRenderer.finish();
                     pushStatus(budget, startNanos, "idle");
@@ -336,7 +338,7 @@ public class Agent {
                 // 如果有工具调用
                 if (response.hasToolCalls()) {
                     appendReasoning(reasoningTranscript, response.reasoningContent());
-                    log.info("LLM requested {} tool call(s) in iteration {}", response.toolCalls().size(), iteration);
+                    log.info("模型请求了 {} 个工具调用（第 {} 轮）", response.toolCalls().size(), iteration);
                     budget.recordToolCalls(response.toolCalls());
                     // 添加助手消息（包含工具调用）
                     appendConversationMessage(LlmClient.Message.assistant(
@@ -388,7 +390,7 @@ public class Agent {
                                 // 模型把白名单外的工具调用写成正文时同样该拦。
                                 toolRegistry.getToolDefinitions()));
                 if (!gateDecision.accepted()) {
-                    log.info("Completion gate rejected finish in iteration {}: rule={}, interventions={}/{}",
+                    log.info("收尾闸门拦下第 {} 轮的结束: rule={}, interventions={}/{}",
                             iteration, gateDecision.rule(),
                             completionGate.totalInterventions(), completionGate.maxInterventions());
                     // 必须记哨兵：这一轮没有工具调用但循环还要继续，不记的话签名窗口会停在
@@ -409,7 +411,7 @@ public class Agent {
                 pushStatus(budget, startNanos, "idle");
                 // iterations 是定预算阈值的唯一数据来源：光有 token 数看不出任务是"一轮读了个大文件"
                 // 还是"转了二十轮小操作"，而这两者该配的安全阀完全不同。
-                log.info("ReAct run finished: iterations={}, inputTokens={}, outputTokens={}, cachedInputTokens={}, reasoningChars={}, answerChars={}",
+                log.info("ReAct 运行结束（run finished）: iterations={}, inputTokens={}, outputTokens={}, cachedInputTokens={}, reasoningChars={}, answerChars={}",
                         budget.iteration(),
                         budget.totalInputTokens(),
                         budget.totalOutputTokens(),
@@ -417,7 +419,7 @@ public class Agent {
                         response.reasoningContent() == null ? 0 : response.reasoningContent().length(),
                         response.content() == null ? 0 : response.content().length());
                 if (log.isDebugEnabled()) {
-                    log.debug("Assistant answer preview: {}", preview(response.content(), 500));
+                    log.debug("模型回答预览: {}", preview(response.content(), 500));
                 }
                 lastFinalContent = response.content() == null ? "" : response.content().trim();
 
@@ -431,13 +433,13 @@ public class Agent {
             } catch (IOException e) {
                 if (CancellationContext.isCancelled()) {
                     // 取消会中断工作线程，正在读的流抛 InterruptedIOException 走到这里——这是取消，不是调用失败。
-                    log.info("ReAct run cancelled during LLM call");
+                    log.info("ReAct 已取消（调用模型期间）");
                     sealInterruptedTurn();
                     streamRenderer.finish();
                     pushStatus(budget, startNanos, "idle");
                     return "⏹️ 已取消当前任务。";
                 }
-                log.error("LLM call failed in ReAct loop", e);
+                log.error("ReAct 循环中调用模型失败", e);
                 streamRenderer.finish();
                 return "❌ 调用 LLM 失败: " + e.getMessage();
             }
@@ -455,7 +457,7 @@ public class Agent {
             StringBuilder reasoningTranscript,
             StreamRenderer streamRenderer) {
         String description = budget.describeExit(exitReason);
-        log.warn("ReAct run exhausted budget: reason={}, iteration={}, tokens={}/{}",
+        log.warn("ReAct 触发安全阀，转入收尾: reason={}, iteration={}, tokens={}/{}",
                 exitReason, budget.iteration(),
                 budget.totalInputTokens() + budget.totalOutputTokens(), budget.tokenBudget());
 
@@ -494,13 +496,13 @@ public class Agent {
             return formatUserFacingResponse(reasoningTranscript.toString(), partialResult);
         } catch (IOException e) {
             if (CancellationContext.isCancelled()) {
-                log.info("ReAct budget finalization cancelled");
+                log.info("ReAct 安全阀收尾时被取消");
                 sealInterruptedTurn();
                 streamRenderer.finish();
                 pushStatus(budget, startNanos, "idle");
                 return "⏹️ 已取消当前任务。";
             }
-            log.error("LLM finalization call failed after ReAct budget exhaustion", e);
+            log.error("ReAct 安全阀收尾时调用模型失败", e);
             streamRenderer.finish();
             pushStatus(budget, startNanos, "idle");
             return formatPartialResult(description, "收尾调用失败：" + e.getMessage());
@@ -525,7 +527,7 @@ public class Agent {
                     "react",
                     "agent",
                     "slash_clear",
-                    java.util.Map.of("discardedViewMessages", conversationHistory.size()));
+                    Map.of("discardedViewMessages", conversationHistory.size()));
             conversationHistory.clear();
             appendConversationMessage(systemMessage, "history_reset");
             toolRegistry.onConversationCleared();
@@ -553,7 +555,7 @@ public class Agent {
             }
             return new CompactionResult(compacted, beforeTokens, estimateCurrentContextTokens(), null);
         } catch (Exception e) {
-            log.warn("manual conversationHistory compaction failed", e);
+            log.warn("手动压缩对话历史失败", e);
             return new CompactionResult(false, beforeTokens, estimateCurrentContextTokens(), e.getMessage());
         }
     }
@@ -611,10 +613,10 @@ public class Agent {
                 "react",
                 "agent",
                 "slash_resume",
-                java.util.Map.of(
+                Map.of(
                         "restoredMessages", rebuilt.size() - 1,
                         "afterTokens", estimateCurrentContextTokens()));
-        log.info("Restored conversation history from ledger: messages={}, tokens={}",
+        log.info("已从会话记录恢复对话历史: messages={}, tokens={}",
                 rebuilt.size() - 1, estimateCurrentContextTokens());
         return new RestoreResult(rebuilt.size() - 1, estimateCurrentContextTokens());
     }
@@ -661,8 +663,8 @@ public class Agent {
             conversationHistory.set(0, systemMessage);
             return;
         }
-        log.warn("conversationHistory[0] role is '{}', not 'system'; inserting the system prompt instead "
-                + "of overwriting it. 「system 固定在 index 0」这条不变量已被破坏，应当修正写入方。", head);
+        log.warn("conversationHistory[0] 的角色是 '{}' 而不是 'system'，改为插入 system prompt、不覆盖原消息。"
+                + "「system 固定在 index 0」这条不变量已被破坏，应当修正写入方。", head);
         conversationHistory.add(0, systemMessage);
     }
 
@@ -707,7 +709,7 @@ public class Agent {
                 renderer().stream().println("📦 上下文接近窗口上限，" + outcome.describe() + "。");
             }
         } catch (Exception e) {
-            log.warn("conversationHistory compaction failed", e);
+            log.warn("自动压缩对话历史失败", e);
         }
     }
 
@@ -725,7 +727,7 @@ public class Agent {
             imageCount += images;
         }
         if (imageCount > 0) {
-            log.info("Pruned historical image payloads before new ReAct turn: messages={}, images={}",
+            log.info("新一轮开始前已剥离历史图片: messages={}, images={}",
                     messageCount, imageCount);
         }
     }
@@ -739,7 +741,7 @@ public class Agent {
                 LlmClient.Message.user(report.promptText()),
                 "lsp_diagnostics");
         renderer().stream().println(report.displayText());
-        log.info("Injected LSP diagnostics into ReAct conversation");
+        log.info("已把 LSP 诊断注入 ReAct 对话");
     }
 
     /** 上一轮调过 load_skill 的话，正文在这次调模型之前进对话，而不是等到用户下一条输入。 */
@@ -749,7 +751,7 @@ public class Agent {
             return;
         }
         appendConversationMessage(LlmClient.Message.user(loadedSkills), "skill_injection");
-        log.info("Injected loaded skill instructions into ReAct conversation");
+        log.info("已把 load_skill 读到的 skill 说明注入 ReAct 对话");
     }
 
     private String buildSkillIndex() {
@@ -757,7 +759,7 @@ public class Agent {
         try {
             return SkillIndexFormatter.format(skillRegistry.enabledSkills());
         } catch (Exception e) {
-            log.warn("Failed to build skill index", e);
+            log.warn("生成 skill 索引失败", e);
             return "";
         }
     }
@@ -770,7 +772,7 @@ public class Agent {
             String context = externalContextSupplier.get();
             return context == null ? "" : context.trim();
         } catch (Exception e) {
-            log.warn("Failed to build external context", e);
+            log.warn("生成外部上下文失败", e);
             return "";
         }
     }
@@ -779,7 +781,7 @@ public class Agent {
         try {
             return ProjectMemoryLoader.createDefault(Path.of(toolRegistry.getProjectPath())).loadForPrompt();
         } catch (Exception e) {
-            log.warn("Failed to load PAI.md project memory", e);
+            log.warn("加载 PAI.md 项目记忆失败", e);
             return "";
         }
     }
@@ -918,15 +920,15 @@ public class Agent {
                 toolsSchemaTokens = com.paicli.memory.MemoryEntry.estimateTokens(
                         new ObjectMapper().writeValueAsString(tools));
             } catch (Exception e) {
-                log.debug("Failed to estimate tools schema tokens", e);
+                log.debug("估算工具定义 token 数失败", e);
             }
         }
         int estimatedTotal = systemTokens + userTokens + assistantTokens + toolMessageTokens + toolsSchemaTokens;
-        log.info("LLM request context [{}]: messages={}, images={}, systemTokens={}, userTokens={}, assistantTokens={}, toolMessageTokens={}, tools={}, toolsSchemaTokens={}, estimatedTotal={}",
+        log.info("模型请求上下文 [{}]: messages={}, images={}, systemTokens={}, userTokens={}, assistantTokens={}, toolMessageTokens={}, tools={}, toolsSchemaTokens={}, estimatedTotal={}",
                 scope, messages, imageParts, systemTokens, userTokens, assistantTokens, toolMessageTokens,
                 toolCount, toolsSchemaTokens, estimatedTotal);
         if (!imageDetails.isEmpty()) {
-            log.info("LLM request images [{}]: {}", scope, imageDetails);
+            log.info("模型请求中的图片 [{}]: {}", scope, imageDetails);
         }
     }
 
@@ -1024,7 +1026,7 @@ public class Agent {
                             ? (totalTokens > 0 || elapsed > 0 ? "running" : "idle")
                             : phase));
         } catch (Exception e) {
-            log.debug("status push failed", e);
+            log.debug("推送状态失败", e);
         }
     }
 
@@ -1046,13 +1048,13 @@ public class Agent {
         for (LlmClient.ToolCall toolCall : toolCalls) {
             String toolName = toolCall.name();
             String toolArgs = toolCall.arguments();
-            log.info("Scheduling tool: {} (iteration={})", toolName, iteration);
-            log.debug("Tool args [{}]: {}", toolName, toolArgs);
+            log.info("调度工具: {} (iteration={})", toolName, iteration);
+            log.debug("工具参数 [{}]: {}", toolName, toolArgs);
             invocations.add(new ToolInvocation(toolCall.id(), toolName, toolArgs));
         }
 
         if (invocations.size() > 1) {
-            log.info("Executing {} tool calls in parallel (iteration={})", invocations.size(), iteration);
+            log.info("并行执行 {} 个工具调用 (iteration={})", invocations.size(), iteration);
         }
         // 实际就这一行执行
         List<ToolExecutionResult> results;
@@ -1060,7 +1062,7 @@ public class Agent {
             results = turnToolPolicy.execute(toolRegistry, invocations, toolExposure, waiting::finished);
         }
         for (ToolExecutionResult result : results) {
-            log.debug("Tool result preview [{}]: {}", result.name(), preview(result.result(), 300));
+            log.debug("工具结果预览 [{}]: {}", result.name(), preview(result.result(), 300));
             emitToolResultSummary(result);
         }
         return results;
@@ -1170,7 +1172,8 @@ public class Agent {
                 continue;
             }
             List<LlmClient.ContentPart> parts = new ArrayList<>();
-            parts.add(LlmClient.ContentPart.text("工具 " + result.name() + " 返回了图片内容，请结合上面的工具文本结果分析。"));
+            parts.add(LlmClient.ContentPart.text(PromptRepository.renderBuiltinRequired("injections/tool-image.md",
+                    Map.of("tool", result.name()))));
             parts.addAll(result.imageParts());
             appendConversationMessage(
                     LlmClient.Message.user(parts),
@@ -1189,7 +1192,7 @@ public class Agent {
     private void appendDeliveryAndLedger(LlmClient.Message delivery, LlmClient.Message ledger, String source) {
         synchronized (historyLock) {
             if (isStaleRunLocked()) {
-                log.info("Dropping history write from an abandoned ReAct run: source={}", source);
+                log.info("丢弃已作废 ReAct 轮次的历史写入: source={}", source);
                 return;
             }
             conversationHistory.add(delivery);
@@ -1201,7 +1204,7 @@ public class Agent {
     private boolean replaceHistoryIfCurrent(List<LlmClient.Message> replacement) {
         synchronized (historyLock) {
             if (isStaleRunLocked()) {
-                log.info("Dropping history compaction from an abandoned ReAct run");
+                log.info("丢弃已作废 ReAct 轮次的历史压缩结果");
                 return false;
             }
             conversationHistory.clear();
@@ -1220,7 +1223,7 @@ public class Agent {
             if (runInFlight) {
                 // 上一轮取消后线程还没退出，调用方也没有作废它（TUI、微信取消时都不等）。
                 // 在这里收拾：不然这一轮的请求带着「调用发出、结果没写」的半截历史，直接 400。
-                log.warn("Previous ReAct run still in flight when a new run started; sealing it as interrupted");
+                log.warn("新一轮开始时上一轮 ReAct 仍未结束，按中断收尾");
                 sealInterruptedTurnLocked();
             }
             runInFlight = true;
@@ -1250,7 +1253,7 @@ public class Agent {
             if (!runInFlight) {
                 return;
             }
-            log.info("Abandoning interrupted ReAct run; later writes from its worker thread will be dropped");
+            log.info("作废被中断的 ReAct 轮次，其工作线程之后的写入都会丢弃");
             invalidateInFlightRunLocked();
             sealInterruptedTurnLocked();
         }
@@ -1320,7 +1323,7 @@ public class Agent {
                 "react",
                 "agent",
                 source,
-                java.util.Map.of(
+                Map.of(
                         "beforeMessages", beforeMessages,
                         "afterMessages", conversationHistory.size(),
                         "beforeTokens", beforeTokens,

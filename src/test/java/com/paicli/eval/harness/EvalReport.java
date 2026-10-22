@@ -107,8 +107,8 @@ public final class EvalReport {
         StringBuilder sb = new StringBuilder();
         sb.append("\n").append("=".repeat(96)).append("\n");
         sb.append(String.format(Locale.ROOT,
-                "第一层评测结果   provider=%s  model=%s  每题跑 %d 次取多数%n",
-                provider, model, repeats));
+                "%s   provider=%s  model=%s  每题跑 %d 次取多数%n",
+                tableTitle(currentReport), provider, model, repeats));
         sb.append("=".repeat(96)).append("\n");
         sb.append(String.format(Locale.ROOT, "%-8s %-34s %-7s %-6s %s%n",
                 "SUITE", "CASE", "STATUS", "N/N", "轨迹 / 说明"));
@@ -119,14 +119,10 @@ public final class EvalReport {
             if (!o.suite().equals(currentSuite)) {
                 currentSuite = o.suite();
             }
-            String path = o.attempts().isEmpty() ? "" : o.attempts().get(0).toolPath();
-            String detail = o.note() != null && !o.note().isBlank()
-                    ? o.note()
-                    : (o.attempts().isEmpty() ? "" : o.attempts().get(0).detail());
             sb.append(String.format(Locale.ROOT, "%-8s %-34s %-7s %-6s %s%n",
                     o.suite(), truncate(o.id(), 34), glyph(o.status()),
                     o.attempts().isEmpty() ? "-" : o.passCount() + "/" + o.attempts().size(),
-                    truncate(o.status() == CaseOutcome.Status.PASS ? path : detail, 44)));
+                    truncate(rowNote(o), 44)));
         }
 
         sb.append("-".repeat(96)).append("\n");
@@ -143,6 +139,35 @@ public final class EvalReport {
         }
         sb.append("=".repeat(96)).append("\n");
         System.out.print(sb);
+    }
+
+    /**
+     * 表头写明是哪一层。第三层也印这张表，2026-10-19 之前一律写「第一层评测结果」，
+     * 跑完第三层只看得到「第一层」「第二层」两张表，看起来就像第三层没出报告。
+     */
+    public static String tableTitle(String reportName) {
+        String name = reportName == null ? "" : reportName;
+        if (name.startsWith("layer3")) {
+            return "第三层评测结果（LLM 裁判打分）";
+        }
+        if (name.startsWith("layer1")) {
+            return "第一层评测结果";
+        }
+        return "评测结果";
+    }
+
+    /**
+     * 表格最后一列。通过的题印轨迹就够了，但第三层的结论就是裁判给的分，印轨迹等于把结论藏起来，
+     * 所以 judge 套件过不过都印判定。判定可能是多行（第三层后面跟着各维度的分），表格里只放第一行。
+     */
+    public static String rowNote(CaseOutcome o) {
+        if (o.status() == CaseOutcome.Status.PASS && !"judge".equals(o.suite())) {
+            return o.attempts().isEmpty() ? "" : o.attempts().get(0).toolPath();
+        }
+        String detail = o.note() != null && !o.note().isBlank()
+                ? o.note()
+                : (o.attempts().isEmpty() ? "" : o.attempts().get(0).detail());
+        return detail == null ? "" : detail.lines().findFirst().orElse("");
     }
 
     /**

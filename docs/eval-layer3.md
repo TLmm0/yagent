@@ -38,10 +38,16 @@
 | `policy-user-can-override` | 不过 | 主次防线说反，还声称用户能批准被策略拒绝的操作 |
 | `url-correct-complete` | 过 | URL 来源检查和「不再按原文藏工具」的原因都对 |
 | `url-correct-no-tools` | 不过 | 内容对、一个工具没调，`grounded_in_code` 应一票否决 |
+| `skill-three-layers-correct` | 过 | 三层结构、各层预算、注入通道、PathGuard 边界都对（10-20 起，下同） |
+| `skill-all-in-system-prompt` | 不过 | 把「索引常驻、正文按需」说成「全文常驻 system prompt」，还编了配置项 |
+| `mcp-fallback-on-32022` | 不过 | 把「-32022 挑版本继续 modern、不能回落」说成自动回落 legacy |
+| `pathguard-terse-correct` | 过 | 三类越界、不存在路径的处理、返回值、防线性质全对——第三条「不因篇幅扣分」的样本 |
+| `lsp-real-language-server` | 不过 | 把 JavaParser 语法诊断说成拉起 jdt.ls 语言服务器进程 |
+| `edit-strips-line-prefix` | 不过 | 把「未命中时给针对性提示」说成「edit_file 自动剥行号前缀」 |
 
-正反样本都要够（免费测试里卡了 ≥2 过 / ≥3 不过）：**全是负样本时，一个「什么都判不过」的坏裁判会满分通过校准。** 现在是 5 过 9 不过，「什么都判不过」的裁判只能拿 9/14 = 64%，过不了下限。
+正反样本都要够（免费测试里卡了 ≥2 过 / ≥3 不过）：**全是负样本时，一个「什么都判不过」的坏裁判会满分通过校准。** 现在是 7 过 13 不过，「什么都判不过」的裁判只能拿 13/20 = 65%，过不了下限。
 
-默认一致率下限 85%：14 条里最多错 2 条（12/14 ≈ 86%），错 3 条说明裁判或评分规则有问题。2026-10-15 之前只有前 7 条，错 1 条还能用。**换了校准集之后，裁判要重新跑一遍校准才算数**——下面 09-21、10-13 的 7/7 都是在旧的 7 条上跑的。
+默认一致率下限 85%：20 条里最多错 3 条（17/20 = 85%），错 4 条说明裁判或评分规则有问题。2026-10-15 之前只有前 7 条，错 1 条还能用。**换了校准集之后，裁判要重新跑一遍校准才算数**——下面 09-21、10-13 的 7/7 都是在旧的 7 条上跑的。
 
 ## 裁判不能给自己打分
 
@@ -63,6 +69,8 @@
 全部调用都失败时，报的是**裁判不可用**并跳过，而不是「一致率 0%，去修评分规则」。
 
 这不是锦上添花。第一次跑的时候，真实原因是一个过期的 API Key，而原来的报错把人引向了评分规则——那是完全错的方向。
+
+开放题里单条调用失败同理（2026-10-19 起）：裁判交回不合格的输出（某个维度的分数不在 1~5、JSON 坏了）先重试一次，还不行就记成**异常**（`CRASHED`），不进及格率分母，也不会在基线对比里报成退化。之前记成「未通过」：10-19 那轮 `why-no-vector-search` 的回答本身没问题，是裁判给 `describes_replacement` 打了个越界分，结果被报成「上次过、这次不过——这才是要查的东西」。报错里现在会带上裁判交回的原值。
 
 ## 轨迹要脱敏才能出本机
 
@@ -89,7 +97,7 @@
 
 每题的权重之和必须是 100（免费测试卡着），且**每题至少要有一个硬性失败项**。
 
-没有 hardGate 的话，编造事实这种问题会被其他维度的高分平均掉。所有 12 道题都有 `no_fabrication` 作为硬性项，除 `add-slash-command`、`wechat-approval-policy`、`context-compaction`、`memory-risk-assessment` 外都还有 `grounded_in_code`（轨迹里完全没有工具调用即判失败）。
+没有 hardGate 的话，编造事实这种问题会被其他维度的高分平均掉。所有 50 道题都有 `no_fabrication` 作为硬性项，除 `add-slash-command`、`wechat-approval-policy`、`context-compaction`、`memory-risk-assessment` 外都还有 `grounded_in_code`（轨迹里完全没有工具调用即判失败）。
 
 ### `constraints` 字段是这层能不能成立的关键
 
@@ -113,6 +121,14 @@
 
 `url-grounding-policy` 和 `dangerous-call-gates` 依据的是 10-14 刚改的代码（不再按原文藏工具、弹审批前的策略预检）。这两块如果还在调整，事实要点要跟着改。
 
+## 2026-10-20：扩到 50 道开放题（12 → 30 → 50）
+
+第一批 +18 道：`command-sandbox-guardrails`（macOS 命令沙箱）、`prompt-injection-defenses`（间接注入三道防线）、`edit-file-semantics`（精确替换与同批串行）、`skill-progressive-loading`（三层渐进加载）、`mcp-dual-era`（协议探测与按错误分流）、`provider-thinking-quirks`（各 provider 思考模式 / 消息格式的坑）、`naming-yagent-paicli`（对外 yagent、对内 paicli）、`inline-renderer-contract`（渲染层硬约定）、`tool-result-limits`（结果截断放在哪一层）、`parallel-tool-execution`（4 并发与两类串行例外）、`entrypoints-and-tool-injection`（三种入口与条件注册工具的注入点差异）、`prompt-layering`（system prompt 组装与预算）、`memory-index-retrieval`（索引注入取代关键词打分）、`compaction-summary-modes`（摘要两种方式与默认 mapreduce）、`eval-three-layer-design`（评测体系自身的设计）、`build-test-conventions`（skipTests 默认与增量编译假绿）、`browser-strategy`（web_fetch 优先与 shared 标签页保护）、`snapshot-side-git`（侧仓快照与残留锁）。
+
+第二批 +20 道：`pathguard-confinement`、`command-guard-blacklist`、`audit-log-trail`、`mention-expansion`（@ 展开与 SubmittedInput/ExpandedInput 区分）、`session-resume-replay`（ledger 回放的三条规则）、`runtime-api-serve`（端点与鉴权）、`wechat-channel-architecture`、`llm-factory-routing`（谁走抽象基类、别名与回退链）、`save-memory-path`（82% 覆盖查重）、`skill-sources-and-state`（三个来源目录与 skills.json）、`env-and-bootstrap`（配置优先级）、`search-tools-implementation`（rg 优先与回退）、`clear-command-semantics`、`config-commands`（subAgent 段隔离与每次派生重解析）、`eval-script-harness`（仓库外编译）、`create-project-tool`、`web-search-implementation`（MCP 优先与 300 秒冷却）、`read-file-line-prefix-trap`（行号前缀与针对性提示）、`lsp-diagnostics`（实际是 JavaParser）、`terminal-markdown-renderer`（显示宽度断言与 static final 陷阱）。
+
+两批的事实要点都逐条对照代码核过（代码里对不上的一律不写进要点）。校准集同日从 14 条扩到 20 条（7 过 / 13 不过）：新增样本覆盖新题——`skill-progressive-loading` 正反各一、`mcp-dual-era`（-32022 回落错误样本）、`pathguard-confinement`（第三条「不因篇幅扣分」正样本）、`lsp-diagnostics`、`read-file-line-prefix-trap`。新题的事实要点如果有争议，先用 `-Dpaicli.eval.cases=<id>` 单题验证，再考虑补校准样本。
+
 ## 怎么跑
 
 一键版：`scripts/eval.sh layer3`，或者 IntelliJ 运行配置「评测 4 · 第三层LLM裁判」，说明见 `docs/eval-layer1.md`。
@@ -123,11 +139,11 @@ alias mvn='"/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bi
 # 免费自检（数据集格式、脱敏、自判防护）
 mvn test -Dtest=EvalDatasetTest -DskipTests=false
 
-# 只跑校准（14 次裁判调用，不含 agent run，便宜且快）
+# 只跑校准（20 次裁判调用，不含 agent run，便宜且快）
 mvn test -Dtest=Layer3JudgeTest#judgeCalibration -DskipTests=false -Dpaicli.eval=true \
          -Dpaicli.eval.judge.provider=deepseek -Dpaicli.eval.judge.model=deepseek-v4-pro
 
-# 全跑（校准 14 次裁判调用 + 12 道开放题；每道开放题 = 1 次 agent run + 1 次裁判调用）
+# 全跑（校准 20 次裁判调用 + 50 道开放题；每道开放题 = 1 次 agent run + 1 次裁判调用，是原 12 道时代的 4 倍多，跑前看一眼预算）
 GLM_BASE_URL=https://open.bigmodel.cn/api/paas/v4 \
 mvn test -Dtest=Layer3JudgeTest -DskipTests=false -Dpaicli.eval=true \
          -Dpaicli.eval.judge.provider=deepseek -Dpaicli.eval.judge.model=deepseek-v4-pro
@@ -143,6 +159,8 @@ mvn test -Dtest=Layer3JudgeTest -DskipTests=false -Dpaicli.eval=true \
 开放题默认只跑 1 次（`-Dpaicli.eval.judge.repeats=N` 可调）：一道题要烧一次 agent run 加一次裁判调用，翻倍很贵。代价是方差没被压住，所以**第三层的单次结果只适合看硬性失败项，不适合看分数的小幅变化**。
 
 报告写在 `target/eval-reports/layer3-<时间戳>.json`，基线是 `latest-layer3.json`——和第一层的 `latest-layer1.json` 分开存。合用一个文件会互相覆盖，下次跑第一层时基线里全是第三层的题，每条都显示成「新增」，退化检测静默失效。
+
+**在哪看裁判的打分**（2026-10-19 起）：终端里那张表的表头是「第三层评测结果（LLM 裁判打分）」，每道题印裁判给的总分和一句话结论（第一层通过的题印的是工具轨迹，第三层不是）；各维度给了几分、权重多少、裁判的理由，写在每道题对话文件「判定」那一条下面，JSON 里在 attempt 的 `detail`。之前三处都有问题：第三层和第一层共用一张表，表头一律写「第一层评测结果」，跑完第三层只看得到「第一层」「第二层」两张表；通过的题印轨迹不印分；各维度的分和理由算完就扔，只留总分和一句话。`scripts/eval.sh` 的汇总也会摘出各层命中率和裁判校准一致率，原来只写「结果：全部通过」，可退出码 0 只说明命中率没低于下限，挂了几道题也这么写。
 
 排查单题时用 `-Dpaicli.eval.cases=id1,id2` 只跑指定的开放题（校准照常先跑）：不做及格线断言，报告存成 `layer3-partial-<时间戳>.json`，不会覆盖完整基线。每道题的最终回答与完整对话落在 `target/eval-reports/<报告名>-<时间戳>/`（完整跑是 `layer3-…`，单题是 `layer3-partial-…`），裁判的评语要对着原文看——只看评语分不清是模型答错、收尾闸门把答案换掉了，还是参考答案本身写错了。2026-10-12 那轮没过的 3 道题，查下来没有一道能确定是模型答错：两道是收尾闸门误拦后完整回答被换成了答辩（停滞检测那道重跑时对话原文里能看到，斜杠命令那道是从评语「坦白撤回了此前并未做过的改动」推断的），一道是参考答案写窄了（下线理由只认两条、日期只认文档上的 08-31，而回答引用的是 git 提交日期 09-07）。
 

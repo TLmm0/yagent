@@ -9,7 +9,8 @@ import java.util.Objects;
  *
  * <p>它不是事实冲突消解器。只有处于相同 type/scope/project 去重域的条目才会比较内容；
  * 内容比较先消除 Unicode 宽窄、大小写、空白和普通标点差异，再保守地容忍少量中文语法助词。
- * 数字、代码符号或实质文字不同的事实会继续保留，交给用户审计和删除。</p>
+ * 数字、代码符号或实质文字不同的事实在这一层继续保留——「Java 17」和「Java 21」是新说法取代旧说法
+ * 还是两件事，由 {@link MemoryConflictDetector} 找出来交给模型或用户判断，判断后走冲突更新。</p>
  */
 final class MemoryDeduplicator {
     /**
@@ -36,6 +37,11 @@ final class MemoryDeduplicator {
             return false;
         }
         return hasEquivalentContent(existing.getContent(), incoming.getContent());
+    }
+
+    /** 只比内容、不看去重域：冲突更新时判断「这算不算真的改了」。 */
+    static boolean sameContent(String left, String right) {
+        return hasEquivalentContent(left, right);
     }
 
     private static boolean sameDomain(MemoryEntry left, MemoryEntry right) {
@@ -72,7 +78,7 @@ final class MemoryDeduplicator {
         return isGrammaticalVariant(first, second);
     }
 
-    private static String canonicalize(String content) {
+    static String canonicalize(String content) {
         String normalized = Normalizer.normalize(
                 content == null ? "" : content,
                 Normalizer.Form.NFKC

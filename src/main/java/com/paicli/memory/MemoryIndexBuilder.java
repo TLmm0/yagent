@@ -1,5 +1,8 @@
 package com.paicli.memory;
 
+import com.paicli.prompt.PromptRepository;
+
+import java.util.Map;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -30,8 +33,6 @@ public class MemoryIndexBuilder {
     /** 需要调 recall_memory 才能拿到全文的标记。 */
     static final String EXPAND_MARKER = "[需展开]";
 
-    private static final String HEADING = "## 长期记忆索引";
-
     private final LongTermMemory longTermMemory;
 
     public MemoryIndexBuilder(LongTermMemory longTermMemory) {
@@ -50,10 +51,10 @@ public class MemoryIndexBuilder {
     public String buildMemoryIndex(int maxTokens, String projectKey) {
         List<MemoryEntry> visible = longTermMemory.getAll().stream()
                 .filter(entry -> LongTermMemory.isVisibleInProject(entry, projectKey))
-                // project scope 优先（与当前工作更相关），同 scope 内新的在前
+                // project scope 优先（与当前工作更相关），同 scope 内最近改过的在前：预算不够时先截掉最久没动的
                 .sorted(Comparator
                         .comparing((MemoryEntry entry) -> "global".equals(LongTermMemory.scopeOf(entry)))
-                        .thenComparing(MemoryEntry::getTimestamp, Comparator.reverseOrder()))
+                        .thenComparing(MemoryEntry::getUpdatedAt, Comparator.reverseOrder()))
                 .toList();
 
         if (visible.isEmpty()) {
@@ -76,10 +77,8 @@ public class MemoryIndexBuilder {
             rendered++;
         }
 
-        StringBuilder context = new StringBuilder(HEADING).append("\n\n")
-                .append("以下是可用的长期记忆。短条目已含完整内容；标 ")
-                .append(EXPAND_MARKER)
-                .append(" 的只有摘要，需要全文时用 recall_memory 按 id 取。\n\n")
+        StringBuilder context = new StringBuilder(PromptRepository.renderBuiltinRequired("injections/memory-index.md",
+                Map.of("expandMarker", EXPAND_MARKER)))
                 .append(body);
 
         int omitted = visible.size() - rendered;
@@ -93,13 +92,14 @@ public class MemoryIndexBuilder {
     }
 
     /**
-     * 单条索引行：{@code - `id` [scope] 内容或摘要}。
+     * 单条索引行：{@code - `id` [scope · 最后更新日期] 内容或摘要}。
      *
-     * <p>id 用反引号包住，模型照抄进 recall_memory 时不容易带上多余标点。</p>
+     * <p>id 用反引号包住，模型照抄进 recall_memory / save_memory 的 replaces 时不容易带上多余标点。
+     * 日期让模型分得出新旧：两条说法矛盾时以新的为准，太久没动的版本、配置类记忆先核实再用。</p>
      */
     private String indexLine(MemoryEntry entry) {
-        StringBuilder line = new StringBuilder("- `").append(entry.getId()).append("` [")
-                .append(LongTermMemory.scopeOf(entry)).append("] ");
+        StringBuilder line = new StringBuilder("- `").append(entry.getId()).append("` ")
+                .append(label(entry)).append(' ');
 
         String content = entry.getContent() == null ? "" : entry.getContent().trim();
         if (MemoryEntry.estimateTokens(content) <= INLINE_CONTENT_MAX_TOKENS) {
@@ -121,6 +121,14 @@ public class MemoryIndexBuilder {
             return flattened;
         }
         return flattened.substring(0, SUMMARY_MAX_CHARS) + "…";
+    }
+
+    /**
+     * {@code [scope · 最后更新日期]}，索引行、召回结果和 save_memory 的候选列表用同一个写法。
+     * 写绝对日期不写「3 天前」：索引在 system prompt 里，相对时间每天变，会打掉提示词缓存。
+     */
+    static String label(MemoryEntry entry) {
+        return "[" + LongTermMemory.scopeOf(entry) + " · " + MemoryEntry.formatDate(entry.getUpdatedAt()) + "]";
     }
 
     /** 索引是一行一条，内容里的换行会破坏结构。 */

@@ -139,7 +139,8 @@ public final class TuiSessionController implements AutoCloseable {
                     + "\n/memory delete <id> - 删除单条长期记忆"
                     + "\n/memory clear - 清空长期记忆"
                     + "\n/save <事实> - 保存项目级长期记忆"
-                    + "\n/save --global <事实> - 保存全局长期记忆");
+                    + "\n/save --global <事实> - 保存全局长期记忆"
+                    + "\n/save --replace <id> <新内容> - 用新说法更新已有记忆");
             return true;
         }
         if ("/memory list".equals(lower) || "/mem list".equals(lower)) {
@@ -167,18 +168,32 @@ public final class TuiSessionController implements AutoCloseable {
         }
         if (lower.startsWith("/save ")) {
             String fact = input.substring(6).trim();
-            String scope = "project";
+            String scope = null;
+            List<String> replaces = List.of();
             if (fact.regionMatches(true, 0, "--global ", 0, 9)) {
                 scope = "global";
                 fact = fact.substring(9).trim();
             } else if (fact.regionMatches(true, 0, "--project ", 0, 10)) {
+                scope = "project";
                 fact = fact.substring(10).trim();
             }
+            if (fact.regionMatches(true, 0, "--replace ", 0, 10)) {
+                String rest = fact.substring(10).trim();
+                int end = rest.indexOf(' ');
+                replaces = java.util.Arrays.stream((end < 0 ? rest : rest.substring(0, end)).split(","))
+                        .map(String::trim)
+                        .filter(id -> !id.isEmpty())
+                        .toList();
+                fact = end < 0 ? "" : rest.substring(end + 1).trim();
+            }
             if (fact.isEmpty()) {
-                appendSystem("请提供要保存的内容，例如 /save 这个项目使用 Java 17");
+                appendSystem("请提供要保存的内容，例如 /save 这个项目使用 Java 17；更新已有记忆用 /save --replace <id> <新内容>");
+            } else if (replaces.isEmpty()) {
+                appendSystem(reactAgent.getMemoryManager()
+                        .storeFact(fact, scope == null ? "project" : scope).forUser());
             } else {
-                reactAgent.getMemoryManager().storeFact(fact, scope);
-                appendSystem("已保存到长期记忆(" + scope + "): " + fact);
+                appendSystem(reactAgent.getMemoryManager()
+                        .replaceFact(replaces, fact, scope, null, null).forUser());
             }
             return true;
         }
@@ -406,9 +421,16 @@ public final class TuiSessionController implements AutoCloseable {
         for (MemoryEntry entry : entries) {
             sb.append("- ")
                     .append(entry.getId())
-                    .append(" [").append(LongTermMemory.scopeOf(entry)).append("] ")
+                    .append(" [").append(LongTermMemory.scopeOf(entry)).append(" · ")
+                    .append(MemoryEntry.formatDate(entry.getUpdatedAt())).append("] ")
                     .append(entry.getContent())
                     .append("\n");
+            List<MemoryEntry.Revision> revisions = entry.getRevisions();
+            if (!revisions.isEmpty()) {
+                MemoryEntry.Revision last = revisions.get(revisions.size() - 1);
+                sb.append("  ↳ 上一版（").append(MemoryEntry.formatDate(last.recordedAt())).append("）: ")
+                        .append(last.content()).append("\n");
+            }
         }
         return sb.toString().trim();
     }

@@ -11,10 +11,13 @@ import com.paicli.memory.ConversationHistoryCompactor.SummaryMode;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -23,33 +26,52 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * 守 {@link CompactionScenario} 这份评测数据本身，免费、不调模型（同 {@code EvalDatasetTest} 的思路）。
  *
- * <p>压缩对比评测的结论建立在「事实落在哪」上：早期、中期的事实在开关关着时也看得到，
- * 晚期的只有分段摘要看得到。改了场景、改了压缩的拼接方式，事实就可能挪到 6 万字符的另一边，
- * 评测还会照常出数字，但已经不是在测它声称测的东西了。</p>
+ * <p>压缩对比评测按事实在会话里的位置分前半段、后半段统计，还要求分段摘要时每条事实恰好落在一段里。
+ * 改了场景、改了压缩的拼接方式，这些前提就可能不再成立，评测还会照常出数字，
+ * 但已经不是在测它声称测的东西了。</p>
  */
 class CompactionScenarioTest {
 
     private static final Path REPO = Path.of("").toAbsolutePath().normalize();
 
     @Test
-    void singlePassSeesEarlyAndMiddleFactsButNotLateOnes() {
+    void lateFactsComeAfterAllEarlierOnes() {
         CapturingModel model = new CapturingModel();
         List<Message> history = new ArrayList<>(CompactionScenario.history(REPO));
 
-        ConversationHistoryCompactor.Outcome outcome =
-                new ConversationHistoryCompactor(model, 3, SummaryMode.TRUNCATE).compactWhenNeeded(history, 0);
+        new ConversationHistoryCompactor(model, 3, SummaryMode.FULL).compactWhenNeeded(history, 0);
 
-        assertTrue(outcome.summarized());
-        assertEquals(1, model.prompts.size());
-        String seen = model.prompts.get(0);
-        assertTrue(seen.contains("(超长内容已截断)"), "场景要超过单次上限，否则测不出开关的差别");
+        String sent = model.requests.get(0);
+        int lastEarlier = -1;
+        int firstLate = Integer.MAX_VALUE;
         for (Fact fact : CompactionScenario.facts()) {
-            boolean visible = seen.contains(fact.sourceMarker());
-            assertEquals(fact.stage() != Stage.LATE, visible,
-                    fact.id() + "（" + fact.stage() + "）在单次摘要输入里" + (visible ? "看得到" : "看不到"));
+            int at = sent.indexOf(fact.sourceMarker());
+            assertTrue(at >= 0, fact.id() + " 应当在会话里");
+            if (fact.stage() == Stage.LATE) {
+                firstLate = Math.min(firstLate, at);
+            } else {
+                lastEarlier = Math.max(lastEarlier, at);
+            }
         }
-        assertTrue(seen.contains("过期时间先定 10 分钟"),
-                "F03 的旧值必须在单次摘要看得到的范围里，才测得出「把旧值当成现状」");
+        assertTrue(lastEarlier < firstLate, "报告按前半段 / 后半段分开统计，后半段的事实必须都排在前半段之后");
+    }
+
+    @Test
+    void executeToolCallerInTheScriptMatchesTheRealCode() throws IOException {
+        List<String> callers = new ArrayList<>();
+        try (Stream<Path> files = Files.walk(REPO.resolve("src/main/java/com/paicli"))) {
+            for (Path file : files.filter(p -> p.toString().endsWith(".java")).sorted().toList()) {
+                for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+                    String code = line.trim();
+                    if (code.contains("executeTool(") && !code.matches("(public|protected|private|/\\*|\\*|//).*")) {
+                        callers.add(file.getFileName().toString());
+                    }
+                }
+            }
+        }
+        assertEquals(List.of(CompactionScenario.EXECUTE_TOOL_CALLER + ".java"), callers,
+                "场景里写着「main 代码里直接调 executeTool 的只有这一处」，grep 却是在真实仓库上跑的；"
+                        + "对不上时摘要照 grep 结果写，会被裁判判成和参考事实矛盾。改 CompactionScenario.EXECUTE_TOOL_CALLER");
     }
 
     @Test

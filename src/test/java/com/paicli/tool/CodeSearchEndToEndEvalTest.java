@@ -1,5 +1,6 @@
 package com.paicli.tool;
 
+import com.paicli.prompt.PromptRepository;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.paicli.config.PaiCliConfig;
@@ -52,11 +53,7 @@ class CodeSearchEndToEndEvalTest {
     /** 命中率下限。定在 0.6 是因为 5 条用例里允许错 2 条——低于这个说明模型侧真的退化了。 */
     private static final double MIN_HIT_RATE = 0.6;
 
-    private static final String SEARCH_SYSTEM_PROMPT = """
-            你在一个 Java 项目里定位代码。只用 grep_code 和 glob_files 搜索，不要读文件、不要改文件。
-            拿到搜索结果后，如果已经能确定目标文件，直接回答该文件的仓库相对路径，不要再调工具。
-            如果还不确定，换关键词继续搜，最多再搜两轮。
-            """;
+    private static final String SEARCH_SYSTEM_PROMPT = PromptRepository.loadBuiltinRequired("eval/code-search.md");
 
     /**
      * 只给自然语言问题，模型自己想关键词，看能不能落到预期文件上。

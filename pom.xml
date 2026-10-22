@@ -224,7 +224,7 @@
                                      「harness 自己有没有坏」，必须留在日常回归里。 -->
                                 <exclude>**/eval/Layer1EvalTest.java</exclude>
                                 <exclude>**/eval/Layer3JudgeTest.java</exclude>
-                                <!-- 压缩摘要三种方式的对比评测，真调模型。守它场景数据的
+                                <!-- 压缩摘要两种方式的对比评测，真调模型。守它场景数据的
                                      CompactionScenarioTest 不调模型，留在日常回归里。 -->
                                 <exclude>**/eval/CompactionSummaryEvalTest.java</exclude>
                             </excludes>

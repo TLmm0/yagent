@@ -50,7 +50,7 @@ class ConversationHistoryCompactorFullModeTest {
         Message instruction = request.get(split);
         assertEquals("user", instruction.role());
         assertTrue(instruction.content().contains("不要调用任何工具"));
-        assertTrue(instruction.content().contains("仍未解决的问题或待办"), "保留要求和单次摘要一致");
+        assertTrue(instruction.content().contains(ConversationHistoryCompactor.RETENTION_RULES), "保留要求和单次摘要一致");
         assertNotNull(model.toolsSeen.get(0));
         assertTrue(model.toolsSeen.get(0).isEmpty(), "不带工具定义，模型只能输出文字");
         for (Message m : request) {
@@ -61,12 +61,12 @@ class ConversationHistoryCompactorFullModeTest {
     @Test
     void rebuiltHistoryHasTheSameShapeAsTheOtherModes() {
         List<Message> full = session();
-        List<Message> truncate = session();
+        List<Message> mapReduce = session();
 
         new ConversationHistoryCompactor(new RecordingModel("摘要"), 3, SummaryMode.FULL).compactWhenNeeded(full, 0);
-        new ConversationHistoryCompactor(new RecordingModel("摘要"), 3, SummaryMode.TRUNCATE).compactWhenNeeded(truncate, 0);
+        new ConversationHistoryCompactor(new RecordingModel("摘要"), 3, SummaryMode.MAP_REDUCE).compactWhenNeeded(mapReduce, 0);
 
-        assertEquals(truncate, full, "摘要内容相同时，重建结果逐条相同：区别只在摘要请求里装什么");
+        assertEquals(mapReduce, full, "摘要内容相同时，重建结果逐条相同：区别只在摘要请求里装什么");
         assertEquals("system", full.get(0).role());
         assertEquals("[已压缩的历史对话摘要]\n摘要", full.get(1).content());
     }

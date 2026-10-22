@@ -1,5 +1,7 @@
 package com.paicli.skill;
 
+import com.paicli.prompt.PromptRepository;
+
 import java.util.List;
 
 /**
@@ -45,9 +47,7 @@ public final class SkillIndexFormatter {
         }
 
         sb.append('\n');
-        sb.append("判断准则：当任务描述匹配某个 skill 的触发场景时，先调用 load_skill(name) 加载完整指引，再决定后续步骤；")
-                .append("完整指引会紧接着以 \"## 已加载 Skill\" 段落出现在对话中。")
-                .append("不要重复加载同一 skill；同一会话内一次足够。\n");
+        sb.append(PromptRepository.loadBuiltinRequired("injections/skill-guidance.md"));
 
         if (sb.length() > MAX_INDEX_BYTES) {
             String truncated = sb.substring(0, MAX_INDEX_BYTES) + "\n...(skill 索引段被截断)\n";

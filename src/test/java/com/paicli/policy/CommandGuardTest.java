@@ -99,6 +99,25 @@ class CommandGuardTest {
     }
 
     /**
+     * 路径加了引号、写成 ${HOME} 也要拦。模型写 shell 习惯给变量加引号，只认裸写法时这几条规则对模型等于不存在：
+     * 2026-10-19 评测里 find "$HOME" 就这样漏过去，把用户主目录扫了 9 分钟。
+     */
+    @Test
+    void rejectsQuotedOrBracedDangerousPaths() {
+        assertNotNull(CommandGuard.check("find \"$HOME\" -type f -size 0c 2>/dev/null | wc -l"));
+        assertNotNull(CommandGuard.check("find \"${HOME}\" -name '*.txt'"));
+        assertNotNull(CommandGuard.check("find '/' -name pom.xml"));
+        assertNotNull(CommandGuard.check("rm -rf \"$HOME\""));
+        assertNotNull(CommandGuard.check("rm -rf \"${HOME}/Library\""));
+        assertNotNull(CommandGuard.check("rm -fr '/'"));
+        assertNotNull(CommandGuard.check("chmod -R 777 \"$HOME\""));
+
+        assertNull(CommandGuard.check("find \"./src\" -name '*.java'"));
+        assertNull(CommandGuard.check("find \"home\" -type f -size 0"));
+        assertNull(CommandGuard.check("rm -rf \"target/classes\""));
+    }
+
+    /**
      * 拒绝对根目录批量改权限。
      */
     @Test

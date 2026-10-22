@@ -1,6 +1,7 @@
 package com.paicli.lsp;
 
 import com.paicli.util.AnsiStyle;
+import com.paicli.prompt.PromptRepository;
 
 import java.util.List;
 
@@ -19,8 +20,7 @@ public final class LspDiagnosticFormatter {
         int omitted = diagnostics.size() - count;
 
         StringBuilder prompt = new StringBuilder();
-        prompt.append("[LSP 诊断注入]\n");
-        prompt.append("Agent 刚修改代码后，系统收集到以下诊断。请优先修复 error，再处理 warning；不要原样重复同一处错误写法。\n\n");
+        prompt.append(PromptRepository.loadBuiltinRequired("injections/lsp-diagnostics.md"));
 
         StringBuilder display = new StringBuilder();
         display.append("\n").append(AnsiStyle.heading("🔎 LSP 诊断")).append("\n");

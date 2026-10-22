@@ -117,6 +117,8 @@ class PromptAssemblerTest {
         String prompt = PromptAssembler.createDefault().assemble(PromptMode.AGENT, PromptContext.empty());
 
         assertTrue(prompt.contains("## Working Style"));
+        // 只有「小事自己定」时，模型把替用户编新闻正文也当成小事（2026-10-19 评测 w2c-ask-news-content）
+        assertTrue(prompt.contains("缺的是事实就先问"));
         assertTrue(prompt.contains("改完要验证"));
         assertTrue(prompt.contains("没跑过的验证不能写成跑过"));
         assertTrue(prompt.contains("用户没要求时不提交、不推送"));

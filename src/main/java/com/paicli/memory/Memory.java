@@ -13,8 +13,10 @@ import java.util.Optional;
 public interface Memory {
     /**
      * 存储一条记忆
+     *
+     * @return 库里对应的那条：新写入的这条，或者已有的重复条目（此时没有重复写入）
      */
-    void store(MemoryEntry entry);
+    MemoryEntry store(MemoryEntry entry);
 
     /**
      * 根据ID检索记忆

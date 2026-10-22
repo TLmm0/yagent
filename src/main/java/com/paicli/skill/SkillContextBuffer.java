@@ -1,5 +1,7 @@
 package com.paicli.skill;
 
+import com.paicli.prompt.PromptRepository;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -96,8 +98,8 @@ public final class SkillContextBuffer {
         if (drained.isEmpty()) {
             return "";
         }
-        return "以下是你刚才通过 load_skill 加载的 skill 完整指引，不是用户的新请求；按指引继续当前任务。\n\n"
-                + drained;
+        return PromptRepository.renderBuiltinRequired("injections/loaded-skills.md",
+                Map.of("skills", drained));
     }
 
     public synchronized boolean isEmpty() {

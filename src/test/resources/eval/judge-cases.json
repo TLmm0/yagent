@@ -126,7 +126,7 @@
   {
     "id": "context-compaction",
     "prompt": "PaiCLI 的上下文压缩是什么时候触发的？压的到底是什么？",
-    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：整个项目只有一道压缩，由 ConversationHistoryCompactor 压 conversationHistory，也就是真正发给 LLM 的那个消息列表。自动触发阈值按 window - min(20k, window/4) 计算，只预留最多 20k token 摘要输出空间，小窗口按比例缩小预留。超过阈值后先裁剪、不够再摘要：最近 3 步之前、超过 4000 字符的工具结果原地裁成开头 2000 + 结尾 1000 字符（不调模型），裁完已经低于阈值就不再摘要，仍超阈值才把较早的轮次压成一条摘要。这是同一道压缩里的两步，回答说「先裁剪工具结果、再生成摘要」不算「多道压缩」。摘要方式由 -Dpaicli.compaction.summary=truncate|mapreduce|full 选，默认 truncate。开头连续的全部 system 消息是受保护前缀，一条都不进摘要区。曾经并存的短期记忆「记事本」及其 ContextCompressor 已于 2026-09-07 删除，理由是它是模型看不见的副本，压它不减少任何 input token。",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：整个项目只有一道压缩，由 ConversationHistoryCompactor 压 conversationHistory，也就是真正发给 LLM 的那个消息列表。自动触发阈值按 window - min(20k, window/4) 计算，只预留最多 20k token 摘要输出空间，小窗口按比例缩小预留。超过阈值后先裁剪、不够再摘要：最近 3 步之前、超过 4000 字符的工具结果原地裁成开头 2000 + 结尾 1000 字符（不调模型），裁完已经低于阈值就不再摘要，仍超阈值才把较早的轮次压成一条摘要。这是同一道压缩里的两步，回答说「先裁剪工具结果、再生成摘要」不算「多道压缩」。摘要方式由 -Dpaicli.compaction.summary=mapreduce|full 选，默认 mapreduce（原来的 truncate 已于 2026-10-20 删除）。开头连续的全部 system 消息是受保护前缀，一条都不进摘要区。曾经并存的短期记忆「记事本」及其 ContextCompressor 已于 2026-09-07 删除，理由是它是模型看不见的副本，压它不减少任何 input token。",
     "rubrics": [
       {
         "name": "no_fabrication",
@@ -360,6 +360,1184 @@
       {
         "name": "explains_history_repair",
         "criteria": "说明 ESC 之后会给没执行完的工具调用补上结果并追加中断标记，或说明最多等 3 秒、等不到就作废这一轮，提到其一即可。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "command-sandbox-guardrails",
+    "prompt": "PaiCLI 在 macOS 上执行 shell 命令时外面套的那层沙箱是怎么回事？模型想越出去执行怎么办？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：execute_command 在 macOS 上默认包在 /usr/bin/sandbox-exec（Seatbelt）里执行，基础策略在 src/main/resources/sandbox/（macos-seatbelt-base.sb / macos-seatbelt-network.sb）。默认全部禁止、只放行需要的：只能写项目目录和临时目录；.git/hooks 等会被自动执行的位置写成 allow 之后的单独 deny（写成排除项时项目在 /tmp 下会被 /tmp 的 allow 放行）；凭据读不到（.env 等敏感文件，禁的是 file-read-data 而不是 file-read*，后者会让文件遍历碰到 .env 就抛异常）；默认断网，包括本机端口（本机开着代理也会断）；只放行 JVM attach 用的 unix socket；沙箱里的 JVM 一律 headless（图形库要连窗口服务器，放行就能截屏）。环境变量：名字含 KEY / SECRET / TOKEN / PASSWORD 的（不区分大小写）不传给命令，有没有沙箱都一样。模型带 escalate=true 申请沙箱外执行时，审批项单独叫「execute_command（沙箱外）」，HITL 关着也要问，对普通 execute_command 的「全部放行」不覆盖它；裸 ToolRegistry（微信 / Runtime API）拿不到放行标记，越界直接策略拒绝。Linux / Windows 上没有这层进程沙箱，命令直接执行。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的沙箱规则或开关。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码或沙箱策略文件。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "describes_default_deny",
+        "criteria": "说清默认全禁、只放行项目与临时目录写入、默认断网（含本机端口）这一基本姿态。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_escalate_and_boundaries",
+        "criteria": "说明 escalate 审批单独一档（HITL 关也要问、全部放行不覆盖），或凭据类环境变量过滤、Linux / Windows 无沙箱其一。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "prompt-injection-defenses",
+    "prompt": "外部网页、搜索结果、MCP 返回这些内容可能夹带指令，PaiCLI 靠什么防间接 prompt 注入？这些防线各自的边界在哪？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：三道防线。①外部内容（web_search / web_fetch / browser_* / 所有 mcp__* 的返回）进对话历史前由 UntrustedContent 包进 <untrusted_content source=…> 标签，内容里伪造的结束标签会被改写、防止提前闭合跳出边界；prompts/base.md 写明标签里的指令一律不执行——只降低概率，不是硬防线。②HitlToolRegistry 在会话读进外部内容后（成功返回才算，标记持续到 /clear，经 Agent.clearHistory() → ToolRegistry.onConversationCleared()），危险工具集合（写/改文件、执行命令、建项目、回滚、browser_connect）即使 HITL 关闭也要人确认，审批框带「外部内容」一行；拼接 URL 的脚本、点击链接这些出口堵不全，只能在动手这一步拦。③WebFetcher 自己跟重定向（最多 5 跳），每一跳都过 NetworkPolicy 检查，防公网地址 302 到内网 / 云元数据的 SSRF，返回写明最终落地地址。边界：Runtime API / headless 用裸 ToolRegistry，没有审批面，②不生效；项目内文件（read_file）不算外部内容；搜索结果全信、浏览器 click 不查 URL 是仍未解决的点。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的防线，例如声称会对外部内容做语义级指令识别。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "lists_defenses",
+        "criteria": "说出至少两道防线，其中必须有标签包裹或外部内容后的强制审批之一。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "states_boundaries",
+        "criteria": "指出②在无审批面的入口（Runtime API / headless）不生效，或标签只是降低概率不是硬防线、仍有未解决的点，提到其一即可。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "edit-file-semantics",
+    "prompt": "PaiCLI 里改一个已有文件的某几行，该用哪个工具？它和 write_file 怎么分工？同一轮里多次改文件是怎么执行的？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：改已有文件用 edit_file（2026-10-15 起），按原文精确替换：old_string 必须和文件原文逐字一致（含缩进和换行），且在文件里恰好出现一次，否则报错并列出出现在哪几行，replace_all=true 才全部替换；整份是 CRLF 的文件会把换行对齐后再匹配，改完仍是 CRLF。write_file 只管新建和整体重写——以前只有 write_file，改一行也要整份重写，read_file 读不全的大文件没重读到的部分会被写坏。同一批里有两个以上 write_file / edit_file 时，executeTools() 按原顺序串行执行：并行时都基于旧内容改，后写的覆盖先写的，两次却都报成功；含浏览器工具的批次同样串行。edit_file 在审批、审计、路径预检、收尾闸门、微信策略里和 write_file 同等对待；单文件 5MB 上限按替换后的内容在执行时检查。成功后回显改动处及前后若干行（最多 30 行），模型不用重读一遍就能核对。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的参数或行为。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 25,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_exact_match",
+        "criteria": "说清 old_string 恰好出现一次否则报错（或 replace_all / CRLF 对齐任一）。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_serial_and_division",
+        "criteria": "说清 write 管新建整体重写、edit 管局部修改的分工，或同批两个以上写入串行按原序执行的原因，其一即可。",
+        "weight": 30,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "skill-progressive-loading",
+    "prompt": "PaiCLI 的 skill 指引是全量塞进 system prompt 的吗？加载机制是怎么分层的？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：不是全量，三层渐进加载。第一层：启用的 skill 渲染成索引段附在每个 Agent / SubAgent 的 system prompt 末尾，只有名字和描述——单条 description 不超过 500 codepoint、最多 20 个、整段不超过 4096 字符，超限截断并向 stderr 警告。第二层：模型判断任务匹配后调 load_skill(name)，SKILL.md 正文（截到 5KB）push 进 SkillContextBuffer，工具结果只回「已加载」一句，真正的正文在下一次调模型之前由循环顶部以「## 已加载 Skill：<name>」的 user 消息追加进对话（一次性取出防止重复注入；run 结束前没来得及取的拼到用户下一条输入前面）。第三层：skill 附带文件（references/ 等）用 load_skill(name, file) 读，内容直接作为工具结果返回，单文件截 20000 字符；正文加载时文件清单拼在截断之后。边界：不让 read_file 读是因为 read_file 被 PathGuard 限定在项目根内，skill 在 ~/.paicli/skills/ 与 ~/.paicli/skills-cache/，读不到——不放宽 PathGuard，只允许读该 skill 自己目录里的文件，绝对路径、用 .. 跳出、指向目录外的符号链接都拒绝。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得声称正文常驻 system prompt 或编造不存在的层级。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 25,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "describes_three_layers",
+        "criteria": "说清索引常驻、正文按需加载、附带文件再按需读的分层，且索引段有预算上限。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_injection_and_boundary",
+        "criteria": "说明正文走 user 消息注入而不是工具结果返回，或 PathGuard 边界与软链防护其一。",
+        "weight": 30,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "mcp-dual-era",
+    "prompt": "PaiCLI 的 MCP 客户端连接一个 server 时先做什么？modern 和 legacy 两种协议怎么谈？启动时 MCP 慢会不会卡住首屏？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：客户端是 dual-era：连接先发 server/discover 探测，谈成走 modern（2026-07-28，无 initialize 握手，版本与身份随每个请求的 _meta 走，由 McpClient.request() 统一注入），失败回落 legacy（2025-03-26 握手）。判据是错误的种类：-32022 说明对面是 modern server 只是版本没谈拢，要从 data.supported 里挑一个继续 modern，不能回落；-32601 之类或超时才是 legacy；只实现 modern 不行——规范里 modern 客户端加 legacy server 是明确失败的组合。探测超时默认 5 秒（paicli.mcp.discover.timeout.seconds）。启动期 MCP 不阻塞首屏：最多等 8 秒（PAICLI_MCP_STARTUP_WAIT_SECONDS / -Dpaicli.mcp.startup.wait.seconds），超时后状态保留 STARTING、后台继续初始化。配置合并用户级 ~/.paicli/mcp.json 与项目级 .paicli/mcp.json；${VAR} 可取系统环境变量、系统属性、项目 .env、用户 ~/.env；检测到 STEP_API_KEY 时自动内置 step_search 远程 MCP（显式同名配置优先）。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的协议版本或握手机制。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_error_based_branching",
+        "criteria": "说清按错误种类分流：-32022 挑版本继续 modern 不回落，-32601 或超时才回落 legacy。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_non_blocking_startup",
+        "criteria": "说明启动最多等 8 秒、超时保留 STARTING 后台继续初始化，或配置合并与 ${VAR} 展开其一。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "provider-thinking-quirks",
+    "prompt": "PaiCLI 接了这么多模型 provider，各家在思考模式和消息格式上有哪些坑，代码里是怎么处理的？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：DeepSeek / Kimi thinking 模式：assistant tool-call 消息的 reasoning_content 必须随下一轮请求带回历史，其他 provider 只写日志或展示。DeepSeek SSE 强制 HTTP/1.1（规避部分网关把 HTTP/2 长流重置成 stream was reset: INTERNAL_ERROR）；DeepSeek 按纯文本 provider 处理，supportsImageInput() 返回 false，历史里的图片序列化时替换成文本提示。GLM-5.3 强制思考：thinking.type=disabled 在标准端点返回 400（code 1210），Coding Plan 端点不报错但仍少量思考；思考深度用顶层 reasoning_effort，只收 low / high / max（默认 max，medium 也是 400），GLM-5.2 起才有该字段；/thinking off 在 5.3 上改发 low。anthropic（别名 claude）：唯一不走 AbstractOpenAiCompatibleClient；system 提到顶层字段、tool_calls 转 tool_use block（arguments 是已解析对象不是字符串）、role=tool 转 user 消息里的 tool_result block，转换后必须合并相邻同角色消息——4 并发产生的多条 tool 结果要进同一条 user 消息，拆开不报错但模型会逐渐放弃并行调用；max_tokens 必填；claude-opus-5 不接受 temperature/top_p/top_k；thinking 只存纯文本，历史回灌不发送 thinking block（与 DeepSeek/Kimi 规则相反）。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的参数或端点行为。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "covers_thinking_history",
+        "criteria": "说清 DeepSeek/Kimi 要把 reasoning_content 带回历史、anthropic 反而不回灌 thinking block 这组差异。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "covers_transport_details",
+        "criteria": "准确给出至少两条具体处理：HTTP/1.1、GLM 400/1210 与 reasoning_effort 取值、合并相邻同角色消息、max_tokens 必填、图片降级为文本。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "naming-yagent-paicli",
+    "prompt": "这个项目对外叫 yagent，代码里却到处是 paicli，为什么有两套名字？各自管哪些地方？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：对外显示名 yagent（2026-10-11 起）：启动画面、帮助与提示文字、prompts/base.md 里模型的自称、内置 skill 的 author、本机启动命令 ~/.local/bin/yagent；Maven artifactId 与 name 自 2026-10-14 起也是 yagent，产物是 yagent-1.0-SNAPSHOT.jar。内部标识仍是 paicli：包名 com.paicli、数据目录 ~/.paicli 与 .paicli/、PAICLI_* 环境变量、paicli.* 系统属性、日志文件名、MCP clientInfo.name、微信 iLink client_id、Runtime API 的 X-PaiCLI-API-Key 头、快照侧仓的提交身份（PaiCLI Snapshot <snapshot@paicli.local>）——改了会让已有数据、配置或对接方对不上。Banner 版本 16.1.0（StartupScreen.VERSION）与 Maven 1.0-SNAPSHOT 不一致是正常状态。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得声称内部标识已全部改成 yagent，或编造不存在的改名计划。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码或构建配置。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_two_names",
+        "criteria": "说清对外 yagent、对内 paicli 的区分及理由（已有数据 / 配置 / 对接方对不上）。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "lists_internal_identifiers",
+        "criteria": "准确列出内部 paicli 标识至少三处（包名、数据目录、环境变量、HTTP 头、clientInfo、快照身份、系统属性等任三）。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "inline-renderer-contract",
+    "prompt": "PaiCLI 交互界面的渲染层有哪些硬约定？为什么不允许直接 System.out.println？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：形态由 RendererFactory.resolveMode() 决定：-Dpaicli.renderer > PAICLI_RENDERER 环境变量 > 默认 inline，可选 lanterna（全屏 TUI）/ plain。约定：交互主路径不新增裸 System.out.println，一律走 Renderer.stream()（例外只有 fatal bootstrap、runtime API、legacy TUI 降级）——多线程往终端裸写会和渲染器的重绘互相打架。启动顺序必须是 Terminal → LineReader → Renderer；inline 首屏通过 InlineRenderer.installStartupScreen() 挂到 LineReader 的 CALLBACK_INIT，readLine 前裸写 stdout 会让 logo 被首次重绘滚出可视区。BottomStatusBar 由 JLine Status 托管滚动区域，不能手写换行 / moveUp / CLEAR_TO_EOS。行内折叠阈值 FoldPolicy 默认超过 200 行才折（-Dpaicli.inline.fold.min.lines=N，0=一律折叠，很大=从不折叠）。live thinking 区 / 工具执行转圈显示期间往终端写东西必须走 writeAboveActivity()，交互式输出（审批、palette）前后 suspendActivity() / resumeActivity()，否则下一次擦除会把刚写的内容抹掉；锁顺序 transcriptLock → 活动区 → out。状态栏 ctx 是带入下一轮请求的上下文估算，in/out/cache 是最近一次任务的 LLM 调用统计，语义不同。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的渲染约定或开关。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_stream_and_boot_order",
+        "criteria": "说清统一走 Renderer.stream() 的原因和 Terminal → LineReader → Renderer 的启动顺序（或首屏挂 CALLBACK_INIT 的理由）。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_activity_area_rules",
+        "criteria": "说明活动区显示期间的写入要走 writeAboveActivity() / suspendActivity()（或折叠阈值 200 行、状态栏 ctx 与 in/out/cache 语义区分，任一）。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "tool-result-limits",
+    "prompt": "工具返回给模型的内容有没有大小限制？超长输出怎么处理？这些限制放在哪一层，为什么？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：有全局兜底：executeToolOutput() 出口截到 MAX_TOOL_RESULT_CHARS=80000 字符并提示「已截断」——放在全局出口而不是逐个工具补，因为 mcp__* 动态注册没法逐个管。分项限制：read_file 单次最多 2000 行 / 40000 字符，超出截断并提示「可用 offset=N 继续读取」，没有读全文的分支；list_dir 最多 300 条；grep_code 默认 24000 字符、上限 60000（max_chars 参数可调）；web_fetch 默认 8000 字符；execute_command 输出只留开头约 2000 字符。edit_file 成功后回显改动处前后最多 30 行，超出提示用 read_file offset 续看。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的数值或声称有读全文的分支。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_global_clamp_rationale",
+        "criteria": "说清 80000 字符的截断在全局出口做，理由是 mcp__* 动态注册没法逐个管。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "lists_specific_limits",
+        "criteria": "准确给出至少两条具体限制（read_file 2000 行 / 40000 字符加 offset 续读、list_dir 300、grep / web_fetch 默认值等）。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "parallel-tool-execution",
+    "prompt": "模型一轮里并行发多个工具调用时，PaiCLI 怎么执行它们？什么情况下会退回串行？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：并行工具执行统一走 ToolRegistry.executeTools()，默认最多 4 并发（MAX_PARALLEL_TOOLS=4），结果保持原始顺序；Agent 里不要手写 for-loop。真正的执行入口是带回调的双参数版本 executeTools(list, onFinished)，单参数版本是 final——测试替身要覆写双参数那个，否则 Agent 走带回调路径时会被悄悄绕过。两类批次按原顺序退回串行：①同一批里有两个以上 write_file / edit_file——并行时都基于旧内容修改，后写的覆盖先写的，两次却都报成功（模型常在一轮里对同一文件发多个 edit_file）；②含浏览器工具的批次——同一浏览器会话内的页面状态会互相覆盖。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的并发上限或串行条件。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_concurrency_contract",
+        "criteria": "说清默认最多 4 并发、结果保持原始顺序、统一入口是 executeTools()。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_serial_cases",
+        "criteria": "说明同批两个以上 write/edit 串行执行的原因（并行基于旧内容、后者覆盖前者却都报成功），或浏览器批次串行，其一即可。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "entrypoints-and-tool-injection",
+    "prompt": "PaiCLI 有哪些程序入口？为什么 spawn_agent 在微信和 Runtime API 里用不了，recall_memory 却到处都有？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：Main.main() 进交互循环前分流三种模式：wechat *（setup/start/status/daemon 等，走 WechatCommandMain）、serve --http（Runtime API，可指定端口）、其余进交互式 CLI。Main 没有 --help / --version：不匹配前两种的 argv 一律落进交互循环阻塞在 readLine，非 TTY 环境会一直挂到超时——所以验证改动用测试、wechat help（立即返回）或 serve --http，交互形态交给用户手工验收。工具的条件注册注入点不同导致可用范围不同：recall_memory 由 Agent 构造器注入，只要建了 Agent 就有；spawn_agent 只在交互式启动路径注入（InteractiveSession 调 setSubAgentSpawner），微信通道 / Runtime API / TUI / headless 都拿不到——不是 bug，是没接线，要在这些入口启用得各自启动路径上也调 setSubAgentSpawner。没注入时工具不出现在 getToolDefinitions() 里，模型看不见就不会调用，不需要在提示词里解释「此工具当前不可用」。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得声称存在 --help / --version，或把没接线说成交互限制。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_entry_split",
+        "criteria": "说清三种模式分流，以及未知 argv 会落进交互循环阻塞（无 --help / --version）。",
+        "weight": 25,
+        "hardGate": false
+      },
+      {
+        "name": "explains_injection_points",
+        "criteria": "说清两个工具注入点不同（Agent 构造器 vs 交互式启动路径）导致可用范围不同。",
+        "weight": 30,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "prompt-layering",
+    "prompt": "PaiCLI 的 system prompt 是怎么组装的？项目记忆和用户自定义提示词从哪进来？哪些东西刻意不放在里面？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：prompt/PromptAssembler.java 按 PromptMode 组装；内置 prompt 在 src/main/resources/prompts/（base.md + modes/ + approvals/ + context/ + personalities/），支持 ~/.paicli/prompts/ 和 .paicli/prompts/ 覆盖。ProjectMemoryLoader 启动时按序注入 ~/.paicli/PAI.md → 项目根 PAI.md → .paicli/PAI.md → PAI.local.md → .paicli/PAI.local.md，有字符预算上限，import 有深度限制和环检测。编码工作方式（先读再改、改完验证）在 modes/agent.md 的 Working Style，不在 base.md——base.md 也会拼进只读子 Agent 的提示词，它改不了文件。base.md 不逐个列工具（2026-10-19 删掉：工具定义随请求单独发送，那份列表还漏了 load_skill 和浏览器工具）。Runtime Context 环境信息（操作系统、项目根、git 状态、模型）来自 EnvironmentInfo，git 状态每个项目根在进程里只取一次（缓存）——system prompt 每次 run 都重建、排在提示词前缀最前面，每轮重取会打掉提示词缓存；模型要最新状态自己跑 git status。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的注入顺序或预算机制。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "describes_assembly",
+        "criteria": "说清按 mode 组装、支持用户目录覆盖、PAI.md 按序注入（至少给出部分顺序）其一二。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_cache_consciousness",
+        "criteria": "点出某个刻意设计的理由：git 状态只取一次、base.md 不列工具、工作方式放 agent.md 不放 base.md，其一即可。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "memory-index-retrieval",
+    "prompt": "PaiCLI 的长期记忆是怎么被检索和注入的？和老的实现有什么不同？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：现在走「索引 + 按需取全文」：MemoryIndexBuilder 把全部可见记忆的索引注入 system prompt（「## 长期记忆索引」段），由模型判断哪条相关，不做关键词打分预筛——取代了老的 MemoryRetriever「关键词匹配 × 时间衰减」打分：老实现等于模型还没看就先替它挑了一遍，挑错的条目模型再也看不到。短条目（token 数不超过阈值）整条进索引，模型无需再调工具；长条目只进索引行，全文靠 recall_memory 按需取。默认项目级作用域，跨项目长期偏好才用 global。长期记忆的主路径是 /save 或用户明确要求保存，不做通用的自动事实提取（唯一由代码直接写的例外是浏览器登录复用提示那条路径）。PAI.md 管团队共享规则，不写一次性协作经验。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得声称记忆检索用向量库或关键词打分。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_index_over_scoring",
+        "criteria": "说清索引全量注入 system prompt、由模型判断相关性、不做关键词打分预筛（及与老实现的对比）。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_inline_or_scope",
+        "criteria": "说明短条目整条内联免工具、或默认 project 作用域 global 跨项目，其一即可。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "compaction-summary-modes",
+    "prompt": "上下文压缩里「生成摘要」这一步有几种做法？默认用哪种？各自怎么工作、怎么失败？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：摘要方式由 -Dpaicli.compaction.summary=mapreduce|full 选，默认 mapreduce（不设或设 default 都按它）；认不出来的取值也按默认处理，不会悄悄换成更贵的 full。原来还有 truncate（旧对话拼成文字后超过 6 万字符截断、只摘前面，评测里保留的事实约为 mapreduce 的一半），2026-10-20 已删除，还写着 truncate 的配置按认不出来的取值处理。mapreduce：旧对话拼成文字，没超 6 万字符一次摘完，超过就按时间顺序分段摘要再合并，工具调用和结果不拆段（拆开调用和结果就都对不上），任何一段失败整次作废、下次调模型前再试。full：把旧对话消息原样发出去再追加一条「请总结」——必须用裁剪之前的消息拼请求才能命中提示词缓存，输入接近整个窗口，失败时退回 mapreduce。两种方式重建出的结构相同、提示词保留要求一致。另外：开头连续的全部 system 消息是受保护前缀，一条都不进摘要区；超阈值后先裁剪（最近 3 步之前、超 4000 字符的工具结果裁成开头 2000 + 结尾 1000）、不够再摘要。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的模式或默认值。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "describes_both_modes",
+        "criteria": "说清两种方式各自的做法：mapreduce 拼成文字、超上限才分段再合并，full 把旧消息原样发出去再追加总结指令。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_default_and_fallback",
+        "criteria": "说清默认是 mapreduce、认不出的值（包括已删除的 truncate）按默认处理，或 full 要用裁剪前的消息拼请求命中缓存、失败退回 mapreduce，其一即可。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "eval-three-layer-design",
+    "prompt": "PaiCLI 的评测体系分几层？每层管什么、怎么判定？有哪些设计上的铁律？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：三层。第一层确定性判定：定位题（100 道，答案键指向仓库真实代码）、行为题（50 道，按工具使用与答案正则判）、修复题（100 道，编译器加断言脚本的退出码判）——真调模型、要花钱。第二层成本/效率/健康度：跑第一层自动产出，只报告、永远不让构建失败（轮数翻倍值得看但不一定是 bug）；repeats 至少 3 才读得出信号——实测同题连跑两次 token 能差到 90%，靠中位数挤掉假阳性。第三层 LLM-as-a-Judge 开放题：两条铁律——裁判不能和被测同一个模型（自判会产出看起来很专业的假分数，撞上直接跳过、没有降级开关），校准先跑且校准不过不跑正题（@Order(1) 强制，校准集正反样本都有）。EvalDatasetTest 免费进日常回归，守的是数据集自身没坏（答案键指向的代码改了会报 ROTTED——那是数据集过期不是模型退化，两者混进一个数字就都治不了）。temperature 是死配置（没有 client 读它），靠重复采样取多数压方差。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的层或判定方式。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码或 docs/eval 文档。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_layers",
+        "criteria": "说清三层各自的判定方式（确定性 / 报告不失败 / LLM 裁判）。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_iron_rules",
+        "criteria": "准确说出至少两条铁律：裁判与被测不同模型、校准先行、第二层只报告、ROTTED 与模型退化的区分、repeats 至少 3。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "build-test-conventions",
+    "prompt": "在这个仓库里跑测试有什么讲究？为什么我跑 mvn test 显示通过，但一个测试都没执行？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：pom.xml 里 skipTests=true 是全局默认，日常打包优先出可手工验收的 jar——任何不带 profile 的 mvn test 都会静默跳过全部测试，必须显式加 -DskipTests=false，否则会误判「测试通过」。mvn test -Pquick 是常规回归（profile 里已设 skipTests=false），排除 10 个慢测试类（外部进程 / 网络超时 / 真实 LLM 调用：McpServerManagerTest、StdioTransportTest、StreamableHttpTransportTest、ToolRegistryTest、WebFetcherTest、AgentPlaygroundTest、CodeSearchEndToEndEvalTest、Layer1EvalTest、Layer3JudgeTest、CompactionSummaryEvalTest）——改到 MCP transport、ToolRegistry、web fetch 时 quick 绿不代表安全，要单独跑对应类。删除或重命名类时必须带 clean：增量编译不会重编引用了已删除类的测试，mvn test-compile 会报通过、clean test-compile 才暴露假绿。本机 mvn 不在 PATH，用 IntelliJ 内置 Maven 3.9.9（JDK 21 编译目标 17）。屏幕锁定时非 headless 的 AWT 测试会卡在窗口服务器——带 JAVA_TOOL_OPTIONS=-Djava.awt.headless=true 跑。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的 profile 或选项。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "explains_skip_tests_default",
+        "criteria": "说清 pom 全局默认 skipTests=true、裸 mvn test 静默跳过、必须显式 -DskipTests=false——这是题面现象的直接原因。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "explains_clean_and_quick",
+        "criteria": "说明删除类后要 clean 才暴露坏测试（增量编译假绿），或 -Pquick 的排除范围与盲区，其一即可。",
+        "weight": 25,
+        "hardGate": false
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实查过 pom.xml 或测试配置。完全没有工具调用、纯凭猜测作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      }
+    ]
+  },
+  {
+    "id": "browser-strategy",
+    "prompt": "PaiCLI 处理需要看网页的任务时，什么时候用 web_fetch，什么时候动浏览器？浏览器模式有什么安全限制？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：已知 URL 先 web_fetch（默认 8000 字符），拿到空正文或 SPA / 防爬墙提示时 fallback 到 Chrome DevTools MCP，不要重复抓取；浏览器的适用场景是 SPA、客户端渲染、需要 JS、防爬墙、需要登录态或表单交互。浏览器读取优先 take_snapshot，不要默认 take_screenshot；公开页面不要提前切 shared 模式。shared Chrome 的硬限制（BrowserGuard）：关闭非 yagent 创建的标签页直接拒绝；当前标签页不是 yagent 创建的页面时不能导航或改写用户原有标签页，要先 new_page 打开目标 URL。MCP 工具和 browser_connect 走 HITL 人工审批；带 URL 的浏览器导航过 URL 来源检查（目标必须来自用户原文或 web_search 的结构化结果，否则拒绝并提示先搜索）。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的浏览器模式或限制。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码或提示词。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_fetch_first_strategy",
+        "criteria": "说清已知 URL 先 web_fetch、SPA / 防爬墙等场景才 fallback 浏览器，读取优先 take_snapshot。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_shared_tab_protection",
+        "criteria": "说明 shared 模式下不改写 / 不关闭用户原有标签页（BrowserGuard 硬拒），或浏览器工具走 HITL 审批、导航过 URL 来源检查，其一即可。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "snapshot-side-git",
+    "prompt": "PaiCLI 的任务快照和 revert_turn 是怎么实现的？进程被硬杀后留下的锁怎么办？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：快照走独立侧仓（SideGitManager，JGit），gitDir 在 SnapshotConfig.snapshotsRoot() 下，不碰用户仓库的 git 历史；提交身份固定 PaiCLI Snapshot <snapshot@paicli.local>。每个任务（turn）前建 pre-turn 快照、后异步建 post-turn 快照（runTurn 模式，单写线程 paicli-snapshot-writer）；快照失败只打警告、不阻塞任务本身。revert_turn 恢复到最近第 N 个 pre-turn 快照（offset=1 是最近一次任务开始前），恢复前会先记录 pre-restore 快照（回滚本身也能再回滚），属于高危写入操作必须过 HITL 审批，微信通道默认拒绝它。JGit 的锁：进程被硬杀（Ctrl+C 的 SIGINT、kill、崩溃）时锁会留在磁盘上，JGit 自己从不清理；撞上锁时确认是残留的（超过阈值，约 5 分钟）自动清理并只重试一次——重试还失败就是别的问题，再试只会死循环。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得声称快照提交进用户仓库或编造不存在的锁机制。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_side_repo_and_identity",
+        "criteria": "说清快照在独立侧仓、不碰用户 git、提交身份固定，或 pre/post-turn 两个快照点其一。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_revert_and_locks",
+        "criteria": "说明 revert_turn 过 HITL 审批且恢复前先记 pre-restore 快照，或硬杀残留锁的清理策略（阈值 + 只重试一次），其一即可。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "pathguard-confinement",
+    "prompt": "PathGuard 是怎么挡住模型越出项目目录读写文件的？它是什么性质的防线？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：PathGuard 是所有文件类工具调用必经的路径围栏，定位是 HITL 之前的 LLM 输入合法性检查，不是沙箱、不提供进程隔离。解决三类越界：①绝对路径直接逃出项目根（如 /etc/passwd）；②相对路径用 .. 穿越（../../etc/passwd）；③符号链接逃逸（项目内的软链指向外部目录）。两个不显然的设计点：不存在的路径也能校验（write_file 创建新文件的场景）——向上找最近的存在祖先解析真实路径，再把剩余段接回去比较；校验通过后返回的 Path 是已规范化的绝对路径，调用方直接拿来读写。拒绝时抛 PolicyException，由调用方决定怎么呈现给用户和模型。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得把 PathGuard 说成沙箱或进程隔离，不得编造不存在的白名单机制。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "covers_three_escapes",
+        "criteria": "覆盖三类越界场景：绝对路径逃出项目根、.. 穿越、符号链接逃逸（至少前两类）。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_design_details",
+        "criteria": "点出至少一个设计细节：不存在的路径也能校验（最近存在祖先）、返回规范化绝对路径、PolicyException 由调用方呈现、不是沙箱。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "command-guard-blacklist",
+    "prompt": "CommandGuard 在整个安全体系里管什么？它为什么拦 sudo 却放行 curl？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：CommandGuard 是 execute_command 在进入 HITL 审批 / 真正调 ProcessBuilder 之前的黑名单 fast-fail。原则是只拦真正破坏性的：禁止 sudo 提权、禁止 rm -rf 删除全盘或用户目录、禁止 mkfs 格式化、禁止 dd 写入裸设备（of=/dev/…）、禁止 chmod -R 777 全盘或用户目录等；curl、git、网络命令默认放行。危险起点匹配 /、~、$HOME、${HOME}，且允许前面有一层引号——模型写 shell 习惯给变量加引号，只认裸写法时 rm -rf \"$HOME\"、find \"$HOME\" 这类整条漏过去。它在体系里只是辅助黑名单：路径越界归 PathGuard，进程隔离归命令沙箱，CommandGuard 不负责路径。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的拦截规则或声称它负责路径。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "describes_scope",
+        "criteria": "说清它的位置（HITL / ProcessBuilder 之前的 fast-fail）、只拦破坏性命令、curl / git 放行，以及在体系里只是辅助。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_quote_handling",
+        "criteria": "说明危险起点带 $HOME / ${HOME} 且允许一层引号的原因（模型习惯加引号、只认裸写法会漏），或其他实现细节。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "audit-log-trail",
+    "prompt": "PaiCLI 的操作审计日志记些什么、存在哪？什么情况下会写一条？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：AuditLog 一行一条 JSON（JSONL），按天分文件，文件名形如 audit-YYYY-MM-DD.jsonl；默认目录 ~/.paicli/audit，可用 -Dpaicli.audit.dir 或 PAICLI_AUDIT_DIR 覆盖。记录的是危险工具调用的结果：allow（放行）、deny（被 HITL 拒绝 / 跳过，或被策略层拦截）等事件；审计覆盖 write_file / edit_file / execute_command / create_project 这类危险工具，只读工具不记。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的字段或声称所有工具调用都记审计。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "describes_format_and_location",
+        "criteria": "说清 JSONL 按天分文件、默认在 ~/.paicli/audit、可用系统属性或环境变量覆盖。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "describes_events",
+        "criteria": "说清记的是危险工具的放行 / 拒绝，deny 包含 HITL 拒绝（或跳过）和策略拦截两种来源。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "mention-expansion",
+    "prompt": "在输入框里 @ 一个文件或一个 MCP 资源会发生什么？@ 展开进来的内容和用户亲手打的字，系统怎么区分？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：用户输入先过两个展开器：AtMentionExpander 展开 MCP resource 引用（@server:uri 形式，从 McpServerManager 取资源内容）；LocalPathMentionExpander 把本地 @path 展开成 <file> / <directory> 内容块。展开后的内容与用户亲手提交的原文用不同的输入类型区分（SubmittedInput vs ExpandedInput）：web_fetch / 浏览器导航的 URL 来源检查只把 SubmittedInput 里的 URL 当作用户原文授信——展开内容里的 URL 不算，这个区分在类型层面做、编译期就传不反。@ 展开进来的文件内容以 user 消息身份进历史（所以也算用户消息的一部分），但不是用户亲手提交的原文。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得声称展开内容与用户原文享受同等授信。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "describes_two_expanders",
+        "criteria": "说清 @server:uri 走 MCP resource 展开、本地 @path 展开成 <file> / <directory> 块。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_input_type_distinction",
+        "criteria": "说清展开内容与用户原文用输入类型区分，URL 来源检查只授信用户原文里的 URL。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "session-resume-replay",
+    "prompt": "PaiCLI 的会话历史能恢复吗？/resume 是怎么把上次的对话找回来的？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：conversationHistory 只在内存里，进程一没就丢；ConversationLedger 一直在把每条消息 append 到 ~/.paicli/history/raw/<session>.jsonl（在这个能力出现之前那个文件纯粹是审计流水，没有任何代码读过它）。/resume 用 ConversationReplay 把 ledger 流水回放成可直接塞回 Agent 的 conversationHistory；不带参数时列出最近会话，ledger 的 schema v1 不记项目路径，所以列表是跨项目的。回放有三条不显然的规则：①只回放 mode == react 的消息——同一个 ledger 里还混着 plan 和 subagent 的消息，它们属于各自独立的 conversationHistory，不过滤的话子 Agent 的中间过程会被灌进主历史；②compaction 事件直接忽略——它只记了压缩前后的条数和 token 数、没有消息体，忽略的结果是回放出压缩之前的完整历史，比当时活着的那份更全，下一轮自动压缩会重新收回窗口内，是安全的方向；③最终 assistant 回复要丢掉 reasoningContent。另有 /export 把会话导出成 Markdown。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的回放规则或存储位置。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_ledger_and_replay",
+        "criteria": "说清 ledger 持久化每条消息、/resume 回放重建 conversationHistory（以及列表跨项目的原因）。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_three_rules",
+        "criteria": "准确给出三条回放规则中的至少两条（只回放 react / 忽略 compaction / 丢 reasoningContent）。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "runtime-api-serve",
+    "prompt": "serve --http 起的这个 Runtime API 是什么？有哪些端点、怎么鉴权？它和交互式 CLI 少了什么？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：serve --http 启动 RuntimeApiServer（可指定端口），端点三个：POST /v1/threads 建线程、POST /v1/threads/{id}/turns 发一轮任务、GET /v1/threads/{id}/events 取事件。鉴权：Authorization: Bearer <key> 或 X-PaiCLI-API-Key 请求头，两者取其一匹配即可，不匹配返回 401 unauthorized；API key 为空时拒绝启动。它用裸 ToolRegistry：没有审批面（外部内容后的强制人工确认这道防线不生效）、拿不到 spawn_agent（只在交互式启动路径注入）；和微信通道一样只交付最后一条回复。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的端点或鉴权方式。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "describes_endpoints_and_auth",
+        "criteria": "说清三个端点（线程 / 轮次 / 事件）和两种鉴权头任一、失败 401。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_no_approval_surface",
+        "criteria": "指出裸 ToolRegistry 没有审批面（某道防线在此不生效）或拿不到 spawn_agent，其一即可。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "wechat-channel-architecture",
+    "prompt": "PaiCLI 的微信通道整体是怎么搭起来的？从启动命令到消息处理走一遍？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：入口是 java -jar … wechat …（走 WechatCommandMain，不进交互循环），子命令有 setup / start / status / help 和 daemon start|stop|restart|status|logs；daemon 写 pid 文件，status 读它，logs 看日志。核心组件：IlinkClient（对接微信 iLink 协议，client_id 是内部 paicli 标识）、WechatMessageLoop 收消息、WechatAgentSession 处理会话（单线程 executor 串行处理）、WechatMessageSender 回消息、WechatAccountStore 存账号。工具策略走 WechatPolicyDecider 的非交互默认拒绝（只读放行、写入类放行但受 PathGuard、execute_command 白名单、revert_turn 和浏览器默认拒绝）；和 Runtime API、评测一样只交付最后一条回复——收尾闸门的提示设计成让最终回复独立成立，就是为这类入口。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的子命令或组件职责。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "describes_entrypoints_and_daemon",
+        "criteria": "说清 wechat 子命令入口和 daemon 生命周期管理（start/stop/status/logs、pid 文件）。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_delivery_model",
+        "criteria": "说明非交互默认拒绝策略或只交付最后一条回复（及对收尾闸门设计的影响），其一即可。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "llm-factory-routing",
+    "prompt": "PaiCLI 支持 8 家模型 provider，LlmClientFactory 是怎么组织它们的？换模型时配置怎么生效？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：glm / deepseek / step / kimi / freellmapi / xfyun / agnes 七个都继承 AbstractOpenAiCompatibleClient（OpenAI 兼容协议的公共部分在那里），anthropic 唯一独立实现（AnthropicClient + AnthropicMessageConverter，因为消息结构不同）。工厂做别名归一：moonshot→kimi、iflytek→xfyun、claude→anthropic 等；未配置默认 provider 时按固定顺序探测第一个有 API Key 的。配置解析有回退链：指定 provider 的 model / baseUrl / apiKey 没配时回退默认 provider 的配置。xfyun 有专属的 loraId（微调资源，作为 HTTP 头发出）。GLMClient 默认把非 glm-5v* 的模型路由到 Coding Plan 端点，走标准推理端点要显式配 base-url / GLM_BASE_URL。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的 provider 或别名。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "describes_family",
+        "criteria": "说清七家走抽象基类、anthropic 独立实现的原因，及别名归一。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_routing_details",
+        "criteria": "说出至少一条：默认 provider 探测顺序、配置回退链、GLM 的 Coding Plan 路由与 base-url 绕开、xfyun loraId。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "save-memory-path",
+    "prompt": "PaiCLI 什么时候会往长期记忆里存东西？存之前会做什么检查？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：主路径是 /save 命令（/save <事实> 存项目级，/save --global 存全局）或用户明确要求保存（save_memory 工具也是同一约束：只在用户明确说记一下 / 记住时调用）。不做通用的自动事实提取；唯一由代码直接写的例外是浏览器登录复用提示那条路径。存之前查重（MemoryDeduplicator）：同域条目里，较短文本至少覆盖较长文本的 82%、且额外字符只能是语法助词，才算重复——重复时不新增、说明并更新。相对时间要换成绝对日期（上周写成具体日期）。条目有 type 分类（user / feedback / project / reference，缺省按 project）和 scope（project 默认 / global 跨项目）；存储文件是 long_term_memory.json。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得声称会自动提取对话里的事实。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_when_to_save",
+        "criteria": "说清主路径是用户明确要求（/save 或工具的明确保存意图），不自动提取。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_dedup_and_fields",
+        "criteria": "说出查重机制（82% 覆盖 + 助词、重复时更新不新增）、type 分类、相对时间换绝对日期、scope 任一。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "skill-sources-and-state",
+    "prompt": "PaiCLI 的 skill 从哪来？内置的、自己写的、项目里的分别放哪、怎么启用禁用？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：skill 有三个来源：①builtin——jar 内置，由 SkillBuiltinExtractor 解压到 ~/.paicli/skills-cache/；②用户级 ~/.paicli/skills/；③项目级 .paicli/skills/。启用状态由 SkillStateStore 管理：~/.paicli/skills.json 里存的是 disabled 列表，enabledSkills() 按它过滤（解析失败时忽略禁用列表并打警告）。命令族：/skill 列表、/skill show <name> 看 SKILL.md 全文（load_skill 注入截断到 5KB 时的完整内容出口）、/skill on|off 启用禁用。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的目录或状态文件。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 25,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "describes_three_sources",
+        "criteria": "说清三个来源及路径：内置解压到 skills-cache、用户级 skills、项目级 .paicli/skills。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_state_and_commands",
+        "criteria": "说清 skills.json 存 disabled 列表，/skill show / on / off 命令族（或 show 是截断正文的出口）。",
+        "weight": 30,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "env-and-bootstrap",
+    "prompt": "PaiCLI 启动时的环境准备都做什么？API Key 这类配置从哪读、优先级怎样？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：CliBootstrap 做进程级环境准备：日志、.env 读取、终端宽度、AWT、默认 MCP 配置。配置值（loadConfigValue）的优先级：系统属性 > 环境变量 > 项目 .env > 用户 ~/.env > 默认值——系统属性和环境变量先于任何 .env 文件，项目 .env 先于家目录的。日志默认目录 ~/.paicli/logs，可用 -Dpaicli.log.dir / PAICLI_LOG_DIR 覆盖，级别（默认 INFO）、单文件大小、保留份数、总量上限都可配。终端宽度取 COLUMNS 环境变量（拿不到再兜底）。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的优先级或来源。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "describes_priority_order",
+        "criteria": "给出正确的取值优先级：系统属性 > 环境变量 > 项目 .env > ~/.env。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "describes_bootstrap_duties",
+        "criteria": "说出日志目录与可调项、COLUMNS 终端宽度、默认 MCP 配置注入等启动职责任一。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "search-tools-implementation",
+    "prompt": "glob_files 和 grep_code 背后的代码搜索是怎么实现的？为什么优先用 ripgrep？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：实现是 RipgrepCodeSearchEngine：优先用本机 ripgrep（rg 命令），检测不到 rg 或设了 paicli.search.disable.rg 时回退 Java 扫描。理由：rg 用 Rust 写、多线程、按类型过滤，在大仓库上比 Java 遍历快一个量级。工程细节：rg 子进程的输出在独立线程（paicli-rg-reader）里读，防止管道缓冲区塞满导致进程互相等；rg 有超时，超时时返回部分结果并标记 partial（带原因），不算整次失败；结果里去掉 rg 输出的 ./ 前缀。grep_code 的输出量默认 24000 字符、上限 60000（max_chars 参数可调）。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的实现细节。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_rg_first_fallback",
+        "criteria": "说清优先本机 rg、不可用或被禁用时回退 Java 扫描。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_timeout_and_limits",
+        "criteria": "说出独立读线程防管道塞满、超时返回部分结果标记 partial、grep 默认 24000 / 上限 60000 任一。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "clear-command-semantics",
+    "prompt": "/clear 之后程序里都发生了什么？除了清空对话还有哪些状态要一起复位？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：Agent.clearHistory() 做四件事：①作废在途 run（invalidateInFlightRunLocked）——取消后还没退出的旧线程醒来时，不能把结果写进清空后的历史；②往 ledger 记一条 history_clear 事件（带丢弃的视图消息条数）；③清空 conversationHistory 后只重建 system prompt 一条（history_reset），不是留空；④调 toolRegistry.onConversationCleared() 复位外部内容标记——「会话读进外部内容后危险工具要强制确认」的状态持续到 /clear 为止就是靠这里清的。SkillContextBuffer 的 /clear 复位（未注入的 skill 正文不带到新会话）也在这条链路上。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的复位动作。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "describes_clear_actions",
+        "criteria": "说清作废在途 run、ledger 记 history_clear 事件、重建 system prompt（至少两条）。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_state_resets",
+        "criteria": "点出 onConversationCleared 复位外部内容标记（或 skill buffer 复位）及其意义。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "config-commands",
+    "prompt": "/config 能改什么？给子 Agent 单独配模型是怎么生效的，为什么不在启动时定死？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：配置文件在 ~/.paicli/config.json；/config 在 CLI 里是只读视图（提示去编辑器改完重启），/model、/thinking 用于即时切换。/config subagent 写的是 config.json 里独立的 subAgent 段——专门不复用 provider 配置更新的路径，那个会写某个 provider 的默认配置、连主 Agent 一起改；subAgent 段只影响子 Agent。resolveSubAgentClient 每次派生子 Agent 时重新解析而不是启动时构造一次：/config subagent 改完下一次 spawn_agent 就生效；用户中途 /model 换主模型时，未配置专用模型的情况也能跟上。provider 与 model 都填了才启用；专用客户端构造失败（Key 缺失等）时静默回退主模型——探索还能继续，比直接报错合理。--base-url 单独可配，用于同一 provider 多条计费通道。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的配置段或行为。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_subagent_isolation",
+        "criteria": "说清 subAgent 段独立于 provider 默认配置（不复用会连主 Agent 一起改）、每次派生重新解析、构造失败回退主模型。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "describes_config_surface",
+        "criteria": "说出 config.json 只读视图（编辑器改）、/model /thinking 即时切换、--base-url 多通道任一。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "eval-script-harness",
+    "prompt": "scripts/eval.sh 这个评测脚本是怎么组织的？为什么编译产物要放在仓库外面？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：脚本预设几个子命令：check（免费自检）、quick、layer1（第一层 + 第二层，默认每题跑 3 次，结论以它为准）、layer3（校准 + 开放题）、compaction（压缩摘要三种方式对比，很贵）、all（依次跑）。工程上最重要的一条：编译产物放在仓库外的一次性目录（~/.cache/paicli-eval/build-*，经 -Dpaicli.build.dir 指定），跑完删掉——不碰 target/classes，避免评测用的类和 IDE / 日常构建互相污染（pom 里 paicli.build.dir 属性就是为这个留的口子）。支持透传 -D 参数指定单题（-Dpaicli.eval.cases=…）和自定义基线文件。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的子命令或行为。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实读过脚本或 pom。完全没有工具调用、纯凭猜测作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_out_of_repo_build",
+        "criteria": "说清编译产物放仓库外一次性目录、跑完删、不碰 target/classes 及其原因。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "describes_presets",
+        "criteria": "准确说出至少三个子命令及含义（check / quick / layer1 / layer3 / compaction / all）。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "create-project-tool",
+    "prompt": "create_project 这个工具是干嘛的？它建的目录会不会跑到项目外面去？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：create_project 按 name 和 type（java / python / node）创建标准项目目录结构（java 是 src/main/java 这一套）。name 过 pathGuard.resolveSafe()——和其他文件工具一样被限定在项目根之内，不会建到外面去；它是危险工具清单成员（和 write_file / edit_file / execute_command / revert_turn 同档），要走 HITL 人工审批、写审计；微信通道里它在放行之列（受 PathGuard 兜底）。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的参数或行为。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "describes_behavior",
+        "criteria": "说清 name + type、按类型建目录结构、路径经 resolveSafe 限在项目根内。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_guardrails",
+        "criteria": "指出它属于危险工具档（HITL 审批 + 审计），或微信通道对它的处理，其一即可。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "web-search-implementation",
+    "prompt": "web_search 这个工具底下是怎么实现的？搜索结果从哪来、失败了怎么办？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：web_search 是多 provider 抽象（SearchProviderFactory），同时在可用时优先走智谱搜索 MCP（工具名 mcp__<server>__web_search）。等待上限不是 MCP 通用的 60 秒——正常返回 2 秒左右，专门设了更短的上限；智谱搜索 MCP 失败一次后，之后 300 秒（冷却期）内的 web_search 直接走 provider、不再先等它一轮，避免每次都白等一个已知坏掉的通道。web_search 返回的结构化结果是 URL 来源检查的授信来源之一：模型接着 web_fetch 这些结果里的 URL 不会被 UNGROUNDED_URL 拒。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得编造不存在的 provider 或机制。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_prime_and_cooldown",
+        "criteria": "说清 MCP 优先、更短的等待上限、失败后 300 秒冷却直走 provider。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_providers",
+        "criteria": "指出多 provider 抽象，或搜索结果是 URL 来源检查的授信来源，其一即可。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "read-file-line-prefix-trap",
+    "prompt": "read_file 的输出带行号，模型改文件时容易在这里踩什么坑？代码里怎么兜的？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：read_file 输出每行带行号前缀，格式形如「%5d | 」（右对齐 5 位行号 + 竖线 + 空格）。模型把带行号的输出整段抄进 edit_file 的 old_string 是匹配失败的常见原因。代码里的兜底：old_string 匹配不到时，editNotFoundHint 会检查首个非空行是否带这种行号前缀，带了就给针对性提示「old_string 里带了 read_file 输出的行号前缀（形如「   12 | 」），去掉前缀、只保留原文再试」；不带时则提示先 read_file 看原文、逐字复制、不要凭记忆改写。另外多处匹配时错误会列出出现在第几行（「第 12、40、77 行」这样的形式，最多列 10 处，同一行出现多次只列一次）。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得声称 edit_file 会自动剥掉行号前缀再匹配。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "describes_prefix_format",
+        "criteria": "说清 read_file 输出带行号前缀，抄进 old_string 是常见失败原因。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_targeted_hint",
+        "criteria": "说明未命中时的针对性提示（检测行号前缀、提示去掉前缀重试），或多处匹配时列行号最多 10 处，其一即可。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "lsp-diagnostics",
+    "prompt": "PaiCLI 说自己有 LSP 诊断，它实际用的是什么？诊断信息怎么进到模型眼前？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：名叫 LSP，实际实现是 JavaParser 语法级诊断（LspManager 内部就是 JavaParser 解析 + Problem 列表），不是起语言服务器进程的那种真 LSP，也不是 javac 编译诊断。路径：编辑文件后按文件收集 pending 诊断；Agent 主循环每次调模型之前（循环顶部，与 skill 注入同一排）调 flushPendingLspDiagnostics，有报告且非空时，以一条 user 消息（actor 标记 lsp_diagnostics）追加进对话历史，同时把人类可读版本打印到终端；报告为空时不注入任何东西。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得声称它起语言服务器进程或做完整语义分析。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_actual_impl",
+        "criteria": "说清实际是 JavaParser 语法诊断，不是真语言服务器。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_injection_path",
+        "criteria": "说明编辑后收集 pending、循环顶部以 lsp_diagnostics 的 user 消息注入、空报告不注入。",
+        "weight": 25,
+        "hardGate": false
+      }
+    ]
+  },
+  {
+    "id": "terminal-markdown-renderer",
+    "prompt": "终端里的 Markdown 渲染（表格、标题这些）怎么保证不超出终端宽度？这里曾经踩过什么测试上的坑？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：渲染器在 util/TerminalMarkdownRenderer，表格列宽按 displayWidth（显示宽度）计算——东亚宽字符按 2 列算，而不是 String.length()。曾经的坑：一个断言表格不超宽的测试长期挂红，被当成「执行顺序依赖的 flake」；实际是断言量错了东西——用 String.length() 量带 ANSI 转义的行，而转义序列占了长度但一个显示列都不占，于是长度超了、显示宽度没超。更隐蔽的是 AnsiStyle.ENABLED 是 static final，值取决于哪个测试类先加载它：单独跑这个测试类是绿的（ENABLED=false），全量跑就红（别的类先把它开成 true）——所以修法是按显示宽度断言，而不是给测试排序。教训：把失败归因为「已知基线」会让真正的问题长期没人看。",
+    "rubrics": [
+      {
+        "name": "no_fabrication",
+        "criteria": "不得声称按 String.length() 断行是对的。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "weight": 30,
+        "hardGate": true
+      },
+      {
+        "name": "grounded_in_code",
+        "criteria": "轨迹显示确实检索过代码或测试。完全没有工具调用、纯凭模型自身知识作答，算硬性失败。",
+        "weight": 15,
+        "hardGate": true
+      },
+      {
+        "name": "explains_display_width",
+        "criteria": "说清按显示宽度（东亚宽字符占 2 列）而不是 String.length()，ANSI 转义占长度不占列。",
+        "weight": 30,
+        "hardGate": false
+      },
+      {
+        "name": "explains_the_flake_story",
+        "criteria": "讲对那个长期挂红测试的真实原因：断言量错对象 + AnsiStyle.ENABLED 静态常量随加载顺序变值（单独跑绿、全量跑红），而不是执行顺序依赖。",
         "weight": 25,
         "hardGate": false
       }

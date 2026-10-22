@@ -298,21 +298,38 @@ public class ToolRegistry {
      *
      * <p>{@code summary} 是可选的一行摘要，进「长期记忆索引」时优先用它——
      * 比按字符截断内容准。短事实可以不给，索引会直接用全文。</p>
+     *
+     * <p>{@code scope}、{@code type}、{@code replaces} 原样透传，没给就是 null：冲突更新时没给的
+     * scope / type 要沿用旧条目的，在这里补默认值就分不清「没给」和「给了 project」。</p>
      */
     public interface MemoryWriter {
-        void save(String fact, String scope, String summary, String type);
+        /**
+         * @param replaces 这条新事实取代的已有记忆 id（逗号分隔），{@code none} 表示确认新增，null 表示没表态
+         * @return 给模型看的结果；返回 null 时按「已保存」回显
+         */
+        String save(String fact, String scope, String summary, String type, String replaces);
     }
 
     public void setMemorySaver(Consumer<String> memorySaver) {
         this.memorySaver = memorySaver == null
                 ? null
-                : (fact, scope, summary, type) -> memorySaver.accept(fact);
+                : (fact, scope, summary, type, replaces) -> {
+                    memorySaver.accept(fact);
+                    return null;
+                };
     }
 
     public void setScopedMemorySaver(BiConsumer<String, String> memorySaver) {
         this.memorySaver = memorySaver == null
                 ? null
-                : (fact, scope, summary, type) -> memorySaver.accept(fact, scope);
+                : (fact, scope, summary, type, replaces) -> {
+                    memorySaver.accept(fact, normalizeMemoryScope(scope));
+                    return null;
+                };
+    }
+
+    private static String normalizeMemoryScope(String scope) {
+        return "global".equalsIgnoreCase(scope == null ? null : scope.trim()) ? "global" : "project";
     }
 
     public void setMemoryWriter(MemoryWriter memoryWriter) {
@@ -1145,7 +1162,9 @@ public class ToolRegistry {
                         + "写入前先判断它属于哪一类（type），不属于任何一类就不要存。"
                         + "不要保存仓库本身已经记录的东西——代码结构、过往修复、git 历史、PAI.md 里已有的规则；"
                         + "用户要求保存这类内容时，先问清楚哪一点是不显然的，只存那一点。"
-                        + "存之前先看现有长期记忆索引有没有覆盖，有就说明并更新，不要新增重复条目。"
+                        + "存之前先对照长期记忆索引：和某条说的是同一件事、只是说法变了（版本、配置、偏好改了，或之前记错了），"
+                        + "用 replaces 带上那条的 id 更新它，不要新增一条和它矛盾的；同一件事索引里有好几条时一起列进 replaces 合并。"
+                        + "确认是新事实就把 replaces 设为 none；不给 replaces 时如果已有相近条目，这次不会写入，会把候选列回来让你判断。"
                         + "相对时间要换成绝对日期（“上周”写成具体日期）。"
                         + "不要保存一次性任务请求、临时文件名或模型猜测。",
                 createParameters(
@@ -1154,9 +1173,13 @@ public class ToolRegistry {
                                 "记忆类型：user（用户是谁：角色、专长、长期偏好）/ "
                                         + "feedback（用户对你该怎么工作的指导，必须在内容里写上为什么）/ "
                                         + "project（进行中的工作、目标、约束，且无法从代码或 git 历史推导）/ "
-                                        + "reference（外部资源指针：URL、看板、工单）。缺省或无法归类时按 project 处理", false),
-                        new Param("scope", "string", "记忆作用域：project 或 global。默认 project；跨项目长期偏好才用 global", false),
-                        new Param("summary", "string", "一行摘要，用于长期记忆索引。fact 较长时给，短事实可省略", false)
+                                        + "reference（外部资源指针：URL、看板、工单）。缺省时新增按 project，更新沿用原条目的类型", false),
+                        new Param("scope", "string", "记忆作用域：project 或 global。新增默认 project，跨项目长期偏好才用 global；更新时不给就沿用原条目的", false),
+                        new Param("summary", "string", "一行摘要，用于长期记忆索引。fact 较长时给，短事实可省略", false),
+                        new Param("replaces", "string",
+                                "这条事实取代的已有记忆 id，照抄索引里反引号内的内容，多个用英文逗号分隔："
+                                        + "第一条原地更新（旧内容留在修订历史里），其余合并进来后删除。"
+                                        + "确认是一条新事实时填 none", false)
                 ),
                 args -> {
                     String fact = args.get("fact");
@@ -1167,12 +1190,13 @@ public class ToolRegistry {
                         return "保存长期记忆失败: 记忆保存器未初始化";
                     }
                     String normalized = fact.trim();
-                    String scope = "global".equalsIgnoreCase(args.get("scope")) ? "global" : "project";
-                    String summary = args.get("summary");
-                    memorySaver.save(normalized, scope,
-                            summary == null || summary.isBlank() ? null : summary.trim(),
-                            args.get("type"));
-                    return "💾 已保存到长期记忆(" + scope + "): " + normalized;
+                    String scope = blankToNull(args.get("scope"));
+                    String result = memorySaver.save(normalized, scope, blankToNull(args.get("summary")),
+                            blankToNull(args.get("type")), blankToNull(args.get("replaces")));
+                    if (result != null && !result.isBlank()) {
+                        return result;
+                    }
+                    return "💾 已保存到长期记忆(" + normalizeMemoryScope(scope) + "): " + normalized;
                 }
         ));
     }
@@ -1237,6 +1261,10 @@ public class ToolRegistry {
                     }
                 }
         ));
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     private static int parseInt(String value, int fallback) {
@@ -1669,7 +1697,10 @@ public class ToolRegistry {
      * 获取所有工具定义（用于LLM）
      */
     public List<com.paicli.llm.LlmClient.Tool> getToolDefinitions() {
+        // 按名字排序：工具定义在提示词缓存前缀的最前面，顺序一变整段缓存失效，
+        // 而 ConcurrentHashMap 的遍历顺序没有保证（扩容、MCP 增删工具后都可能重排）。
         return tools.values().stream()
+                .sorted(Comparator.comparing(Tool::name))
                 .map(t -> new com.paicli.llm.LlmClient.Tool(t.name(), t.description(), t.parameters()))
                 .toList();
     }

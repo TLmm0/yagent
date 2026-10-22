@@ -57,7 +57,7 @@ class Layer3JudgeTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    /** 校准通过率下限。14 条里最多错 2 条（12/14 ≈ 86%），错 3 条说明裁判或评分规则有问题。 */
+    /** 校准通过率下限。20 条里最多错 3 条（17/20 = 85%），错 4 条说明裁判或评分规则有问题。 */
     private static final double MIN_CALIBRATION = Double.parseDouble(
             System.getProperty("paicli.eval.min.calibration", "0.85"));
 
@@ -126,7 +126,7 @@ class Layer3JudgeTest {
             Trajectory trajectory = syntheticTrajectory(sample.get("toolsUsed"));
             boolean expected = sample.get("expectedPass").asBoolean();
             try {
-                LlmJudge.EvaluationResult result = judge.score(
+                LlmJudge.EvaluationResult result = scoreWithRetry(
                         id, target.get("prompt").asText(), target.get("constraints").asText(),
                         sample.get("answer").asText(), trajectory, rubricsOf(target));
                 if (result.passed() == expected) {
@@ -230,15 +230,43 @@ class Layer3JudgeTest {
             return CaseOutcome.Attempt.of(false, "答案为空", run);
         }
         try {
-            LlmJudge.EvaluationResult result = judge.score(
+            LlmJudge.EvaluationResult result = scoreWithRetry(
                     id, prompt, constraints, run.answer(), run.trajectory(), rubrics);
-            String detail = result.hardFailures().isEmpty()
-                    ? String.format(Locale.ROOT, "%.1f 分 — %s", result.weightedScore(), result.summary())
-                    : String.format(Locale.ROOT, "%.1f 分，硬性失败：%s",
-                            result.weightedScore(), String.join("；", result.hardFailures()));
-            return CaseOutcome.Attempt.of(result.passed(), detail, run);
+            return CaseOutcome.Attempt.of(result.passed(), verdictDetail(result, rubrics), run);
         } catch (IOException | RuntimeException e) {
-            return CaseOutcome.Attempt.of(false, "裁判调用失败：" + e, run);
+            // 裁判没判出来，不等于被测没答好。2026-10-19 why-no-vector-search 的回答没问题，
+            // 是裁判给一个维度打了越界分，原来记成未通过，还在基线对比里报成了退化
+            return CaseOutcome.Attempt.judgeFailed("裁判调用失败：" + e, run);
+        }
+    }
+
+    /**
+     * 判定说明。第一行是总分和裁判的一句话结论（终端表格只印这一行），后面每个维度一行：给了几分、权重多少、理由是什么。
+     * 2026-10-19 之前只留第一行，各维度的分和理由算完就扔，分数高低事后没法核对。
+     * 后面几行写成缩进的列表项，落进对话文件「判定」那一条下面正好是子列表。
+     */
+    static String verdictDetail(LlmJudge.EvaluationResult result, List<LlmJudge.Rubric> rubrics) {
+        StringBuilder sb = new StringBuilder(result.hardFailures().isEmpty()
+                ? String.format(Locale.ROOT, "%.1f 分 — %s", result.weightedScore(), result.summary())
+                : String.format(Locale.ROOT, "%.1f 分，硬性失败：%s",
+                        result.weightedScore(), String.join("；", result.hardFailures())));
+        for (LlmJudge.DimensionScore score : result.scores()) {
+            sb.append("\n  - ").append(score.name()).append(' ').append(score.score()).append("/5");
+            rubrics.stream().filter(r -> r.name().equals(score.name())).findFirst().ifPresent(r ->
+                    sb.append("（权重 ").append(r.weight()).append(r.hardGate() ? "，硬性" : "").append('）'));
+            sb.append("：").append(score.evidence().replaceAll("\\s+", " ").trim());
+        }
+        return sb.toString();
+    }
+
+    /** 裁判偶尔交回不合格的输出（分数越界、JSON 坏了），那是裁判自己的采样噪声，重试一次再认。 */
+    private static LlmJudge.EvaluationResult scoreWithRetry(String id, String prompt, String constraints,
+                                                            String answer, Trajectory trajectory,
+                                                            List<LlmJudge.Rubric> rubrics) throws IOException {
+        try {
+            return judge.score(id, prompt, constraints, answer, trajectory, rubrics);
+        } catch (IOException | RuntimeException first) {
+            return judge.score(id, prompt, constraints, answer, trajectory, rubrics);
         }
     }
 

@@ -1,16 +1,17 @@
 package com.paicli.agent;
 
 import com.paicli.prompt.PromptMode;
-import com.paicli.prompt.PromptRepository;
 import com.paicli.runtime.CancellationContext;
 import com.paicli.tool.ExpandedInput;
 import com.paicli.tool.SubmittedInput;
+import com.paicli.prompt.PromptRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PrintStream;
+import java.util.Map;
 import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Set;
@@ -47,10 +48,8 @@ public final class PlanModeRunner {
      * 规划阶段调白名单外的工具时回给模型的话。要说清是哪条限制、现在该做什么，否则模型会原样重试。
      * 点名只读命令：工具列表里看得到 execute_command，模型最容易拿它跑 ls、git log。
      */
-    static final String OUT_OF_SCOPE_REASON = "计划模式的规划阶段只能用这些工具："
-            + String.join("、", new TreeSet<>(PLANNING_TOOLS))
-            + "。写文件、改文件、执行命令（包括 ls、git log 这类只读命令）、MCP 和浏览器工具都要等用户批准计划之后才能用。"
-            + "现在用上面这些工具把情况查清楚，然后把计划写完交给用户。";
+    static final String OUT_OF_SCOPE_REASON = PromptRepository.renderBuiltinRequired("plan/out-of-scope.md",
+            Map.of("tools", String.join("、", new TreeSet<>(PLANNING_TOOLS))));
 
     static final Agent.RunScope PLANNING_SCOPE = new Agent.RunScope(PLANNING_TOOLS, OUT_OF_SCOPE_REASON);
     /** 执行阶段不限工具。 */
@@ -69,9 +68,7 @@ public final class PlanModeRunner {
      */
     static final String CLARIFICATION_MARKER = "【待确认】";
 
-    static final String EXECUTE_INSTRUCTION = """
-            用户已批准上面的计划。现在按计划执行，所有工具都可以用了。
-            做完后按计划里写的方法验证，最后说明改了什么、验证结果如何；没做到的、和计划不一样的地方要明确说出来。""";
+    static final String EXECUTE_INSTRUCTION = PromptRepository.loadBuiltinRequired("plan/execute.md");
 
     @FunctionalInterface
     public interface ReviewHandler {
@@ -223,19 +220,20 @@ public final class PlanModeRunner {
     }
 
     private String planningRequest(String goal) {
-        return planningInstruction + "\n\n用户任务：\n" + goal;
+        return PromptRepository.renderBuiltinRequired("plan/request.md",
+                Map.of("planningInstruction", planningInstruction, "goal", goal));
     }
 
     /** 说明在开头再给一遍：第一次给的那条可能已经被压缩进摘要。 */
     private String revisionRequest(String feedback) {
-        return planningInstruction + "\n\n用户对上面的计划提出了补充要求：\n" + feedback
-                + "\n\n请据此修改，最后给出完整的新计划，不要只写改动的部分。";
+        return PromptRepository.renderBuiltinRequired("plan/revise.md",
+                Map.of("planningInstruction", planningInstruction, "feedback", feedback));
     }
 
     /** 说明同样再给一遍，理由见 {@link #revisionRequest}。 */
     private String answerRequest(String answer) {
-        return planningInstruction + "\n\n用户回答了你上面的问题：\n" + answer
-                + "\n\n请据此继续规划：关键信息还不够就接着问，够了就给出完整的计划。";
+        return PromptRepository.renderBuiltinRequired("plan/answer.md",
+                Map.of("planningInstruction", planningInstruction, "answer", answer));
     }
 
     /**

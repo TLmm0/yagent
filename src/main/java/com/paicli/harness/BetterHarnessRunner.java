@@ -8,6 +8,7 @@ import com.paicli.history.ConversationLedger;
 import com.paicli.llm.LlmClient;
 import com.paicli.skill.Skill;
 import com.paicli.skill.SkillRegistry;
+import com.paicli.prompt.PromptRepository;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -128,18 +129,15 @@ public final class BetterHarnessRunner {
         List<Lane> lanes = List.of(
                 new Lane(
                         "session-evidence",
-                        "Does the observed task episode show reproducible execution, validation, "
-                                + "safe delivery, and learning signals? Keep content-dependent claims unobserved.",
+                        PromptRepository.loadBuiltinRequired("harness/session-evidence.md"),
                         bundle.sessionEvidence()),
                 new Lane(
                         "project-harness",
-                        "Do repository guidance, validation, and delivery mechanisms make the "
-                                + "coding-agent workflow explicit and reproducible?",
+                        PromptRepository.loadBuiltinRequired("harness/project-harness.md"),
                         bundle.projectHarness()),
                 new Lane(
                         "agent-customize",
-                        "Are yagent rules, Skills, prompts, MCP surfaces, Memory entrypoints, and "
-                                + "policy assets present and coherently wired? Presence never proves use.",
+                        PromptRepository.loadBuiltinRequired("harness/agent-customize.md"),
                         bundle.agentCustomize()));
 
         List<LaneResult> laneResults =
@@ -238,26 +236,11 @@ public final class BetterHarnessRunner {
     private LaneResult analyzeLane(Lane lane,
                                    String skillGuidance,
                                    BetterHarnessOptions.Depth depth) throws IOException {
-        String system = """
-                You are one independent, read-only Better Harness evidence specialist.
-                Analyze only the supplied lane. Do not infer evidence from counts, file presence,
-                prior knowledge, or another lane. Missing evidence stays explicit.
-                Return 0-3 candidate findings for quick depth or 0-5 for normal depth.
-                For every candidate provide: dimension, observed consequence, evidence,
-                confidence, smallest repair owner, and acceptance check.
-                Do not assign the final severity or an overall score.
-
-                yagent adaptation guidance:
-                %s
-                """.formatted(skillGuidance);
-        String user = """
-                Review depth: %s
-                Lane: %s
-                Question: %s
-
-                Evidence snapshot:
-                %s
-                """.formatted(depth.name().toLowerCase(), lane.id(), lane.question(), lane.evidence());
+        String system = PromptRepository.renderBuiltinRequired("harness/specialist-system.md",
+                Map.of("skillGuidance", skillGuidance));
+        String user = PromptRepository.renderBuiltinRequired("harness/specialist-user.md",
+                Map.of("depth", depth.name().toLowerCase(), "lane", lane.id(),
+                        "question", lane.question(), "evidence", lane.evidence()));
         ledger.appendMessage("harness", lane.id(), "specialist_prompt", LlmClient.Message.user(user));
         LlmClient.ChatResponse response = llmClient.chat(
                 List.of(LlmClient.Message.system(system), LlmClient.Message.user(user)),
@@ -271,38 +254,8 @@ public final class BetterHarnessRunner {
     private Draft reconcile(List<LaneResult> laneResults,
                             String skillGuidance,
                             BetterHarnessOptions.Depth depth) throws IOException {
-        String system = """
-                You are the lead reviewer for a yagent-native Better Harness run.
-                Reconcile the three independent evidence passes. Keep only findings with a
-                defensible consequence, evidence boundary, smallest repair owner, and verifier.
-                Do not turn unobserved behavior into a negative score. Do not merge findings
-                merely because they share a theme. Assign one final severity (High, Medium, Low)
-                and one Agent Work Loop dimension to each retained finding.
-
-                Return JSON only, with this exact shape:
-                {
-                  "reportMarkdown": "# yagent Better Harness Report\\n...",
-                  "findings": [
-                    {
-                      "id": "BH-001",
-                      "severity": "High|Medium|Low",
-                      "dimension": "Task Understanding|Controlled Execution|Change Validation|Reliable Delivery|Learning Capture",
-                      "title": "...",
-                      "evidence": ["..."],
-                      "impact": "...",
-                      "repair": "...",
-                      "acceptanceChecks": ["..."]
-                    }
-                  ]
-                }
-
-                The Markdown report must contain: scope and limitations, five-dimension overview,
-                prioritized findings, three or fewer next moves, and evidence brief.
-                Write the report in Chinese. Do not claim causal improvement from one run.
-
-                yagent adaptation guidance:
-                %s
-                """.formatted(skillGuidance);
+        String system = PromptRepository.renderBuiltinRequired("harness/lead-system.md",
+                Map.of("skillGuidance", skillGuidance));
         StringBuilder user = new StringBuilder("Review depth: ")
                 .append(depth.name().toLowerCase())
                 .append("\nWorkspace: ")

@@ -57,7 +57,7 @@ class SubAgentIterationLogTest {
     /**
      * 转了两轮（一轮工具调用 + 一轮收敛）的任务，日志里的 iterations 必须是 2。
      *
-     * <p>格式上与 Agent 的 "ReAct run finished" 对齐：两条都含 {@code run finished} 与
+     * <p>格式上与 Agent 的 "ReAct 运行结束（run finished）" 对齐：两条都含 {@code run finished} 与
      * {@code iterations=}，可以用同一条 grep 统计两条路径的轮次分布。</p>
      */
     @Test

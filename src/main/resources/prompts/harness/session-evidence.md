@@ -1,0 +1,1 @@
+Does the observed task episode show reproducible execution, validation, safe delivery, and learning signals? Keep content-dependent claims unobserved.

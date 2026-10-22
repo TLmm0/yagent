@@ -4,7 +4,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.paicli.llm.LlmClient;
 import com.paicli.context.ContextProfile;
+import com.paicli.prompt.PromptRepository;
 
+import java.util.Map;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -311,12 +313,8 @@ public class AgentBudget {
 
     /** 提醒模型自己正在打转。措辞对齐 {@link #finalizationInstruction}，但不禁用工具。 */
     public String stagnationNudgeInstruction(int repeatedRounds) {
-        return String.format(Locale.ROOT,
-                "检测到你最近 %d 轮在重复同一组操作，结果没有推进。\n"
-                        + "不要再重复上面的调用。请改变思路：换一个工具、换一个参数范围，"
-                        + "或者直接说明你卡在哪里、缺什么信息。\n"
-                        + "如果已经拿到足够信息，就直接给出结论，不要再调用工具。",
-                repeatedRounds);
+        return PromptRepository.renderBuiltinRequired("agent/stagnation-nudge.md",
+                Map.of("rounds", Integer.toString(repeatedRounds)));
     }
 
     /** 检查窗口末尾是否存在重复了 stagnationWindow 次的循环节。 */
@@ -417,10 +415,8 @@ public class AgentBudget {
      * 防止模型再次进入工具循环。
      */
     public String finalizationInstruction(ExitReason reason) {
-        return "执行预算安全阀已触发：" + describeExit(reason) + "。\n"
-                + "不要再调用任何工具。请只基于当前会话和已有工具结果，给出最佳努力的部分完成结果。\n"
-                + "必须明确说明：1. 已完成；2. 已验证；3. 未完成或阻塞；4. 建议下一步。\n"
-                + "不得声称任务已经全部完成。";
+        return PromptRepository.renderBuiltinRequired("agent/budget-finalization.md",
+                Map.of("reason", describeExit(reason)));
     }
 
     private static String signatureOf(List<LlmClient.ToolCall> toolCalls) {

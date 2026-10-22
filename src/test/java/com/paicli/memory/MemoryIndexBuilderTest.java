@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -43,7 +45,43 @@ class MemoryIndexBuilderTest {
 
         assertTrue(index.contains("fact-short"), index);
         assertTrue(index.contains("本机 mvn 不在 PATH，用 IntelliJ 内置 Maven"), index);
-        assertFalse(index.contains("`fact-short` [global] " + MemoryIndexBuilder.EXPAND_MARKER), index);
+        String line = index.lines().filter(l -> l.startsWith("- `fact-short`")).findFirst().orElseThrow();
+        assertFalse(line.contains(MemoryIndexBuilder.EXPAND_MARKER), line);
+    }
+
+    /**
+     * 每行带最后更新日期：模型靠它分新旧——两条说法矛盾时以新的为准，太久没动的版本、配置类记忆先核实。
+     * 写绝对日期，不写「3 天前」，否则 system prompt 每天都变、提示词缓存跟着失效。
+     */
+    @Test
+    void indexLinesCarryTheLastUpdatedDate() {
+        Instant created = Instant.parse("2026-04-20T12:00:00Z");
+        longTerm.store(new MemoryEntry("fact-dated", "生产环境用蓝绿部署", MemoryEntry.MemoryType.PROJECT,
+                created, Map.of("scope", "global"), 10));
+
+        String index = builder.buildMemoryIndex(1000, "/repo/current");
+
+        assertTrue(index.contains("- `fact-dated` [global · " + MemoryEntry.formatDate(created) + "] 生产环境用蓝绿部署"),
+                index);
+        assertTrue(index.contains("以日期新的为准"), "索引开头要说清日期怎么用: " + index);
+    }
+
+    /**
+     * 同一作用域内按最后更新时间排：刚改过的老条目排到前面，预算不够时先截掉最久没动的。
+     */
+    @Test
+    void recentlyUpdatedEntriesComeFirstWithinScope() {
+        Map<String, String> global = Map.of("scope", "global");
+        longTerm.store(new MemoryEntry("old-but-updated", "当前项目必须使用Java17构建", MemoryEntry.MemoryType.PROJECT,
+                Instant.parse("2026-01-01T00:00:00Z"), global, 10));
+        longTerm.store(new MemoryEntry("newer", "生产环境用蓝绿部署", MemoryEntry.MemoryType.PROJECT,
+                Instant.parse("2026-03-01T00:00:00Z"), global, 10));
+        longTerm.replace(List.of("old-but-updated"), "/repo/current",
+                old -> new LongTermMemory.Draft("当前项目必须使用Java21构建", old.getType(), old.getMetadata()));
+
+        String index = builder.buildMemoryIndex(1000, "/repo/current");
+
+        assertTrue(index.indexOf("old-but-updated") < index.indexOf("newer"), index);
     }
 
     /**

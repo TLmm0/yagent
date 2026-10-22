@@ -22,12 +22,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 摘要的 map-reduce 开关。
+ * 摘要的 map-reduce 方式（2026-10-20 起是默认）。
  *
- * <p>默认方式（truncate）摘要原文超过 6 万字符就截断，丢掉的是摘要区里较新的那一段；
- * map-reduce 按时间顺序分段摘要再合并，每一段原文都有模型看过。这里守四件事：
- * 关着时行为逐字节不变；打开后原文一条不漏、一步不拆；任何一段失败整次压缩作废；
- * 原文没超上限时两种方式完全一样。</p>
+ * <p>摘要原文超过 6 万字符时按时间顺序分段摘要再合并，每一段原文都有模型看过。原来的截断方式
+ * （truncate，之前的默认）超上限只摘前面，丢掉的是摘要区里较新的那一段，同日从代码里删除。这里守四件事：
+ * map-reduce 原文一条不漏、一步不拆；任何一段失败整次压缩作废；原文没超上限时只调一次；
+ * 整段发送失败时退回分段摘要，不再截断。</p>
  */
 class ConversationHistoryCompactorMapReduceTest {
 
@@ -37,21 +37,7 @@ class ConversationHistoryCompactorMapReduceTest {
     private static final Pattern MAP_PART = Pattern.compile("切开后的第 (\\d+) 部分（共 (\\d+) 部分）");
 
     @Test
-    void offModeKeepsTheTruncatingSinglePass() throws IOException {
-        FakeSummaryModel model = new FakeSummaryModel();
-
-        String summary = compactor(model, SummaryMode.TRUNCATE).summarize(oldRegion(longSession(LONG_STEPS)));
-
-        assertEquals("单次摘要", summary);
-        assertEquals(1, model.prompts.size());
-        String prompt = model.prompts.get(0);
-        assertTrue(prompt.contains("(超长内容已截断)"), "关着时超过上限照旧截断");
-        assertTrue(prompt.contains("A-001"));
-        assertFalse(prompt.contains("A-" + LONG_STEPS), "这就是开关要补的缺口：较新的那一段模型根本没看到");
-    }
-
-    @Test
-    void onModeSummarizesEverySegmentThenMerges() throws IOException {
+    void mapReduceSummarizesEverySegmentThenMerges() throws IOException {
         FakeSummaryModel model = new FakeSummaryModel();
 
         String summary = compactor(model, SummaryMode.MAP_REDUCE).summarize(oldRegion(longSession(LONG_STEPS)));
@@ -142,16 +128,16 @@ class ConversationHistoryCompactorMapReduceTest {
     }
 
     @Test
-    void onModeWithShortHistoryIsExactlyTheOldSingleCall() throws IOException {
-        FakeSummaryModel off = new FakeSummaryModel();
-        FakeSummaryModel on = new FakeSummaryModel();
-        List<Message> old = oldRegion(longSession(5));
+    void mapReduceWithShortHistoryIsExactlyTheSingleCall() throws IOException {
+        FakeSummaryModel model = new FakeSummaryModel();
 
-        compactor(off, SummaryMode.TRUNCATE).summarize(old);
-        compactor(on, SummaryMode.MAP_REDUCE).summarize(old);
+        String summary = compactor(model, SummaryMode.MAP_REDUCE).summarize(oldRegion(longSession(5)));
 
-        assertEquals(1, on.prompts.size(), "没超上限就不分段，不多花调用");
-        assertEquals(off.prompts, on.prompts, "没超上限时两种方式发出的提示词逐字相同");
+        assertEquals("单次摘要", summary);
+        assertEquals(1, model.prompts.size(), "没超上限就不分段，不多花调用");
+        String prompt = model.prompts.get(0);
+        assertTrue(prompt.contains("U-000") && prompt.contains("A-005") && prompt.contains("C-END"),
+                "原文从头到尾都在这一次调用里");
     }
 
     @Test
@@ -170,6 +156,23 @@ class ConversationHistoryCompactorMapReduceTest {
         assertTrue(model.maxInFlight.get() >= 2, "分段摘要应当并发发出：" + model.maxInFlight.get());
         String reduce = model.reducePrompts().get(0);
         assertTrue(reduce.indexOf("第1段的摘要") < reduce.indexOf("第2段的摘要"), reduce);
+    }
+
+    @Test
+    void everySegmentIsSentAtOnce() throws IOException {
+        FakeSummaryModel model = new FakeSummaryModel() {
+            @Override
+            String mapAnswer(int part) throws IOException {
+                sleep(300);
+                return super.mapAnswer(part);
+            }
+        };
+
+        compactor(model, SummaryMode.MAP_REDUCE).summarize(oldRegion(longSession(400)));
+
+        int segments = model.mapPrompts().size();
+        assertTrue(segments > 4, "要切出超过原来上限 4 的段数才测得出：" + segments);
+        assertEquals(segments, model.maxInFlight.get(), "段数就是并发数：所有段同时发出，不再排队");
     }
 
     @Test
@@ -216,7 +219,7 @@ class ConversationHistoryCompactorMapReduceTest {
         FakeSummaryModel model = new FakeSummaryModel() {
             @Override
             String mapAnswer(int part) {
-                // 模型没守住「1-3 段」：每段摘要 2.5 万字符，三段拼起来就超过单次输入上限。
+                // 模型写得太长：每段摘要 2.5 万字符，三段拼起来就超过单次输入上限。
                 return "第" + part + "段的长摘要 " + "z".repeat(25_000);
             }
         };
@@ -283,11 +286,56 @@ class ConversationHistoryCompactorMapReduceTest {
     }
 
     @Test
-    void offModeOutcomeWordingIsUnchanged() {
+    void failedFullSummaryFallsBackToSegmentsNotTruncation() {
+        FakeSummaryModel model = new FakeSummaryModel() {
+            @Override
+            public ChatResponse chat(List<Message> messages, List<Tool> tools) throws IOException {
+                // 摘要请求固定两条消息；整段发送带着整段历史
+                if (messages.size() > 2) {
+                    throw new IOException("模拟：整段请求超出窗口");
+                }
+                return super.chat(messages, tools);
+            }
+        };
+        List<Message> history = longSession(LONG_STEPS);
+
+        ConversationHistoryCompactor.Outcome outcome = compactor(model, SummaryMode.FULL).compactWhenNeeded(history, 0);
+
+        assertTrue(outcome.summarized());
+        assertFalse(model.mapPrompts().isEmpty(), "原文超过上限，整段失败后退回分段摘要");
+        for (int step = 1; step <= LONG_STEPS; step++) {
+            String id = String.format("%03d", step);
+            assertEquals(1, promptsContaining(model.mapPrompts(), "A-" + id + "\n").size(),
+                    "第 " + id + " 步应当恰好落在一段里：退回时不能再只摘前面");
+        }
+        assertEquals("[已压缩的历史对话摘要]\n合并#1", history.get(1).content());
+    }
+
+    @Test
+    void everySummaryPromptCarriesTheSameRetentionRules() throws IOException {
+        FakeSummaryModel model = new FakeSummaryModel();
+        List<Message> history = longSession(LONG_STEPS);
+
+        compactor(model, SummaryMode.MAP_REDUCE).compactWhenNeeded(history, 0);
+        compactor(model, SummaryMode.MAP_REDUCE).summarize(oldRegion(longSession(5)));
+
+        assertFalse(model.mapPrompts().isEmpty());
+        assertFalse(model.reducePrompts().isEmpty());
+        for (String prompt : model.prompts) {
+            assertTrue(prompt.contains(ConversationHistoryCompactor.RETENTION_RULES),
+                    "单次、分段、合并的保留要求必须是同一段，评测比出来的才是方式本身的差别");
+        }
+        String header = history.get(1).content().lines().findFirst().orElseThrow();
+        assertTrue(ConversationHistoryCompactor.RETENTION_RULES.contains("「" + header + "」"),
+                "要求里点名的旧摘要开头，必须和压缩后真正写进历史的那一行一致，模型才认得出旧摘要");
+    }
+
+    @Test
+    void singleSummaryOutcomeWordingIsUnchanged() {
         List<Message> history = longSession(LONG_STEPS);
 
         ConversationHistoryCompactor.Outcome outcome =
-                compactor(new FakeSummaryModel(), SummaryMode.TRUNCATE).compactWhenNeeded(history, 0);
+                compactor(new FakeSummaryModel(), SummaryMode.FULL).compactWhenNeeded(history, 0);
 
         assertEquals(1, outcome.summaryParts());
         assertEquals("已把早期对话压缩为摘要后继续", outcome.describe());
@@ -300,9 +348,16 @@ class ConversationHistoryCompactorMapReduceTest {
         assertEquals(SummaryMode.FULL, SummaryMode.fromSettings("FULL", null));
         assertEquals(SummaryMode.FULL, SummaryMode.fromSettings(null, "full"));
         assertEquals(SummaryMode.FULL, SummaryMode.fromSettings(" ", "full"), "属性是空白时看环境变量");
-        assertEquals(SummaryMode.TRUNCATE, SummaryMode.fromSettings("truncate", "full"), "系统属性优先");
-        assertEquals(SummaryMode.TRUNCATE, SummaryMode.fromSettings(null, null), "默认截断，行为和以前一样");
-        assertEquals(SummaryMode.TRUNCATE, SummaryMode.fromSettings("on", null), "认不出来的值不能悄悄换成更贵的方式");
+        assertEquals(SummaryMode.MAP_REDUCE, SummaryMode.fromSettings("mapreduce", "full"), "系统属性优先");
+        assertEquals(SummaryMode.MAP_REDUCE, SummaryMode.fromSettings(null, null), "没设时默认分段摘要（2026-10-20 起）");
+        assertEquals(SummaryMode.MAP_REDUCE, SummaryMode.fromSettings("default", null), "写 default 就是当前的默认");
+        assertEquals(SummaryMode.MAP_REDUCE, SummaryMode.fromSettings("truncate", null), "截断方式已删除，旧配置按默认处理");
+        assertEquals(SummaryMode.MAP_REDUCE, SummaryMode.fromSettings("on", null), "认不出来的值按默认，不能悄悄换成更贵的整段发送");
+    }
+
+    @Test
+    void compactorWithoutExplicitModeUsesTheDefault() {
+        assertEquals(SummaryMode.MAP_REDUCE, new ConversationHistoryCompactor(new FakeSummaryModel(), 3, null).summaryMode());
     }
 
     // ------------------------------------------------------------------ fixtures

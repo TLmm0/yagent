@@ -24,6 +24,7 @@ import com.paicli.tool.UntrustedContent;
 import com.paicli.util.AnsiStyle;
 import com.paicli.util.TerminalMarkdownRenderer;
 import com.paicli.image.ImageReferenceParser;
+import com.paicli.prompt.PromptRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -165,7 +166,7 @@ public class SubAgent {
                 }
             }
         } catch (Exception e) {
-            log.warn("[{}] conversationHistory compaction failed", name, e);
+            log.warn("[{}] 自动压缩对话历史失败", name, e);
         }
     }
 
@@ -174,7 +175,7 @@ public class SubAgent {
         try {
             return SkillIndexFormatter.format(skillRegistry.enabledSkills());
         } catch (Exception e) {
-            log.warn("[{}] failed to build skill index", name, e);
+            log.warn("[{}] 生成 skill 索引失败", name, e);
             return "";
         }
     }
@@ -207,8 +208,8 @@ public class SubAgent {
             conversationHistory.set(0, systemMessage);
             return;
         }
-        log.warn("conversationHistory[0] role is '{}', not 'system'; inserting the system prompt instead "
-                + "of overwriting it. 「system 固定在 index 0」这条不变量已被破坏，应当修正写入方。", head);
+        log.warn("conversationHistory[0] 的角色是 '{}' 而不是 'system'，改为插入 system prompt、不覆盖原消息。"
+                + "「system 固定在 index 0」这条不变量已被破坏，应当修正写入方。", head);
         conversationHistory.add(0, systemMessage);
     }
 
@@ -220,7 +221,7 @@ public class SubAgent {
             String context = externalContextSupplier.get();
             return context == null ? "" : context.trim();
         } catch (Exception e) {
-            log.warn("[{}] failed to build external context", name, e);
+            log.warn("[{}] 生成外部上下文失败", name, e);
             return "";
         }
     }
@@ -229,7 +230,7 @@ public class SubAgent {
         try {
             return ProjectMemoryLoader.createDefault(Path.of(toolRegistry.getProjectPath())).loadForPrompt();
         } catch (Exception e) {
-            log.warn("[{}] failed to load PAI.md project memory", name, e);
+            log.warn("[{}] 加载 PAI.md 项目记忆失败", name, e);
             return "";
         }
     }
@@ -259,7 +260,7 @@ public class SubAgent {
     /** Caller-owned branch policy; the same instance may span reviewer retries. */
     AgentMessage executeWithPolicy(AgentMessage task, PrintStream out,
                                    TurnToolPolicy activeToolPolicy) {
-        log.info("[{}] executing task from {}: type={}", name, task.fromAgent(), task.type());
+        log.info("[{}] 执行来自 {} 的任务: type={}", name, task.fromAgent(), task.type());
         Objects.requireNonNull(activeToolPolicy, "activeToolPolicy");
         pruneHistoricalImagePayloads();
         refreshSystemPrompt();
@@ -284,7 +285,7 @@ public class SubAgent {
             // 与 Agent.java 对称：子 Agent 原先完全不查取消状态，用户 Ctrl+C 后
             // 它会一直跑到硬轮数上限才停。
             if (CancellationContext.isCancelled()) {
-                log.info("[{}] exploration cancelled before iteration", name);
+                log.info("[{}] 探索已取消（发起本轮调用前）", name);
                 streamRenderer.finish();
                 return AgentMessage.result(name, role, "⏹️ 已取消子 Agent 探索。");
             }
@@ -292,7 +293,7 @@ public class SubAgent {
             if (exitReason == AgentBudget.ExitReason.STAGNATION_DETECTED
                     && budget.consumeStagnationNudge()) {
                 // 与 Agent.java 对称：首次打转先提醒一次，每次 run 只发一次，再次命中才收尾。
-                log.info("[{}] stagnation detected; nudging model once before finalizing", name);
+                log.info("[{}] 检测到停滞，先提醒模型一次，再次停滞才收尾", name);
                 appendConversationMessage(
                         LlmClient.Message.user(
                                 budget.stagnationNudgeInstruction(budget.stagnationWindow())),
@@ -317,7 +318,7 @@ public class SubAgent {
                 TurnToolPolicy.ToolExposure toolExposure = activeToolPolicy.expose(toolDefinitions);
                 // 调用之前记一笔：LLM 卡住时日志里最后一行停在这里，才分得清是在等模型还是在等工具。
                 // 2026-10-14 一次子 Agent 无声卡了 3 分钟，日志只停在「executing 3 tool calls」，判断不了卡在哪。
-                log.info("[{}] calling LLM: iteration={}, messages={}, tools={}",
+                log.info("[{}] 调用模型: iteration={}, messages={}, tools={}",
                         name, budget.iteration(), conversationHistory.size(),
                         toolExposure.definitions() == null ? 0 : toolExposure.definitions().size());
                 LlmClient.ChatResponse response = llmClient.chat(
@@ -331,7 +332,7 @@ public class SubAgent {
                         response.reasoningContent());
 
                 if (CancellationContext.isCancelled()) {
-                    log.info("[{}] exploration cancelled after LLM response", name);
+                    log.info("[{}] 探索已取消（收到模型回复后）", name);
                     streamRenderer.finish();
                     return AgentMessage.result(name, role, "⏹️ 已取消子 Agent 探索。");
                 }
@@ -383,7 +384,7 @@ public class SubAgent {
                                 // 模型把白名单外的工具调用写成正文时同样该拦。
                                 toolRegistry.getToolDefinitions()));
                 if (!gateDecision.accepted()) {
-                    log.info("[{}] completion gate rejected finish: rule={}, interventions={}/{}",
+                    log.info("[{}] 收尾闸门拦下结束: rule={}, interventions={}/{}",
                             name, gateDecision.rule(),
                             completionGate.totalInterventions(), completionGate.maxInterventions());
                     // 记哨兵，理由同 Agent.java：无工具轮也继续循环时不记，纯文本对打永远攒不满周期。
@@ -405,7 +406,7 @@ public class SubAgent {
                 // 那里日志是唯一能拿到轮次分布的地方——而这个分布正是定
                 // ReadOnlyExplorer.MAX_ITERATIONS 的依据。
                 // 两条日志都含 "run finished" 和 "iterations="，可以用同一条 grep 统计。
-                log.info("SubAgent run finished: name={}, role={}, iterations={}, inputTokens={}, "
+                log.info("SubAgent 运行结束（run finished）: name={}, role={}, iterations={}, inputTokens={}, "
                                 + "outputTokens={}, cachedInputTokens={}, reasoningChars={}, answerChars={}",
                         name,
                         role,
@@ -419,7 +420,7 @@ public class SubAgent {
                 return AgentMessage.result(name, role, response.content());
 
             } catch (IOException e) {
-                log.error("[{}] LLM call failed", name, e);
+                log.error("[{}] 调用模型失败", name, e);
                 streamRenderer.finish();
                 return AgentMessage.error(name, role, "LLM 调用失败: " + e.getMessage());
             }
@@ -433,7 +434,7 @@ public class SubAgent {
             SubAgentStreamRenderer streamRenderer,
             PrintStream out) {
         String description = budget.describeExit(exitReason);
-        log.warn("[{}] run exhausted budget: reason={}, iteration={}, tokens={}/{}",
+        log.warn("[{}] 触发安全阀，转入收尾: reason={}, iteration={}, tokens={}/{}",
                 name, exitReason, budget.iteration(),
                 budget.totalInputTokens() + budget.totalOutputTokens(), budget.tokenBudget());
 
@@ -443,7 +444,7 @@ public class SubAgent {
         out.println(AnsiStyle.section("⚠️ [" + name + "] 执行预算已触发，正在整理部分结果"));
 
         try {
-            log.info("[{}] calling LLM for partial result: messages={}", name, conversationHistory.size());
+            log.info("[{}] 调用模型生成收尾结果: messages={}", name, conversationHistory.size());
             LlmClient.ChatResponse response = llmClient.chat(
                     conversationHistory,
                     List.of(),
@@ -460,7 +461,7 @@ public class SubAgent {
             streamRenderer.finish();
             return AgentMessage.result(name, role, partialResult);
         } catch (IOException e) {
-            log.error("[{}] LLM finalization call failed after budget exhaustion", name, e);
+            log.error("[{}] 安全阀收尾时调用模型失败", name, e);
             streamRenderer.finish();
             return AgentMessage.result(
                     name,
@@ -551,7 +552,7 @@ public class SubAgent {
                     name,
                     "before_next_task",
                     Map.of("messages", messageCount, "images", imageCount));
-            log.info("[{}] pruned historical image payloads before sub-agent turn: messages={}, images={}",
+            log.info("[{}] 子 Agent 本轮开始前已剥离历史图片: messages={}, images={}",
                     name, messageCount, imageCount);
         }
     }
@@ -589,7 +590,7 @@ public class SubAgent {
         if (blocked.isEmpty()) {
             return null;
         }
-        log.warn("[{}] blocked tools outside allowlist: {}", name, blocked);
+        log.warn("[{}] 拦下白名单外的工具: {}", name, blocked);
         return invocations.stream()
                 .map(invocation -> new ToolExecutionResult(
                         invocation.id(),
@@ -615,7 +616,7 @@ public class SubAgent {
                 LlmClient.Message.user(report.promptText()),
                 "lsp_diagnostics");
         out.println(report.displayText());
-        log.info("[{}] injected LSP diagnostics into sub-agent conversation", name);
+        log.info("[{}] 已把 LSP 诊断注入子 Agent 对话", name);
     }
 
     /**
@@ -628,7 +629,7 @@ public class SubAgent {
             return;
         }
         appendConversationMessage(LlmClient.Message.user(loadedSkills), "skill_injection");
-        log.info("[{}] injected loaded skill instructions into sub-agent conversation", name);
+        log.info("[{}] 已把 load_skill 读到的 skill 说明注入子 Agent 对话", name);
     }
 
     private List<ToolExecutionResult> executeToolCalls(List<LlmClient.ToolCall> toolCalls,
@@ -638,13 +639,13 @@ public class SubAgent {
         for (LlmClient.ToolCall toolCall : toolCalls) {
             String toolName = toolCall.name();
             String toolArgs = toolCall.arguments();
-            log.info("[{}] scheduling tool: {}", name, toolName);
-            log.debug("[{}] tool args [{}]: {}", name, toolName, toolArgs);
+            log.info("[{}] 调度工具: {}", name, toolName);
+            log.debug("[{}] 工具参数 [{}]: {}", name, toolName, toolArgs);
             invocations.add(new ToolInvocation(toolCall.id(), toolName, toolArgs));
         }
 
         if (invocations.size() > 1) {
-            log.info("[{}] executing {} tool calls in parallel", name, invocations.size());
+            log.info("[{}] 并行执行 {} 个工具调用", name, invocations.size());
         }
         List<ToolExecutionResult> denied = denyDisallowedTools(invocations);
         if (denied != null) {
@@ -662,7 +663,8 @@ public class SubAgent {
                 continue;
             }
             List<LlmClient.ContentPart> parts = new ArrayList<>();
-            parts.add(LlmClient.ContentPart.text("工具 " + result.name() + " 返回了图片内容，请结合上面的工具文本结果分析。"));
+            parts.add(LlmClient.ContentPart.text(PromptRepository.renderBuiltinRequired("injections/tool-image.md",
+                    Map.of("tool", result.name()))));
             parts.addAll(result.imageParts());
             appendConversationMessage(
                     LlmClient.Message.user(parts),

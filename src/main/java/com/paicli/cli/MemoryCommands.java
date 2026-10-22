@@ -6,7 +6,9 @@ import com.paicli.memory.MemoryManager;
 import java.io.File;
 import java.io.PrintStream;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * `/save` 与 `/memory` 的参数解析和列表输出。
@@ -26,6 +28,7 @@ final class MemoryCommands {
         ui.println("   /memory delete <id> - 删除单条长期记忆");
         ui.println("   /memory clear - 清空长期记忆");
         ui.println("   /save <事实> - 保存项目级长期记忆；/save --global <事实> 保存全局记忆");
+        ui.println("   /save --replace <id> <新内容> - 用新说法更新已有记忆，旧内容留在修订历史里");
         ui.println();
     }
 
@@ -64,28 +67,43 @@ final class MemoryCommands {
     static void save(PrintStream ui, MemoryManager memory, String payload) {
         MemorySaveRequest saveRequest = parseMemorySave(payload);
         if (saveRequest.fact().isEmpty()) {
-            ui.println("❌ 请提供要保存的内容，例如 /save 这个项目使用Java 17，或 /save --global 默认用中文回答\n");
-        } else {
-            memory.storeFact(saveRequest.fact(), saveRequest.scope());
-            ui.println("💾 已保存到长期记忆(" + saveRequest.scope() + "): " + saveRequest.fact() + "\n");
+            ui.println("❌ 请提供要保存的内容，例如 /save 这个项目使用Java 17，或 /save --global 默认用中文回答；"
+                    + "更新已有记忆用 /save --replace <id> <新内容>\n");
+            return;
         }
+        MemoryManager.SaveOutcome outcome = saveRequest.replaces().isEmpty()
+                ? memory.storeFact(saveRequest.fact(), saveRequest.scopeOrDefault())
+                : memory.replaceFact(saveRequest.replaces(), saveRequest.fact(), saveRequest.scope(), null, null);
+        ui.println(outcome.forUser() + "\n");
     }
 
+    /**
+     * 开头的 {@code --global} / {@code --project} / {@code --replace <id[,id]>} 顺序不限；
+     * 认不出的 {@code --xxx} 当作事实内容的一部分，不吞掉。
+     */
     static MemorySaveRequest parseMemorySave(String raw) {
-        String value = raw == null ? "" : raw.trim();
-        if (value.regionMatches(true, 0, "--global ", 0, 9)) {
-            return new MemorySaveRequest(value.substring(9).trim(), "global");
+        String rest = raw == null ? "" : raw.trim();
+        String scope = null;
+        List<String> replaces = List.of();
+        while (rest.startsWith("--")) {
+            int space = rest.indexOf(' ');
+            String flag = (space < 0 ? rest : rest.substring(0, space)).toLowerCase(Locale.ROOT);
+            String after = space < 0 ? "" : rest.substring(space + 1).trim();
+            if (flag.equals("--global") || flag.equals("--project")) {
+                scope = flag.substring(2);
+                rest = after;
+            } else if (flag.equals("--replace")) {
+                int end = after.indexOf(' ');
+                replaces = Arrays.stream((end < 0 ? after : after.substring(0, end)).split(","))
+                        .map(String::trim)
+                        .filter(id -> !id.isEmpty())
+                        .toList();
+                rest = end < 0 ? "" : after.substring(end + 1).trim();
+            } else {
+                break;
+            }
         }
-        if (value.equalsIgnoreCase("--global")) {
-            return new MemorySaveRequest("", "global");
-        }
-        if (value.regionMatches(true, 0, "--project ", 0, 10)) {
-            return new MemorySaveRequest(value.substring(10).trim(), "project");
-        }
-        if (value.equalsIgnoreCase("--project")) {
-            return new MemorySaveRequest("", "project");
-        }
-        return new MemorySaveRequest(value, "project");
+        return new MemorySaveRequest(rest, scope, replaces);
     }
 
     static String formatMemoryEntries(String title, List<MemoryEntry> entries) {
@@ -102,10 +120,29 @@ final class MemoryCommands {
             if ("project".equals(scope) && project != null && !project.isBlank()) {
                 sb.append(" ").append(shortenPath(project));
             }
-            sb.append(" · ").append(entry.getTimestamp()).append("\n")
+            sb.append(" · ").append(timeLabel(entry)).append("\n")
                     .append("  ").append(entry.getContent()).append("\n");
+            List<MemoryEntry.Revision> revisions = entry.getRevisions();
+            if (!revisions.isEmpty()) {
+                MemoryEntry.Revision last = revisions.get(revisions.size() - 1);
+                sb.append("  ↳ 上一版（").append(MemoryEntry.formatDate(last.recordedAt())).append("）: ")
+                        .append(last.content());
+                if (revisions.size() > 1) {
+                    sb.append("（共 ").append(revisions.size()).append(" 个旧版本）");
+                }
+                sb.append("\n");
+            }
         }
         return sb.toString().trim();
+    }
+
+    /** 没改过只写创建时间；改过写「更新于 … （创建于 …）」。 */
+    static String timeLabel(MemoryEntry entry) {
+        String created = MemoryEntry.formatDateTime(entry.getTimestamp());
+        if (!entry.wasUpdated()) {
+            return created;
+        }
+        return "更新于 " + MemoryEntry.formatDateTime(entry.getUpdatedAt()) + "（创建于 " + created + "）";
     }
 
     static String shortenPath(String path) {
@@ -124,6 +161,13 @@ final class MemoryCommands {
         }
     }
 
-    record MemorySaveRequest(String fact, String scope) {
+    /**
+     * @param scope    {@code --global} / {@code --project} 给了才有值；更新时没给就沿用旧条目的
+     * @param replaces {@code --replace} 后面的 id，空列表表示新增
+     */
+    record MemorySaveRequest(String fact, String scope, List<String> replaces) {
+        String scopeOrDefault() {
+            return scope == null ? "project" : scope;
+        }
     }
 }

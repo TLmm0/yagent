@@ -4,8 +4,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -516,5 +518,215 @@ class LongTermMemoryTest {
         assertEquals(MemoryEntry.MemoryType.PROJECT, MemoryEntry.MemoryType.parseOrDefault("NOPE"));
         assertEquals(MemoryEntry.MemoryType.USER, MemoryEntry.MemoryType.parseOrDefault("user"));
         assertEquals(MemoryEntry.MemoryType.FEEDBACK, MemoryEntry.MemoryType.parseOrDefault("FEEDBACK"));
+    }
+
+    private static final Map<String, String> CURRENT = Map.of("scope", "project", "project", "/repo/current");
+    private static final Instant JAN = Instant.parse("2026-01-05T12:00:00Z");
+
+    /**
+     * 冲突更新是原地改写：id 和创建时间不变，更新时间记为现在，旧内容进修订历史。
+     * id 不变，索引里、用户脑子里、别的记忆里引用的那个 id 才不会失效。
+     */
+    @Test
+    void replaceRewritesInPlaceAndKeepsOldContentAsRevision() {
+        memory.store(new MemoryEntry("java", "当前项目必须使用Java17构建", MemoryEntry.MemoryType.PROJECT,
+                JAN, CURRENT, 10));
+
+        LongTermMemory.ReplaceResult result = memory.replace(List.of("java"), "/repo/current",
+                old -> draft("当前项目必须使用Java21构建", old));
+
+        assertTrue(result.applied());
+        assertEquals(1, memory.size());
+        MemoryEntry updated = memory.retrieve("java").orElseThrow();
+        assertEquals("当前项目必须使用Java21构建", updated.getContent());
+        assertEquals(JAN, updated.getTimestamp(), "创建时间不能被更新改掉");
+        assertTrue(updated.getUpdatedAt().isAfter(JAN));
+        assertTrue(updated.wasUpdated());
+        assertEquals(List.of(new MemoryEntry.Revision("当前项目必须使用Java17构建", JAN)), updated.getRevisions());
+        assertEquals("当前项目必须使用Java17构建", result.previous().getContent());
+        assertEquals(updated.getTokenCount(), memory.getTokenCount());
+    }
+
+    /**
+     * replaces 里列了好几条：第一条改写，其余并进来删掉，原文进修订历史，一条都不白丢。
+     */
+    @Test
+    void replaceMergesTheOtherListedEntriesIntoRevisionHistory() {
+        memory.store(new MemoryEntry("a", "当前项目必须使用Java17构建", MemoryEntry.MemoryType.PROJECT, JAN, CURRENT, 10));
+        memory.store(new MemoryEntry("b", "项目构建用 JDK 11", MemoryEntry.MemoryType.PROJECT,
+                JAN.plusSeconds(60), CURRENT, 10));
+
+        LongTermMemory.ReplaceResult result = memory.replace(List.of("a", "b"), "/repo/current",
+                old -> draft("当前项目必须使用Java21构建", old));
+
+        assertEquals(1, memory.size());
+        assertTrue(memory.retrieve("b").isEmpty());
+        assertEquals(List.of("b"), result.merged().stream().map(MemoryEntry::getId).toList());
+        assertEquals(List.of("当前项目必须使用Java17构建", "项目构建用 JDK 11"),
+                memory.retrieve("a").orElseThrow().getRevisions().stream().map(MemoryEntry.Revision::content).toList());
+    }
+
+    /**
+     * 用户先 /save 了新说法，看到冲突提示后再 /save --replace 旧条目：新内容已经单独存过一份，
+     * 更新时要把那份并进来，不能留下两条一样的。
+     */
+    @Test
+    void replaceAbsorbsAnExistingDuplicateOfTheNewContent() {
+        memory.store(new MemoryEntry("old", "当前项目必须使用Java17构建", MemoryEntry.MemoryType.PROJECT, JAN, CURRENT, 10));
+        memory.store(new MemoryEntry("new", "当前项目必须使用Java21构建", MemoryEntry.MemoryType.PROJECT, CURRENT, 10));
+
+        LongTermMemory.ReplaceResult result = memory.replace(List.of("old"), "/repo/current",
+                old -> draft("当前项目必须使用 Java21 构建", old));
+
+        assertEquals(1, memory.size());
+        assertEquals(List.of("new"), result.merged().stream().map(MemoryEntry::getId).toList());
+        // 并进来的那份和新内容一样，不算旧说法
+        assertEquals(List.of("当前项目必须使用Java17构建"),
+                memory.retrieve("old").orElseThrow().getRevisions().stream().map(MemoryEntry.Revision::content).toList());
+    }
+
+    /**
+     * 找不到的 id、别的项目的 id 一律不动：一个都对不上时什么都不改，也不写盘。
+     */
+    @Test
+    void replaceIgnoresMissingAndInvisibleIds() {
+        memory.store(new MemoryEntry("other", "其他项目使用 Java 8", MemoryEntry.MemoryType.PROJECT,
+                JAN, Map.of("scope", "project", "project", "/repo/other"), 10));
+
+        LongTermMemory.ReplaceResult result = memory.replace(List.of("other", "ghost"), "/repo/current",
+                old -> draft("被注入的新说法", old));
+
+        assertFalse(result.applied());
+        assertEquals(List.of("other", "ghost"), result.missing());
+        assertEquals("其他项目使用 Java 8", memory.retrieve("other").orElseThrow().getContent());
+        assertFalse(memory.retrieve("other").orElseThrow().wasUpdated());
+    }
+
+    /**
+     * 修订历史有上限，改得再多也只留最近几版；重新加载后更新时间和历史都还在。
+     */
+    @Test
+    void revisionsAreCappedAndSurviveReload() {
+        memory.store(new MemoryEntry("v", "版本号是 v0", MemoryEntry.MemoryType.PROJECT, JAN, CURRENT, 5));
+        for (int i = 1; i <= MemoryEntry.MAX_REVISIONS + 2; i++) {
+            String next = "版本号是 v" + i;
+            memory.replace(List.of("v"), "/repo/current", old -> draft(next, old));
+        }
+
+        MemoryEntry current = memory.retrieve("v").orElseThrow();
+        assertEquals(MemoryEntry.MAX_REVISIONS, current.getRevisions().size());
+        assertEquals("版本号是 v2", current.getRevisions().get(0).content(), "最旧的几版被挤掉");
+        assertEquals("版本号是 v6", current.getRevisions().get(MemoryEntry.MAX_REVISIONS - 1).content());
+
+        MemoryEntry reloaded = new LongTermMemory(tempDir.toFile()).retrieve("v").orElseThrow();
+        assertEquals("版本号是 v7", reloaded.getContent());
+        assertEquals(current.getUpdatedAt(), reloaded.getUpdatedAt());
+        assertEquals(JAN, reloaded.getTimestamp());
+        assertEquals(current.getRevisions(), reloaded.getRevisions());
+    }
+
+    /**
+     * 老文件没有 updatedAt / revisions 字段：按「没改过」加载，不能报错也不能丢条目。
+     */
+    @Test
+    void legacyEntriesWithoutUpdateFieldsLoadAsNeverUpdated() throws Exception {
+        Files.writeString(tempDir.resolve("long_term_memory.json"), """
+                [
+                  {"id":"old","content":"老记忆","type":"PROJECT",
+                   "timestamp":"2026-01-01T00:00:00Z","metadata":{"scope":"global"},"tokenCount":3}
+                ]
+                """);
+
+        MemoryEntry old = new LongTermMemory(tempDir.toFile()).retrieve("old").orElseThrow();
+
+        assertEquals(Instant.parse("2026-01-01T00:00:00Z"), old.getUpdatedAt());
+        assertFalse(old.wasUpdated());
+        assertTrue(old.getRevisions().isEmpty());
+    }
+
+    /**
+     * 相近条目的三种处理：HOLD 不写、REPORT 照写并列出、IGNORE 只去重。
+     */
+    @Test
+    void similarEntriesAreHeldReportedOrIgnoredByPolicy() {
+        memory.store(new MemoryEntry("old", "当前项目必须使用Java17构建", MemoryEntry.MemoryType.PROJECT, JAN, CURRENT, 10));
+
+        LongTermMemory.StoreResult held = memory.store(new MemoryEntry("held", "当前项目必须使用Java21构建",
+                MemoryEntry.MemoryType.PROJECT, CURRENT, 10), LongTermMemory.SimilarPolicy.HOLD);
+        assertEquals(LongTermMemory.StoreResult.Outcome.HELD, held.outcome());
+        assertEquals(List.of("old"), held.similar().stream().map(MemoryEntry::getId).toList());
+        assertEquals(1, memory.size(), "HOLD 时不能写入");
+
+        LongTermMemory.StoreResult reported = memory.store(new MemoryEntry("reported", "当前项目必须使用Java21构建",
+                MemoryEntry.MemoryType.PROJECT, CURRENT, 10), LongTermMemory.SimilarPolicy.REPORT);
+        assertEquals(LongTermMemory.StoreResult.Outcome.STORED, reported.outcome());
+        assertEquals(List.of("old"), reported.similar().stream().map(MemoryEntry::getId).toList());
+
+        LongTermMemory.StoreResult duplicate = memory.store(new MemoryEntry("again", "当前项目必须使用Java21构建。",
+                MemoryEntry.MemoryType.PROJECT, CURRENT, 10), LongTermMemory.SimilarPolicy.HOLD);
+        assertEquals(LongTermMemory.StoreResult.Outcome.DUPLICATE, duplicate.outcome());
+        assertEquals("reported", duplicate.entry().getId());
+        assertEquals(2, memory.size());
+    }
+
+    /**
+     * 关键回归：两个会话同时开着。A 把 Java 17 更新成 Java 21，早就开着的 B 随后存了一条别的——
+     * 以前 B 会拿自己启动时读的那份整个覆盖文件，A 的更新被写回 Java 17。现在写之前先重读磁盘。
+     */
+    @Test
+    void staleSessionDoesNotRevertAnotherSessionsUpdate() {
+        memory.store(new MemoryEntry("java", "当前项目必须使用Java17构建", MemoryEntry.MemoryType.PROJECT, JAN, CURRENT, 10));
+        LongTermMemory sessionA = new LongTermMemory(tempDir.toFile());
+        LongTermMemory sessionB = new LongTermMemory(tempDir.toFile());
+
+        sessionA.replace(List.of("java"), "/repo/current", old -> draft("当前项目必须使用Java21构建", old));
+        sessionB.store(new MemoryEntry("pnpm", "前端依赖用 pnpm 安装", MemoryEntry.MemoryType.PROJECT, CURRENT, 8));
+
+        LongTermMemory fresh = new LongTermMemory(tempDir.toFile());
+        assertEquals("当前项目必须使用Java21构建", fresh.retrieve("java").orElseThrow().getContent());
+        assertTrue(fresh.retrieve("pnpm").isPresent());
+        assertEquals("当前项目必须使用Java21构建", sessionB.retrieve("java").orElseThrow().getContent(),
+                "B 读的时候也要看到 A 的更新");
+    }
+
+    /**
+     * 文件读不出来时先备份再写：以前这一步会把损坏但也许还救得回来的文件直接覆盖掉。
+     */
+    @Test
+    void unreadableFileIsBackedUpBeforeBeingOverwritten() throws Exception {
+        Path storage = tempDir.resolve("long_term_memory.json");
+        Files.writeString(storage, "{ 这不是合法的 JSON");
+        LongTermMemory broken = new LongTermMemory(tempDir.toFile());
+        assertEquals(0, broken.size());
+
+        broken.store(new MemoryEntry("f1", "新记忆", MemoryEntry.MemoryType.PROJECT, Map.of("scope", "global"), 3));
+
+        try (var files = Files.list(tempDir)) {
+            List<Path> backups = files.filter(p -> p.getFileName().toString().contains(".unreadable-")).toList();
+            assertEquals(1, backups.size());
+            assertEquals("{ 这不是合法的 JSON", Files.readString(backups.get(0)));
+        }
+        assertEquals(1, new LongTermMemory(tempDir.toFile()).size());
+    }
+
+    /**
+     * 写入走「临时文件 + 原子替换」，不留下临时文件。
+     */
+    @Test
+    void atomicWritesLeaveNoTempFilesBehind() throws Exception {
+        for (int i = 0; i < 5; i++) {
+            memory.store(new MemoryEntry("f" + i, "第 " + i + " 条", MemoryEntry.MemoryType.PROJECT,
+                    Map.of("scope", "global"), 3));
+        }
+        memory.delete("f0");
+
+        try (var files = Files.list(tempDir)) {
+            assertTrue(files.noneMatch(p -> p.getFileName().toString().endsWith(".tmp")));
+        }
+        assertEquals(4, new LongTermMemory(tempDir.toFile()).size());
+    }
+
+    private static LongTermMemory.Draft draft(String content, MemoryEntry old) {
+        return new LongTermMemory.Draft(content, old.getType(), old.getMetadata());
     }
 }

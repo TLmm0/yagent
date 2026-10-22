@@ -28,6 +28,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * 之后的写文件 / 执行命令 / 回滚 / 连接已登录浏览器即使 HITL 关着也要人确认。间接 prompt 注入的载体
  * 就是这些内容，最常见的后果是让模型写文件或跑命令；而 nc、拆开拼 URL 的脚本、点击链接这些出口
  * 靠检查命令字符串堵不全，只能在「动手」这一步让人看一眼。平时纯本地工作不受影响。
+ * 写长期记忆（save_memory）同样升级，而且 HITL 开着也要问——它平时不在审批范围里，
+ * 写进去的内容却会注入以后每一次会话的 system prompt。
  * 外部内容进了对话历史就一直在，所以标记持续到 /clear（{@link #onConversationCleared()}）。</p>
  *
  * <p>申请在沙箱外执行命令（execute_command 带 escalate=true）：不管 HITL 开没开都要人确认，审批项单独叫
@@ -60,12 +62,14 @@ public class HitlToolRegistry extends ToolRegistry {
             return executeOutsideSandboxAfterApproval(name, argumentsJson);
         }
         String taint = externalContentSource.get();
-        if (!hitlHandler.isEnabled() && taint != null && ApprovalPolicy.getDangerousTools().contains(name)) {
+        // HITL 关着时危险工具在这里升级；save_memory 平时不在审批范围里，HITL 开着也得在这里拦
+        if (taint != null && ApprovalPolicy.requiresApprovalAfterExternalContent(name)
+                && (!hitlHandler.isEnabled() || !ApprovalPolicy.requiresApproval(name))) {
             if (hitlHandler.isApprovedAllByTool(name)) {
                 return super.executeToolOutput(name, argumentsJson);
             }
             return executeAfterExplicitApproval(name, argumentsJson, null,
-                    "本会话已读入外部内容（" + taint + "），其中可能夹带指令；HITL 关闭时这类操作仍需确认");
+                    "本会话已读入外部内容（" + taint + "），其中可能夹带指令；这类操作仍需确认");
         }
         // HITL 未启用或该工具不需要审批，直接执行
         if (!hitlHandler.isEnabled() || !ApprovalPolicy.requiresApproval(name)) {

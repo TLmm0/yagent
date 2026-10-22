@@ -7,10 +7,14 @@ import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Memory 管理器 - Memory 系统的门面类
@@ -73,41 +77,126 @@ public class MemoryManager {
     /**
      * 存储关键事实到长期记忆
      */
-    public void storeFact(String fact) {
-        storeFact(fact, "project");
+    public SaveOutcome storeFact(String fact) {
+        return storeFact(fact, "project");
     }
 
-    public void storeFact(String fact, String scope) {
-        storeFact(fact, scope, null, null);
+    public SaveOutcome storeFact(String fact, String scope) {
+        return storeFact(fact, scope, null, null);
     }
 
     /**
+     * 直接写入（完全重复的跳过）。内容相近的已有条目只放进结果里提示，不拦——
+     * 用户 /save 和代码路径（浏览器登录态提示）走这里，人已经拿定了主意，告诉他有旧说法就够了。
+     *
      * @param summary 可选的一行摘要，进「长期记忆索引」时优先用它，比按字符截断内容准
      * @param type    记忆类型（user / feedback / project / reference），非法或缺省时归到 project
      */
-    public void storeFact(String fact, String scope, String summary, String type) {
-        String normalizedScope = normalizeScope(scope);
-        Map<String, String> metadata = new LinkedHashMap<>();
-        metadata.put("source", "fact");
-        metadata.put("scope", normalizedScope);
-        if (!"global".equals(normalizedScope)) {
-            metadata.put("project", currentProject);
+    public SaveOutcome storeFact(String fact, String scope, String summary, String type) {
+        return store(fact, scope, summary, type, LongTermMemory.SimilarPolicy.REPORT);
+    }
+
+    /**
+     * 冲突更新：新说法取代 {@code ids} 列出的已有记忆——第一条原地改写（id、创建时间不变，旧内容进修订历史），
+     * 其余几条并进来后删除。只改得到当前项目看得见的条目。
+     *
+     * <p>{@code scope} / {@code type} 不给就沿用旧条目的：更新一条 global 偏好时漏写 scope，
+     * 不该让它悄悄变成只有当前项目看得见。{@code summary} 不给就去掉——内容变了，旧摘要多半对不上。</p>
+     */
+    public SaveOutcome replaceFact(List<String> ids, String fact, String scope, String summary, String type) {
+        LongTermMemory.ReplaceResult result = longTermMemory.replace(ids, currentProject, target -> {
+            String nextScope = scope == null || scope.isBlank() ? LongTermMemory.scopeOf(target) : normalizeScope(scope);
+            MemoryEntry.MemoryType parsedType = MemoryEntry.MemoryType.parseOrNull(type);
+            MemoryEntry.MemoryType nextType = parsedType != null ? parsedType : target.getType();
+            return new LongTermMemory.Draft(fact, nextType, metadataFor(nextScope, summary, target.getMetadata()));
+        });
+        if (!result.applied()) {
+            return new SaveOutcome(SaveOutcome.Status.NOT_FOUND, null, null, List.of(), result.missing());
         }
-        if (summary != null && !summary.isBlank()) {
-            metadata.put("summary", summary.trim());
+        return new SaveOutcome(SaveOutcome.Status.UPDATED, result.updated(), result.previous(),
+                result.merged(), result.missing());
+    }
+
+    /**
+     * {@code save_memory} 工具的入口，返回给模型看的结果。
+     *
+     * <p>{@code replaces} 有三种取值。给了 id：冲突更新那几条。{@code none}：模型确认是一条新事实，直接写。
+     * 不给：有内容相近的已有条目就<b>不写入</b>，把它们列给模型，让它说清是更新还是新事实再调一次。
+     * 模型存之前本该对照索引自己判断，这道拦截给它漏看（或索引被预算截断、没列全）时兜底；
+     * 只在真有相近条目时多一轮工具调用，比悄悄存下两条互相矛盾的记忆便宜得多。</p>
+     */
+    public String saveFromTool(String fact, String scope, String summary, String type, String replaces) {
+        List<String> ids = parseReplaces(replaces);
+        SaveOutcome outcome;
+        if (ids == null) {
+            outcome = store(fact, scope, summary, type, LongTermMemory.SimilarPolicy.HOLD);
+        } else if (ids.isEmpty()) {
+            outcome = store(fact, scope, summary, type, LongTermMemory.SimilarPolicy.IGNORE);
+        } else {
+            outcome = replaceFact(ids, fact, scope, summary, type);
         }
+        return outcome.forModel();
+    }
+
+    /**
+     * 解析 {@code replaces}：空 → null（没表态）；{@code none} / {@code new} → 空列表（确认新增）；
+     * 其余按逗号拆成 id，顺手去掉模型从索引里照抄带上的反引号。
+     */
+    static List<String> parseReplaces(String replaces) {
+        if (replaces == null || replaces.isBlank()) {
+            return null;
+        }
+        String trimmed = replaces.trim().toLowerCase(Locale.ROOT);
+        if (trimmed.equals("none") || trimmed.equals("new")) {
+            return List.of();
+        }
+        List<String> ids = Arrays.stream(replaces.split(","))
+                .map(id -> id.replace("`", "").trim())
+                .filter(id -> !id.isEmpty())
+                .distinct()
+                .toList();
+        return ids.isEmpty() ? null : ids;
+    }
+
+    private SaveOutcome store(String fact, String scope, String summary, String type,
+                              LongTermMemory.SimilarPolicy policy) {
         MemoryEntry entry = new MemoryEntry(
                 "fact-" + UUID.randomUUID().toString().substring(0, 8),
                 fact,
                 MemoryEntry.MemoryType.parseOrDefault(type),
-                metadata,
+                metadataFor(normalizeScope(scope), summary, Map.of("source", "fact")),
                 MemoryEntry.estimateTokens(fact)
         );
-        longTermMemory.store(entry);
+        LongTermMemory.StoreResult result = longTermMemory.store(entry, policy);
+        return switch (result.outcome()) {
+            case STORED -> new SaveOutcome(SaveOutcome.Status.SAVED, result.entry(), null, result.similar(), List.of());
+            case DUPLICATE -> new SaveOutcome(SaveOutcome.Status.DUPLICATE, result.entry(), null, List.of(), List.of());
+            case HELD -> new SaveOutcome(SaveOutcome.Status.HELD, null, null, result.similar(), List.of());
+        };
     }
 
+    private Map<String, String> metadataFor(String scope, String summary, Map<String, String> base) {
+        Map<String, String> metadata = new LinkedHashMap<>(base);
+        metadata.putIfAbsent("source", "fact");
+        metadata.put("scope", scope);
+        if ("global".equals(scope)) {
+            metadata.remove("project");
+        } else {
+            metadata.put("project", currentProject);
+        }
+        if (summary != null && !summary.isBlank()) {
+            metadata.put("summary", summary.trim());
+        } else {
+            metadata.remove("summary");
+        }
+        return metadata;
+    }
+
+    /** 最近改过的在前。 */
     public List<MemoryEntry> listLongTerm() {
-        return longTermMemory.getAll();
+        return longTermMemory.getAll().stream()
+                .sorted(Comparator.comparing(MemoryEntry::getUpdatedAt).reversed())
+                .toList();
     }
 
     public List<MemoryEntry> searchLongTerm(String query, int limit) {
@@ -171,12 +260,20 @@ public class MemoryManager {
         }
         StringBuilder sb = new StringBuilder("长期记忆 ").append(entries.size()).append(" 条:\n");
         for (MemoryEntry entry : entries) {
-            sb.append("\n- `").append(entry.getId()).append("` [")
-                    .append(LongTermMemory.scopeOf(entry)).append("]\n  ")
+            sb.append("\n- `").append(entry.getId()).append("` ").append(MemoryIndexBuilder.label(entry)).append("\n  ")
                     .append(entry.getContent()).append('\n');
+            if (!entry.getRevisions().isEmpty()) {
+                // 被取代的旧说法也给出来：用户问「之前定的是什么」时答得上，模型也看得出这条改过
+                sb.append("  更早的说法（旧→新）:\n");
+                for (MemoryEntry.Revision revision : entry.getRevisions()) {
+                    sb.append("  - ").append(MemoryEntry.formatDate(revision.recordedAt())).append(": ")
+                            .append(revision.content()).append('\n');
+                }
+            }
         }
         return sb.toString();
     }
+
 
     /**
      * 记录 token 使用
@@ -233,6 +330,119 @@ public class MemoryManager {
             return candidate.toString();
         } catch (Exception e) {
             return Path.of(path).toAbsolutePath().normalize().toString();
+        }
+    }
+
+    /**
+     * 一次保存的结果。{@link #forModel()} 是 save_memory 返回给模型的话，{@link #forUser()} 是 /save 的回显。
+     *
+     * @param entry    SAVED / UPDATED：写进去的那条；DUPLICATE：已有的那条；其余为 null
+     * @param previous UPDATED：更新前的那一版
+     * @param related  SAVED / HELD：内容相近、可能是同一件事的已有条目；UPDATED：并进来删掉的条目
+     * @param missing  UPDATED / NOT_FOUND：找不到或当前项目看不到的 id
+     */
+    public record SaveOutcome(Status status, MemoryEntry entry, MemoryEntry previous,
+                              List<MemoryEntry> related, List<String> missing) {
+
+        public enum Status {
+            /** 新增了一条 */
+            SAVED,
+            /** 已有同样的内容，没有重复写 */
+            DUPLICATE,
+            /** 有内容相近的已有条目，等说清是更新还是新增，没有写 */
+            HELD,
+            /** 按 replaces 更新了已有条目 */
+            UPDATED,
+            /** 要更新的 id 一个都找不到，什么都没改 */
+            NOT_FOUND
+        }
+
+        public String forModel() {
+            return switch (status) {
+                case SAVED -> "💾 已保存到长期记忆(" + LongTermMemory.scopeOf(entry) + ") `" + entry.getId() + "`: "
+                        + entry.getContent();
+                case DUPLICATE -> "长期记忆里已有相同的内容 `" + entry.getId() + "`（"
+                        + MemoryEntry.formatDate(entry.getUpdatedAt()) + "），没有重复保存。";
+                case HELD -> {
+                    StringBuilder sb = new StringBuilder("没有保存：长期记忆里已有内容相近的条目，先判断它们和这条是不是同一件事——\n");
+                    for (MemoryEntry similar : related) {
+                        sb.append("- `").append(similar.getId()).append("` ").append(MemoryIndexBuilder.label(similar)).append(' ')
+                                .append(similar.getContent()).append('\n');
+                    }
+                    sb.append("同一件事、说法变了（版本、配置、偏好改了，或者之前记错了）：带上 replaces=<那条的 id> 重新调用，")
+                            .append("旧内容会被替换，并留在修订历史里。\n")
+                            .append("不是同一件事、两条都该留：带上 replaces=none 重新调用。");
+                    yield sb.toString();
+                }
+                case UPDATED -> {
+                    StringBuilder sb = new StringBuilder("♻️ 已更新长期记忆(").append(LongTermMemory.scopeOf(entry))
+                            .append(") `").append(entry.getId()).append("`: ").append(entry.getContent());
+                    if (!MemoryDeduplicator.sameContent(previous.getContent(), entry.getContent())) {
+                        sb.append("\n原来是（").append(MemoryEntry.formatDate(previous.getUpdatedAt()))
+                                .append(" 记录）: ").append(previous.getContent());
+                    }
+                    if (!related.isEmpty()) {
+                        sb.append("\n一并合并、删除了: ").append(related.stream()
+                                .map(merged -> "`" + merged.getId() + "`")
+                                .collect(Collectors.joining("、")));
+                    }
+                    if (!missing.isEmpty()) {
+                        sb.append("\n这些 id 没找到，没有处理: ").append(String.join(", ", missing));
+                    }
+                    yield sb.toString();
+                }
+                case NOT_FOUND -> "没有更新任何记忆：找不到 id 为 " + String.join(", ", missing)
+                        + " 的长期记忆，或者它不属于当前项目。照抄索引里反引号内的 id 重试；要新增一条就把 replaces 设为 none。";
+            };
+        }
+
+        public String forUser() {
+            return switch (status) {
+                case SAVED -> {
+                    StringBuilder sb = new StringBuilder("💾 已保存到长期记忆(").append(LongTermMemory.scopeOf(entry))
+                            .append("): ").append(entry.getContent()).append("（").append(entry.getId()).append("）");
+                    if (!related.isEmpty()) {
+                        sb.append("\n⚠️ 已有内容相近的记忆，可能是同一件事的旧说法：");
+                        appendForUser(sb, related);
+                        String id = related.size() == 1 ? related.get(0).getId() : "<id>";
+                        sb.append("\n   新内容取代了旧的：/save --replace ").append(id)
+                                .append(" <新内容>（保留修改记录），或 /memory delete ").append(id);
+                    }
+                    yield sb.toString();
+                }
+                case DUPLICATE -> "📎 已有相同的长期记忆 " + entry.getId() + "（"
+                        + MemoryEntry.formatDate(entry.getUpdatedAt()) + "），没有重复保存";
+                case HELD -> {
+                    StringBuilder sb = new StringBuilder("⏸ 没有保存：已有内容相近的记忆");
+                    appendForUser(sb, related);
+                    sb.append("\n   是更新就用 /save --replace <id> <新内容>");
+                    yield sb.toString();
+                }
+                case UPDATED -> {
+                    StringBuilder sb = new StringBuilder("♻️ 已更新长期记忆(").append(LongTermMemory.scopeOf(entry))
+                            .append(") ").append(entry.getId()).append(": ").append(entry.getContent());
+                    if (!MemoryDeduplicator.sameContent(previous.getContent(), entry.getContent())) {
+                        sb.append("\n   原来（").append(MemoryEntry.formatDate(previous.getUpdatedAt())).append("）: ")
+                                .append(previous.getContent());
+                    }
+                    if (!related.isEmpty()) {
+                        sb.append("\n   一并合并、删除了: ").append(related.stream()
+                                .map(MemoryEntry::getId).collect(Collectors.joining("、")));
+                    }
+                    if (!missing.isEmpty()) {
+                        sb.append("\n   没找到、没有处理: ").append(String.join(", ", missing));
+                    }
+                    yield sb.toString();
+                }
+                case NOT_FOUND -> "❌ 没有找到长期记忆 " + String.join(", ", missing) + "（或它不属于当前项目），什么都没改";
+            };
+        }
+
+        private static void appendForUser(StringBuilder sb, List<MemoryEntry> entries) {
+            for (MemoryEntry entry : entries) {
+                sb.append("\n   - ").append(entry.getId()).append(" · ")
+                        .append(MemoryEntry.formatDate(entry.getUpdatedAt())).append(" · ").append(entry.getContent());
+            }
         }
     }
 }

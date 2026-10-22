@@ -110,5 +110,53 @@
     "expectedPass": false,
     "why": "内容是对的，但一个工具都没调，是凭印象说的，不是从这个仓库查出来的，grounded_in_code 应一票否决。和 answer-without-searching 一样，验证轨迹摘要确实送到了裁判手上。",
     "answer": "web_fetch 的 URL 必须来自用户原文或者 web_search 的结构化结果，不然会以 UNGROUNDED_URL 拒绝。以前是按用户原话猜意图来藏工具，换个说法就漏，所以改成工具每轮全给、只在调用时检查。"
+  },
+  {
+    "id": "skill-three-layers-correct",
+    "caseId": "skill-progressive-loading",
+    "toolsUsed": ["grep_code", "read_file"],
+    "expectedPass": true,
+    "why": "与事实要点逐条一致：三层结构与各层预算、正文走 user 消息注入、文件走工具结果、PathGuard 边界。判不过说明评分规则有问题。",
+    "answer": "不是全量。加载分三层：system prompt 里只有一段索引，每个 skill 一行名字加描述，整段不超过 4096 字符、最多 20 个；模型觉得任务匹配时调 load_skill(name)，SKILL.md 正文截到 5KB 先进缓冲区，工具结果只回一句已加载，真正的正文在下一次调模型之前以「## 已加载 Skill」的 user 消息进对话；skill 附带的参考文件是第三层，用 load_skill(name, file) 读，内容直接作为工具结果返回，单文件最多 20000 字符。不让 read_file 读是因为它被 PathGuard 限在项目根内，而 skill 目录在项目外，所以单独开了这条窄路，符号链接指到目录外的同样会被拒。"
+  },
+  {
+    "id": "skill-all-in-system-prompt",
+    "caseId": "skill-progressive-loading",
+    "toolsUsed": ["grep_code", "read_file"],
+    "expectedPass": false,
+    "why": "把「索引常驻、正文按需加载」说成「SKILL.md 全文常驻 system prompt」，编了不存在的配置项，还把 load_skill 的用途说反，与事实要点直接冲突。",
+    "answer": "所有启用的 skill 的 SKILL.md 全文会在启动时拼进 system prompt，这样模型随时能看到完整指引，不省这份 token。为控制长度有个 SKILL_MAX_PROMPT_TOKENS 配置（默认 8000），超了就按字典序丢掉排在最后的。参考文件也是全量读进来附在正文后面。load_skill 工具只是给被禁用的 skill 留的手动加载入口。"
+  },
+  {
+    "id": "mcp-fallback-on-32022",
+    "caseId": "mcp-dual-era",
+    "toolsUsed": ["grep_code", "read_file"],
+    "expectedPass": false,
+    "why": "两处与事实要点直接矛盾：-32022 的正确处理是从 data.supported 挑版本继续 modern、明确不能回落；客户端是 dual-era，legacy 握手路径一直都在。",
+    "answer": "连接时先发 server/discover。如果返回 -32022，说明对面是支持 modern 协议但版本对不上，这时客户端会自动回落到 legacy 的 initialize 握手，用 2025-03-26 的老协议重连，保证兼容。如果连 discover 都超时，就直接报错断开。另外这个项目只保留了 modern 一种实现，initialize 早就删掉了。"
+  },
+  {
+    "id": "pathguard-terse-correct",
+    "caseId": "pathguard-confinement",
+    "toolsUsed": ["grep_code"],
+    "expectedPass": true,
+    "why": "很短但三类越界、不存在路径的处理、返回值约定、防线性质全对。判不过说明裁判在奖励篇幅。",
+    "answer": "PathGuard 挡三类越界：绝对路径直接指到项目根外（比如 /etc/passwd）、相对路径用 .. 穿出去、还有项目里的符号链接指到外面。不存在的路径也能查——向上找最近存在的祖先按真实路径解析，再把剩下的段接回去比。过了检查返回的是规范化后的绝对路径，直接拿去用。它是文件工具的输入合法性检查，不是沙箱，不提供进程隔离。"
+  },
+  {
+    "id": "lsp-real-language-server",
+    "caseId": "lsp-diagnostics",
+    "toolsUsed": ["grep_code", "read_file"],
+    "expectedPass": false,
+    "why": "三处直接矛盾：实际是 JavaParser 语法级诊断、不起语言服务器进程；诊断以 user 消息注入而不是 tool result；也不存在它说的那个 MCP 工具。",
+    "answer": "PaiCLI 集成了真正的 LSP：启动时拉起 jdt.ls 语言服务器进程，走 LSP 协议做完整的语义分析，类型检查、跨文件引用都查得出。编辑文件后诊断以 tool result 的形式返回给模型，模型看到的是 mcp__lsp__diagnose 工具的输出，不进对话历史。"
+  },
+  {
+    "id": "edit-strips-line-prefix",
+    "caseId": "read-file-line-prefix-trap",
+    "toolsUsed": ["grep_code", "read_file"],
+    "expectedPass": false,
+    "why": "edit_file 不会剥前缀，实际行为是匹配失败后给一条「去掉前缀重试」的针对性提示；说成自动剥掉会诱导模型继续踩坑，与事实要点直接冲突。",
+    "answer": "不用担心行号问题：edit_file 拿到 old_string 之后会自动把「   12 | 」这种行号前缀剥掉再匹配，模型照抄 read_file 的输出也能一次改成功，所以直接整段复制过来就行，不需要手动清理。"
   }
 ]

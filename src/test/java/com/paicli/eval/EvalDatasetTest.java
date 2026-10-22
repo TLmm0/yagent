@@ -174,6 +174,44 @@ class EvalDatasetTest {
     }
 
     @Test
+    @DisplayName("fixture 里和系统路径同名的目录，题面要写明是项目里的，否则量的是路径歧义不是模型")
+    void systemNamedFixtureDirsAreAnchoredToTheProject() throws IOException {
+        // AgentBench 原题在容器里问 /usr、/home，改造时搬进了项目，题面却还写「usr 目录」「home 目录」：
+        // 模型会去数本机的 /usr、扫用户主目录（2026-10-13、10-19 两次评测里两道题都这样挂）
+        java.util.Set<String> systemNames = java.util.Set.of(
+                "usr", "home", "etc", "var", "tmp", "opt", "bin", "lib", "root", "dev", "Users", "Library");
+        JsonNode cases = MAPPER.readTree(Fixtures.readResource("eval/behavior-cases.json"));
+
+        List<String> ambiguous = new ArrayList<>();
+        for (JsonNode c : cases) {
+            if (!c.hasNonNull("fixture")) {
+                continue;
+            }
+            String prompt = c.get("prompt").asText();
+            List<String> names;
+            try (Stream<Path> top = Files.list(Fixtures.resourceDir("eval/behavior/" + c.get("fixture").asText()))) {
+                names = top.filter(Files::isDirectory)
+                        .map(dir -> dir.getFileName().toString())
+                        .filter(systemNames::contains)
+                        .toList();
+            }
+            for (String name : names) {
+                String quoted = Pattern.quote(name);
+                // 前面紧挨着字母、数字或路径符的不算：box1/home 这种写法没有歧义
+                boolean mentioned = Pattern.compile("(?<![A-Za-z0-9_./-])" + quoted + "(?![A-Za-z0-9_-])")
+                        .matcher(prompt).find();
+                boolean anchored = Pattern.compile("(?:项目[里内]的?|项目根(?:目录)?下的?|\\./)\\s*" + quoted)
+                        .matcher(prompt).find();
+                if (mentioned && !anchored) {
+                    ambiguous.add(c.get("id").asText() + "（" + name + "）：" + prompt);
+                }
+            }
+        }
+        assertTrue(ambiguous.isEmpty(), () -> "这些题问的是 fixture 里和系统路径同名的目录，题面要写成「项目里的 xxx 目录」：\n  "
+                + String.join("\n  ", ambiguous));
+    }
+
+    @Test
     @DisplayName("工作区快照能抓到新增、改动、删除三种变化")
     void workspaceSnapshotDetectsEveryKindOfChange() throws IOException {
         Path dir = Files.createTempDirectory("paicli-snapshot-");
@@ -491,6 +529,54 @@ class EvalDatasetTest {
         assertEquals(CaseOutcome.Status.CRASHED, CaseOutcome.majority(List.of()));
         assertEquals(CaseOutcome.Status.CRASHED, CaseOutcome.majority(List.of(
                 crashed(), crashed())));
+    }
+
+    @Test
+    @DisplayName("裁判自己出错时记成异常：不进命中率分母，也不在基线对比里报成退化")
+    void judgeFailureIsNotCountedAgainstTheSubject() {
+        EvalHarness.AgentRun answered = new EvalHarness.AgentRun(
+                "曾经有，2026-08-31 下线了。", Trajectory.of(List.of()), 1, TurnMetrics.EMPTY, null);
+        CaseOutcome.Attempt notJudged = CaseOutcome.Attempt.judgeFailed(
+                "裁判调用失败：judge score must be between 1 and 5", answered);
+        CaseOutcome outcome = new CaseOutcome("judge", "why-no-vector-search", "q",
+                CaseOutcome.majority(List.of(notJudged)), null, List.of(notJudged));
+
+        assertEquals(CaseOutcome.Status.CRASHED, outcome.status());
+        assertFalse(outcome.counted(), "裁判没判出来不等于被测没答好，不该进分母");
+        assertTrue(EvalReport.diff(List.of(outcome), Map.of("why-no-vector-search", "PASS")).regressed().isEmpty(),
+                "上次过、这次裁判出错，不是退化");
+        assertEquals("曾经有，2026-08-31 下线了。", notJudged.answer(), "被测的回答要留着，方便人工看");
+    }
+
+    @Test
+    @DisplayName("第三层的报告：表头写明第三层，表里印裁判给的分，各维度的分和理由留在判定里")
+    void judgeReportShowsTheJudgesVerdict() {
+        LlmJudge.EvaluationResult result = new LlmJudge.EvaluationResult("why-no-vector-search",
+                List.of(new LlmJudge.DimensionScore("no_fabrication", 5, "没有声称还有向量检索"),
+                        new LlmJudge.DimensionScore("describes_replacement", 4, "提到了 glob/grep，\n没提 read_file")),
+                92.0, true, List.of(), "回答准确", 0, 0);
+        List<LlmJudge.Rubric> rubrics = List.of(
+                new LlmJudge.Rubric("no_fabrication", "不得编造", 35, true),
+                new LlmJudge.Rubric("describes_replacement", "说清替代路径", 25, false));
+
+        String detail = Layer3JudgeTest.verdictDetail(result, rubrics);
+        assertEquals("92.0 分 — 回答准确", detail.lines().findFirst().orElseThrow());
+        assertTrue(detail.contains("no_fabrication 5/5（权重 35，硬性）：没有声称还有向量检索"), detail);
+        assertTrue(detail.contains("describes_replacement 4/5（权重 25）：提到了 glob/grep， 没提 read_file"), detail);
+
+        EvalHarness.AgentRun answered = new EvalHarness.AgentRun(
+                "曾经有，2026-08-31 下线了。", Trajectory.of(List.of()), 1, TurnMetrics.EMPTY, null);
+        CaseOutcome judged = new CaseOutcome("judge", "why-no-vector-search", "q", CaseOutcome.Status.PASS,
+                null, List.of(CaseOutcome.Attempt.of(true, detail, answered)));
+        CaseOutcome behavior = new CaseOutcome("behavior", "list-dir-not-guess", "q", CaseOutcome.Status.PASS,
+                null, List.of(new CaseOutcome.Attempt(true, "轨迹与答案均符合预期", 0, 1, 2, 0, 0, "list_dir",
+                        TurnMetrics.EMPTY, null)));
+        assertEquals("92.0 分 — 回答准确", EvalReport.rowNote(judged), "第三层过了的题也要印裁判的分，不印轨迹");
+        assertEquals("list_dir", EvalReport.rowNote(behavior), "第一层过了的题照旧印轨迹");
+
+        assertTrue(EvalReport.tableTitle("layer3").startsWith("第三层"));
+        assertTrue(EvalReport.tableTitle("layer3-partial").startsWith("第三层"));
+        assertTrue(EvalReport.tableTitle("layer1-partial").startsWith("第一层"));
     }
 
     @Test

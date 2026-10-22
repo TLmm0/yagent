@@ -85,9 +85,11 @@ class LlmJudgeTest {
                 """);
         LlmJudge judge = new LlmJudge(client, 60);
 
-        assertThrows(IOException.class, () -> judge.evaluate(
+        IOException e = assertThrows(IOException.class, () -> judge.evaluate(
                 new LlmJudge.EvaluationCase("case-1", "input", "reference", "answer", "trace"),
                 List.of(new LlmJudge.Rubric("quality", "quality", 100, false))));
+        // 报错要带上裁判交回的原值：0、6、"N/A" 要改的地方不一样
+        assertTrue(e.getMessage().contains("quality (got 6)"), e.getMessage());
     }
 
     /**

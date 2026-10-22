@@ -57,6 +57,16 @@ public record CaseOutcome(
                     run.metrics() == null ? TurnMetrics.EMPTY : run.metrics(), run.error(),
                     run.answer(), run.transcript());
         }
+
+        /**
+         * 被测已经答完，是判定那一步自己出了错（裁判交回的分数越界、JSON 坏了）。记成异常而不是未通过：
+         * 结论未知，不能算到被测模型头上，也不该在基线对比里报成退化。
+         */
+        public static Attempt judgeFailed(String detail, EvalHarness.AgentRun run) {
+            Attempt a = of(false, detail, run);
+            return new Attempt(false, detail, a.millis(), a.toolCalls(), a.rounds(), a.toolErrors(),
+                    a.stagnationNudges(), a.toolPath(), a.metrics(), detail, a.answer(), a.transcript());
+        }
     }
 
     /** 这道题的第二层指标：多次采样取中位数。 */

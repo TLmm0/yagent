@@ -532,6 +532,26 @@ class ToolRegistryTest {
         assertTrue(result.contains("长期记忆(global)"));
     }
 
+    /**
+     * replaces 原样交给写入器，写入器的结果（更新了哪条、没保存的原因）原样回给模型；
+     * 没给的 scope / type 传 null，冲突更新时才能沿用旧条目的。
+     */
+    @Test
+    void saveMemoryToolPassesReplacesAndReturnsWriterResult() {
+        ToolRegistry registry = new ToolRegistry();
+        List<String> calls = new ArrayList<>();
+        registry.setMemoryWriter((fact, scope, summary, type, replaces) -> {
+            calls.add(fact + "|" + scope + "|" + type + "|" + replaces);
+            return "♻️ 已更新长期记忆(project) `fact-old`: " + fact;
+        });
+
+        String result = registry.executeTool("save_memory",
+                "{\"fact\":\"项目改用 Java 21\",\"replaces\":\" fact-old \"}");
+
+        assertEquals(List.of("项目改用 Java 21|null|null|fact-old"), calls);
+        assertEquals("♻️ 已更新长期记忆(project) `fact-old`: 项目改用 Java 21", result);
+    }
+
     private static void restoreSystemProperty(String key, String previous) {
         if (previous == null) {
             System.clearProperty(key);

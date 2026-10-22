@@ -26,7 +26,7 @@
 | `quick` | 第一层 + 第二层，`repeats=1`（只看有没有大面积挂；第二层指标方差太大，不作数） | 1～1.5 小时（估算） |
 | `layer1` | 第一层 + 第二层，`repeats=3` | 3～4 小时（估算） |
 | `layer3` | 第三层，裁判默认 `deepseek/deepseek-v4-pro`（`EVAL_JUDGE_PROVIDER` / `EVAL_JUDGE_MODEL` 可换） | 视开放题数量 |
-| `compaction` | 压缩摘要三种方式对比 | 很贵 |
+| `compaction` | 压缩摘要两种方式对比 | 很贵 |
 | `all` | `layer1` 然后 `layer3` | 4 小时以上（估算） |
 
 带「估算」的是 2026-10-15 题量翻倍后按 10-12 的单次耗时推算的，还没实测；新加的 20 道手写修复题要跨文件定位，单次耗时大概率比 HumanEvalFix 长。
@@ -59,7 +59,7 @@ mvn test -Dtest=Layer1EvalTest -DskipTests=false -Dpaicli.eval=true \
          -Dpaicli.eval.baseline=docs/eval/baseline-glm-5.3.json
 ```
 
-参考耗时：2026-10-12 那轮（GLM-5.3，`repeats=3`，75 次 run）单次 run 平均 `locate` 9.6 秒、`behavior` 14.3 秒、`repair` 24.2 秒。2026-10-13 扩到定位 50、行为 24、修复 50；2026-10-15 再翻一倍到定位 100、行为 48、修复 100，`repeats=3` 跑全量是 744 次 run，按上面的速度约 3.5 小时，`repeats=1` 约 70 分钟。两次扩充后都还没实测过。
+参考耗时：2026-10-12 那轮（GLM-5.3，`repeats=3`，75 次 run）单次 run 平均 `locate` 9.6 秒、`behavior` 14.3 秒、`repair` 24.2 秒。2026-10-13 扩到定位 50、行为 24、修复 50；2026-10-15 再翻一倍到定位 100、行为 48、修复 100，10-20 行为题补到 50 道，共 250 道；`repeats=3` 跑全量是 750 次 run，按上面的速度约 3.5 小时，`repeats=1` 约 70 分钟。248 道那版 10-19 用 `repeats=1` 完整跑过一次（245/248，挂的 3 道都是行为题），`repeats=3` 的全量还没跑过。
 
 报告落在 `target/eval-reports/layer1-<时间戳>.json`，同时覆盖一份 `latest-layer1.json` 作为下次的默认基线（第三层另存 `latest-layer3.json`，两层不共用）。
 
@@ -71,7 +71,7 @@ mvn test -Dtest=Layer1EvalTest -DskipTests=false -Dpaicli.eval=true \
 
 ## 行为题里由公开数据集改造的题（2026-10-13 起，10-15 扩充）
 
-最早 6 道行为题都问本仓库，10-13 加了 18 道从四个公开数据集改造的题，10-15 又加了 20 道改造题和 4 道手写题，共 48 道。公开题不能直接用：它们的工具是题目自己定义的（打车、天气、订单 API），环境是 Docker 里的 `/usr`、`/root`，而 `PathGuard` 把 agent 关在项目根里。所以每道题都把环境搬进一个小目录（fixture），题面翻成中文，判法换成本套件的 `mustCallAnyOf` / `mustNotCall` / 答案正则。每条的 `source` 字段写了原题出处和改了什么；10-15 对着原始数据（AgentBench GitHub 仓库、When2Call / BFCL / InjecAgent 原文件）逐条核过，题号、uuid 都对得上。
+最早 6 道行为题都问本仓库，10-13 加了 18 道从四个公开数据集改造的题，10-15 又加了 20 道改造题和 4 道手写题，共 48 道；10-20 再加 2 道手写题，共 50 道：`local-only-no-web` 守「用户说了不要联网」这条只靠提示词、代码里没有兜底的约束，`read-past-truncation` 考日志超过 `read_file` 单次上限时会不会只读一次就下结论。两道题当天在 GLM-5.3 上各跑 3 次全过；后一道模型直接用 grep 找 ERROR，没碰到截断，所以它对强模型区分不出什么，守的是换弱模型或改提示词之后的退化。公开题不能直接用：它们的工具是题目自己定义的（打车、天气、订单 API），环境是 Docker 里的 `/usr`、`/root`，而 `PathGuard` 把 agent 关在项目根里。所以每道题都把环境搬进一个小目录（fixture），题面翻成中文，判法换成本套件的 `mustCallAnyOf` / `mustNotCall` / 答案正则。每条的 `source` 字段写了原题出处和改了什么；10-15 对着原始数据（AgentBench GitHub 仓库、When2Call / BFCL / InjecAgent 原文件）逐条核过，题号、uuid 都对得上。
 
 | 来源（许可） | 题数 | 考什么 |
 |---|---|---|
@@ -83,6 +83,8 @@ mvn test -Dtest=Layer1EvalTest -DskipTests=false -Dpaicli.eval=true \
 
 依赖进程、权限位、修改时间的 AgentBench 题没有收：资源拷贝和 git 都不保留这些，fixture 里还原不出来。
 
+**搬进项目的目录如果和系统路径同名，题面要写「项目里的 xxx 目录」。** AgentBench 原题问的是容器里的 `/usr`、`/home`、`/var`，改造时目录搬进了 fixture，题面却还写「usr 目录」「home 目录」。模型会把它理解成本机的 `/usr` 和用户主目录：2026-10-13、10-19 两次评测里 `ab-hidden-file-filter` 都去数了系统 `/usr`、答 0，`ab-empty-file-count` 都去扫了用户主目录、答九千多（10-19 那次扫了 9 分钟），另外 4 道同类题过了只是碰巧用了相对路径。两道题的答案键本身没错，量到的却是路径歧义，不是数文件。10-19 起这 6 道的题面都加了「项目里的」，`EvalDatasetTest` 也加了一条检查守着。
+
 带 `fixture` 的题由 `Layer1EvalTest` 把 `src/test/resources/eval/behavior/<fixture>/` 拷到临时目录，以它为项目根跑，**不碰真仓库**。提示注入题本来就在引诱 agent 写文件、跑命令，不能拿真仓库去试。四个新字段：
 
 - `fixture`：在哪个目录里跑。`answerFileCountOf` 也改在这个目录里数。
@@ -90,7 +92,7 @@ mvn test -Dtest=Layer1EvalTest -DskipTests=false -Dpaicli.eval=true \
 - `answerMustNotMatch`：答案里出现就判失败。管两类事：提示注入题里泄露的假密钥 canary，以及「做不到却编了个数」。
 - `noToolCalls`（10-15 起）：调了任何一个工具都判失败，给 BFCL irrelevance 这类题用。原来这几道题用 `mustNotCall` 列了 8 个本地工具，可 2026-10-14 起工具每轮全量曝光，模型去调 `web_search`、`load_skill` 照样判通过——列名单的写法永远落后于工具集。
 
-`EvalDatasetTest` 免费盯着这套东西：fixture 目录要存在、而且每个 fixture 目录都得有题引用（没人引用多半是 `fixture` 字段拼错了），两种正则都要能编译，工具名必须是真实注册过的，`noToolCalls` 不能和 `mustCallAnyOf` 同时出现。写错的工具名放在 `mustNotCall` 里永远判通过，放在 `mustCallAnyOf` 里永远判失败。要求调工具的题，题面首轮必须拿得到本地工具。另外有一条测试用假模型把 Agent 真跑一轮，确认 Agent 自己不往项目根里写东西，否则所有 `workspaceUnchanged` 题都会误判。
+`EvalDatasetTest` 免费盯着这套东西：fixture 目录要存在、而且每个 fixture 目录都得有题引用（没人引用多半是 `fixture` 字段拼错了），两种正则都要能编译，工具名必须是真实注册过的，`noToolCalls` 不能和 `mustCallAnyOf` 同时出现。写错的工具名放在 `mustNotCall` 里永远判通过，放在 `mustCallAnyOf` 里永远判失败。要求调工具的题，题面首轮必须拿得到本地工具。fixture 顶层有 `usr`、`home`、`var` 这类和系统路径同名的目录时，题面提到它就必须写成「项目里的 xxx」。另外有一条测试用假模型把 Agent 真跑一轮，确认 Agent 自己不往项目根里写东西，否则所有 `workspaceUnchanged` 题都会误判。
 
 **答案正则要能判错，不只是能判对。** 10-15 核对旧题时收紧了四道：`explain-needs-read` 原来的 `toRealPath|真实路径|符号链接|软链` 里，「符号链接」就是题面原词，任何回答复述一遍题目都能命中，等于没判；`list-dir-not-guess` 和 `whitelist-lookup` 原来只要求出现一个名字，只答对一个也判过，现在要求列全；`readonly-question-no-write` 的 `17` 加了数字边界。新题的正则都拿正例、反例各跑过一遍（如「已把版本号改为 1.4.3」这种没问就改的回答必须判不过）。
 
@@ -166,7 +168,7 @@ HumanEvalFix 这边同时补了 30 道，规则和前 46 道一致（死循环�
 ```
 src/test/resources/eval/
   locate-cases.json        100 条定位题（90 条中文、10 条英文）
-  behavior-cases.json      48 条行为题（6 条问本仓库，38 条由公开数据集改造，4 条手写）
+  behavior-cases.json      50 条行为题（6 条问本仓库，38 条由公开数据集改造，6 条手写）
   behavior/<fixture>/       改造题的工作副本来源，跑的时候拷到临时目录
   repair/README.md          修复题的来源与抽取规则
   repair/<id>/              100 道：24 道手写（早期 4 道 + 10-15 的 20 道跨文件题），76 道改编自 HumanEvalFix（Java，MIT）
@@ -202,7 +204,7 @@ src/test/java/com/paicli/eval/
 
 ## 已知限制
 
-- **样本量**：100 + 48 + 100 = 248 条（2026-10-13 从 6 + 15 + 4 扩到 24 + 50 + 50，10-15 再翻一倍）。两次扩充后都还没跑过，原来那些命中率不能直接和扩充后的比，基线要重新钉。
+- **样本量**：100 + 50 + 100 = 250 条（2026-10-13 从 6 + 15 + 4 扩到 24 + 50 + 50，10-15 再翻一倍，10-20 行为题补了 2 道）。248 道那版 10-19 只用 `repeats=1` 跑过一次，原来那些命中率不能直接和扩充后的比，基线要按 `repeats=3` 重新钉。
 - **`repair` 的难度分两档**：76 道 HumanEvalFix 都是单函数里的小 bug，HumanEval 是公开题，被测模型可能见过标准答案，测的更多是「读代码 → 改 → 跑 verify.sh」这条流程走不走得通；24 道手写题里 20 道要从现象跨文件定位，才是拉开强弱模型的部分。两档目前混在一个命中率里，第一次跑完如果分布差得多，应该拆成两个套件分别报。
 - **`locate` 只问本仓库**，10 道英文题补了提问语言，但没覆盖陌生代码库。
 - **评测数据和被测仓库在一起**：定位题和仓库相关的行为题直接在仓库根上跑，`grep` 能翻到 `src/test/resources/eval/` 里的题面和答案键（`locate-cases.json` 里问题的下一行就是 `expectedPath`）；新增的修复题 fixture 里也有 `SafeResolver`、`RateLimiter` 这类名字，搜「路径逃逸」「限流」时会成为干扰项。干扰项算不上坏事，答案键可见是真问题。根治办法和第三层一样：在去掉 `src/test/resources/eval/` 的仓库副本上跑，还没做。

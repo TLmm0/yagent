@@ -1,0 +1,1 @@
+Do repository guidance, validation, and delivery mechanisms make the coding-agent workflow explicit and reproducible?

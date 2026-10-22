@@ -1,0 +1,1 @@
+Are yagent rules, Skills, prompts, MCP surfaces, Memory entrypoints, and policy assets present and coherently wired? Presence never proves use.

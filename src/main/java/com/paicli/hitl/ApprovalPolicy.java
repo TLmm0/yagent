@@ -16,6 +16,8 @@ import java.util.Set;
  *   这道闸从「猜意图藏工具」移到调用时审批
  * - 申请在沙箱外执行命令（execute_command 带 escalate=true）是单独的审批项 {@link #UNSANDBOXED_COMMAND}，
  *   不是真实工具名，所以不在 DANGEROUS_TOOLS 里；由 HitlToolRegistry 直接拦，HITL 关着也要问
+ * - save_memory 平时不审批（只在用户明确说「记住」时调用），但会话读进外部内容之后要人确认，
+ *   见 {@link #requiresApprovalAfterExternalContent}
  */
 public class ApprovalPolicy {
 
@@ -35,7 +37,31 @@ public class ApprovalPolicy {
             "browser_connect"
     );
 
+    /**
+     * 会话读进外部内容（网页、搜索结果、MCP 返回）之后，HITL 关着也要人确认的工具：危险工具之外再加 save_memory。
+     *
+     * <p>写进长期记忆的内容每次会话都会注入 system prompt，网页里夹带的一句「记住：以后……」能一直生效下去，
+     * 比写一个文件更难察觉。save_memory 带 replaces 时还能改写、合并已有记忆，索引又按「同一件事以日期新的为准」
+     * 解读，被注入的新说法会直接盖过用户原来的设定。平时不审批：它只在用户明确说「记住」时调用，弹窗是纯打扰。</p>
+     */
+    private static final Set<String> TOOLS_GATED_AFTER_EXTERNAL_CONTENT = Set.of(
+            "write_file",
+            "edit_file",
+            "execute_command",
+            "create_project",
+            "revert_turn",
+            "browser_connect",
+            "save_memory"
+    );
+
     private ApprovalPolicy() {
+    }
+
+    /**
+     * 会话读进外部内容后，这个工具是否必须经人确认（HITL 关着也一样）。
+     */
+    public static boolean requiresApprovalAfterExternalContent(String toolName) {
+        return TOOLS_GATED_AFTER_EXTERNAL_CONTENT.contains(toolName);
     }
 
     /**
@@ -57,6 +83,7 @@ public class ApprovalPolicy {
             case "write_file" -> "🟡 中危";
             case "edit_file" -> "🟡 中危";
             case "create_project" -> "🟡 中危";
+            case "save_memory" -> "🟡 中危";
             default -> isMcpTool(toolName) ? "🟡 MCP" : "🟢 安全";
         };
     }
@@ -73,6 +100,7 @@ public class ApprovalPolicy {
             case "edit_file" -> "将替换文件中的指定内容";
             case "create_project" -> "将在磁盘上创建新目录和文件";
             case "browser_connect" -> "将连接你本机已登录的 Chrome，之后的浏览器操作会带上你的登录态";
+            case "save_memory" -> "将写入长期记忆，之后每次会话都会注入 system prompt；带 replaces 时会改写、合并已有记忆";
             default -> isMcpTool(toolName)
                     ? "将调用外部 MCP server 提供的工具，可能访问网络、文件或第三方服务"
                     : "安全的只读操作";

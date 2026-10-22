@@ -6,9 +6,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Objects;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class PromptRepository {
     private static final String RESOURCE_PREFIX = "prompts/";
+    private static final Pattern VARIABLE = Pattern.compile("\\{\\{([a-zA-Z][a-zA-Z0-9_]*)}}");
+    private static final PromptRepository BUILTIN = new PromptRepository(null, null);
 
     private final Path userPromptsDir;
     private final Path projectPromptsDir;
@@ -39,6 +44,39 @@ public class PromptRepository {
             throw new IllegalStateException("Prompt resource missing: " + normalized);
         }
         return content.trim();
+    }
+
+    /**
+     * 读取原来写在 Java 中的内部指令：只读 jar 内置资源，保留空白，不扩大用户/项目覆盖范围。
+     * 缺失时直接报出路径，不能静默用空提示词继续。
+     */
+    public static String loadBuiltinRequired(String relativePath) {
+        String normalized = normalize(relativePath);
+        String content = BUILTIN.loadBuiltin(normalized);
+        if (content == null || content.isBlank()) {
+            throw new IllegalStateException("Prompt resource missing: " + normalized);
+        }
+        return content;
+    }
+
+    /**
+     * 只替换模板原文中的命名变量。插入的用户输入、工具结果或共用规则不再解析，
+     * 所以其中的百分号、反斜杠、美元符号和 {{...}} 都保留原样。
+     */
+    public static String renderBuiltinRequired(String relativePath, Map<String, String> variables) {
+        String template = loadBuiltinRequired(relativePath);
+        Matcher matcher = VARIABLE.matcher(template);
+        StringBuilder result = new StringBuilder();
+        while (matcher.find()) {
+            String key = matcher.group(1);
+            String value = variables.get(key);
+            if (value == null) {
+                throw new IllegalArgumentException("Missing prompt variable '" + key + "' in " + relativePath);
+            }
+            matcher.appendReplacement(result, Matcher.quoteReplacement(value));
+        }
+        matcher.appendTail(result);
+        return result.toString();
     }
 
     private String loadBuiltin(String relativePath) {

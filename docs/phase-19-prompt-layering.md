@@ -1,6 +1,6 @@
 # 第 19 期：Prompt 分层架构
 
-> 当前状态：MVP 已落地。目标是把 ReAct / Plan / Team / Planner 的 system prompt 从 Java 源码中抽离为 Markdown 资源，并支持用户级、项目级覆盖。
+> 当前状态：已落地，2026-10-20 补齐内部指令的集中管理。最新文件清单与编辑方法见 [提示词目录说明](../src/main/resources/prompts/README.md)。
 
 ## 目标
 
@@ -9,7 +9,7 @@
 1. 调 prompt 不再需要改 Java 源码。
 2. 不同职责的 prompt 分层存放，避免一个超长字符串承担所有职责。
 3. 稳定内容在前，动态上下文在后，尽量提高 prompt cache 命中。
-4. Agent / Plan / Team / Planner 四条路径共用同一个组装器。
+4. Agent / SubAgent 共用组装器，`/plan` 的规划说明随用户消息注入。
 5. 用户可以覆盖内置 prompt，项目也可以覆盖 prompt。
 
 ## 已落地范围
@@ -35,14 +35,18 @@ src/main/resources/prompts/
 │   ├── never.md
 │   └── suggest.md
 ├── context/
-│   └── context-management.md
+│   ├── context-management.md
+│   └── no-tools.md
 ├── modes/
 │   ├── agent.md
 │   ├── plan.md
-│   ├── planner.md
-│   ├── team-planner.md
-│   ├── team-reviewer.md
-│   └── team-worker.md
+│   └── subagent-explorer.md
+├── agent/                 # 预算、停滞、取消、收尾检查
+├── plan/                  # 请求、补充、澄清回答、批准执行、越界说明
+├── memory/                # 摘要四条路径与共用保留要求
+├── injections/            # 图片、LSP、Skill、记忆索引注入说明
+├── harness/               # Better Harness
+├── eval/                  # 评分、两两比较、事实核对、代码搜索
 └── personalities/
     └── calm.md
 ```
@@ -50,9 +54,11 @@ src/main/resources/prompts/
 接入点：
 
 - `Agent`：默认 ReAct system prompt 由 `PromptAssembler` 组装。
-- `PlanExecuteAgent`：每个 task 的执行 system prompt 由 `PromptAssembler` 组装，并注入 `taskType` / `taskDescription`。
-- `SubAgent`：Planner / Worker / Reviewer 三角色按 `PromptMode` 组装。
-- `Planner`：Plan-and-Execute 的规划 prompt 由 `PromptAssembler` 组装。
+- `SubAgent`：只读探索者的 system prompt 由 `PromptAssembler` 组装。
+- `PlanModeRunner`：同一个主 Agent 先只读规划、批准后执行；`modes/plan.md` 随用户消息注入。
+- `ConversationHistoryCompactor`、`CompletionGate`、`AgentBudget`、`BetterHarnessRunner`、评测裁判等：经 `PromptRepository` 读取相应内部指令。
+
+旧 `PlanExecuteAgent` / `Planner` / Team 模式及对应资源已下线。
 
 ## 组装顺序
 
@@ -79,7 +85,7 @@ handoff
 
 ## 覆盖规则
 
-同一路径按下面优先级读取：
+分层 system prompt（base、personality、mode、approval、context、handoff）及 `/plan` 的 `modes/plan.md` 按下面优先级读取：
 
 1. jar 内置：`src/main/resources/prompts/...`
 2. 用户级覆盖：`~/.paicli/prompts/...`
@@ -90,10 +96,12 @@ handoff
 ```text
 ~/.paicli/prompts/base.md
 ~/.paicli/prompts/modes/agent.md
-.paicli/prompts/modes/team-worker.md
+.paicli/prompts/modes/subagent-explorer.md
 ```
 
 覆盖是“整文件替换”，不是局部 merge。
+
+`agent/`、`plan/`、`memory/`、`injections/`、`harness/`、`eval/` 是从 Java 抽出的内部指令，走 `loadBuiltinRequired()` / `renderBuiltinRequired()`，保持只读内置资源的原有行为。编辑这些 Markdown 后需重新打包并重启。`{{name}}` 模板变量只替换一次，插入的对话、规则、证据不再解析；缺失资源或变量会明确报错。
 
 ## 校验规则
 
@@ -105,7 +113,7 @@ handoff
 
 这个 section 用来保证模型默认跟随中文输出。用户覆盖 `base.md` 时如果删掉该 section，启动或调用 prompt 组装会失败。
 
-## 开发拆分
+## 第十九期初次落地记录
 
 - [x] 新增 `PromptMode` / `PromptContext` / `PromptRepository` / `PromptAssembler`
 - [x] 新增内置 Markdown prompt 资源
@@ -122,7 +130,7 @@ handoff
 - [x] 更新 `ROADMAP.md`
 - [x] 写 prompt 审计模板
 
-## 测试记录
+## 第十九期历史测试记录
 
 已执行：
 
@@ -134,6 +142,7 @@ mvn test -Dtest=PromptAssemblerTest,PlannerTest,PlanExecuteAgentTest,SubAgentTes
 
 ## 当前边界
 
-- Memory 压缩和事实抽取 prompt 仍在 `memory` 包内，后续可单独拆到 `prompts/memory/`。
-- 覆盖策略是整文件替换，不做 YAML frontmatter、include 或局部 patch。
-- 当前未提供 CLI 查看 prompt 内容，先通过文件约定和测试覆盖。
+- 摘要的单次、分段、合并、整段发送共用 `memory/retention-rules.md`，Java 只注入变量；长期记忆不做自动事实抽取。
+- 覆盖策略是整文件替换，不做 YAML frontmatter、递归 include 或局部 patch。
+- `/export` 可导出当前 ReAct 会话及完整 system prompt。内部指令按触发时机进入会话，不会在启动时全部注入。
+- 项目 `PAI.md`、Skill 包、工具定义和外部 MCP instructions 保持原有加载约定，目录 README 提供导航。
