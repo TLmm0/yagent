@@ -20,7 +20,7 @@ PaiCLI 的模型指令模板统一在这里维护。原来散落在 Java 中的�
 | 单次摘要 / 分段摘要 / 合并摘要 / 整段摘要 | [summary.md](memory/summary.md)、[map.md](memory/map.md)、[reduce.md](memory/reduce.md)、[full.md](memory/full.md) |
 | 停滞提醒、预算用尽后收尾、取消后的历史标记 | [agent/](agent/) |
 | 空回复、正文伪造工具调用、未验证声称、交付自检 | [agent/completion/](agent/completion/) |
-| 图片、LSP 诊断、已加载 Skill、记忆索引的注入说明 | [injections/](injections/) |
+| 图片、LSP 诊断、已加载 Skill、记忆索引、记忆变化通知的注入说明 | [injections/](injections/) |
 | `/better-harness` 专家审查、三路问题与 Lead 汇总 | [harness/](harness/) |
 | 评分裁判、两两比较裁判 | [eval/rubric-judge.md](eval/rubric-judge.md)、[eval/pairwise-judge.md](eval/pairwise-judge.md) |
 | 摘要事实核对、代码搜索评测的模型指令 | [eval/summary-fact-checker.md](eval/summary-fact-checker.md)、[eval/code-search.md](eval/code-search.md)（仅评测使用） |
@@ -55,7 +55,7 @@ PaiCLI 的模型指令模板统一在这里维护。原来散落在 Java 中的�
 | `agent/budget-finalization.md` / `stagnation-nudge.md` | `reason` / `rounds` |
 | `agent/completion/textual-tool-call.md` | `tool` |
 | `agent/completion/unverified-claim.md` | `phrases`、`missing`、`invoked` |
-| `injections/loaded-skills.md` / `memory-index.md` | `skills` / `expandMarker` |
+| `injections/loaded-skills.md` / `memory-index.md` / `memory-update.md` | `skills` / `expandMarker` / `expandMarker` |
 | `injections/tool-image.md` | `tool` |
 | `harness/specialist-system.md` / `lead-system.md` | `skillGuidance` |
 | `harness/specialist-user.md` | `depth`、`lane`、`question`、`evidence` |

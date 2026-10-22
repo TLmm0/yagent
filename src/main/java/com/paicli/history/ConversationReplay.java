@@ -41,6 +41,12 @@ public final class ConversationReplay {
     /** 主 ReAct 循环的 mode 标签。{@code plan} / {@code subagent} 属于别的历史，不能混进来。 */
     public static final String MAIN_MODE = "react";
 
+    /**
+     * 长期记忆变化通知的 source 标签。回放时跳过：恢复之后会按当前记忆重新生成完整索引，
+     * 旧通知只会和它打架——通知里说「新增了某条」，那条之后可能又被改掉或删掉。
+     */
+    public static final String MEMORY_UPDATE_SOURCE = "memory_update";
+
     private static final String EVENT_HISTORY_CLEAR = "history_clear";
     private static final String EVENT_COMPACTION = "compaction";
     private static final String EVENT_ASSISTANT = "assistant";
@@ -103,6 +109,9 @@ public final class ConversationReplay {
                 } else if (EVENT_COMPACTION.equals(entry.event())) {
                     ignoredCompactions++;
                 }
+                continue;
+            }
+            if (MEMORY_UPDATE_SOURCE.equals(entry.source())) {
                 continue;
             }
             LlmClient.Message message = entry.message();

@@ -117,6 +117,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 - `/clear`、历史图片 payload 裁剪和 conversationHistory 压缩只能追加 boundary event，不能覆盖或删除账本旧行。原始工具参数、工具结果和图片 payload 可能敏感；POSIX 下 `history/raw` 为 0700、账本文件为 0600
 - 长期记忆检索：`MemoryIndexBuilder` 把全部可见记忆的索引（id + 内容或摘要）注入 system prompt，相关性由模型判断，需要全文时调 `recall_memory`（ids 模式取全文 / query 模式给被预算截断的条目兜底）。短条目 ≤60 token 整条内联，模型不必再调工具
 - 索引排序就是保留优先级（超出预算从末尾截）：user / feedback 偏好 → project / reference 事实；同一类里当前项目在前，再按最后修改时间新的在前。`/save` 与浏览器登录态自动写入不带类型，按 project 事实排
+- 索引一段对话只生成一次（`MemoryIndexSnapshot`）：中途新增、改过的条目在下一轮写成通知（单独的 user 消息，账本 source `memory_update`，`/resume` 回放跳过），模型自己 `save_memory` 写的不通知；`/clear`、`/resume`、压缩之后、换模型、发现删除时重新生成。system prompt 在缓存前缀最前面，每轮按当前记忆重生成会让记忆一变整段历史的提示词缓存就作废
 - 索引不做关键词预筛：老的 `MemoryRetriever` 按 `keywordScore × timeDecay` 打分，`matchedWords == 0` 直接返回 0，查询词与记忆用词零重叠时永远召回不到。2026-09-07 换掉，同时消掉了衰减 bug、衰减公式套长期记忆的概念错配、预算截断用 break 浪费预算这三个已知问题
 - `save_memory` 可选 `summary` 参数：给了就用作索引行，比按字符截断内容准；老记忆没有这个字段照常工作
 - 长期记忆只通过 `/save` 或用户明确要求保存

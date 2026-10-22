@@ -2,12 +2,13 @@ package com.paicli.agent;
 
 import com.paicli.llm.LlmClient;
 import com.paicli.llm.LlmTraceLogger;
-import com.paicli.context.ContextProfile;
 import com.paicli.context.TokenUsageFormatter;
 import com.paicli.history.ConversationLedger;
+import com.paicli.history.ConversationReplay;
 import com.paicli.lsp.LspDiagnosticReport;
 import com.paicli.memory.ConversationHistoryCompactor;
 import com.paicli.memory.ExplicitMemoryHints;
+import com.paicli.memory.MemoryIndexSnapshot;
 import com.paicli.memory.MemoryManager;
 import com.paicli.prompt.EnvironmentInfo;
 import com.paicli.prompt.PromptAssembler;
@@ -46,6 +47,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Supplier;
 
 /**
@@ -81,6 +83,11 @@ public class Agent {
     /** 当前线程所跑那一轮的编号；不在 run 里的线程（主线程的 /clear、/resume 等）为 null，写入不受限。 */
     private final ThreadLocal<Long> runGeneration = new ThreadLocal<>();
     private final MemoryManager memoryManager;
+    /**
+     * 这段对话里用户亲手提交的原文，从旧到新。浏览器登录态那条自动记忆只从这里找域名：
+     * 历史里的 user 消息装着 @ 展开的文件正文和长期记忆的变化通知，里面的 URL 不是用户授权的站点。
+     */
+    private final List<String> submittedInputs = new CopyOnWriteArrayList<>();
     private final ConversationHistoryCompactor historyCompactor;
     private ConversationLedger conversationLedger = ConversationLedger.disabled();
     private Supplier<String> externalContextSupplier = () -> "";
@@ -247,11 +254,17 @@ public class Agent {
         TurnToolPolicy turnToolPolicy = TurnToolPolicy.fromUserInput(submittedUserInput);
         pruneHistoricalImagePayloads();
         storeExplicitBrowserMemoryHint(submittedUserInput.text());
+        submittedInputs.add(submittedUserInput.text());
 
-        // 检索相关长期记忆，注入到 system prompt
-        ContextProfile contextProfile = memoryManager.getContextProfile();
-        String memoryContext = memoryManager.buildMemoryIndex(contextProfile.memoryContextTokens());
-        updateSystemPromptWithMemory(memoryContext);
+        // 长期记忆索引一段对话只生成一次：system prompt 跟着记忆变的话，后面整段历史的提示词缓存都要作废。
+        // 对话开始后新增、改过的条目写成一条通知，追加在这一轮的用户输入前面，见 MemoryIndexSnapshot
+        MemoryIndexSnapshot.Refresh memory = memoryManager.refreshMemoryIndex(
+                memoryManager.getContextProfile().memoryContextTokens());
+        updateSystemPromptWithMemory(memory.index());
+        if (memory.hasNotice()) {
+            appendConversationMessage(LlmClient.Message.user(memory.notice()),
+                    ConversationReplay.MEMORY_UPDATE_SOURCE);
+        }
 
         // 添加用户输入到历史（如有 skill body 注入，前置到原文之前）
         String userMessageContent = SkillContextBuffer.prependTo(
@@ -531,6 +544,8 @@ public class Agent {
             conversationHistory.clear();
             appendConversationMessage(systemMessage, "history_reset");
             toolRegistry.onConversationCleared();
+            submittedInputs.clear();
+            memoryManager.resetMemoryIndex();
         }
 
         if (skillContextBuffer != null) {
@@ -552,6 +567,7 @@ public class Agent {
             boolean compacted = historyCompactor.compactNow(working) && replaceHistoryIfCurrent(working);
             if (compacted) {
                 recordCompaction("manual", beforeMessages, beforeTokens);
+                refreshMemoryIndexAfterCompaction();
             }
             return new CompactionResult(compacted, beforeTokens, estimateCurrentContextTokens(), null);
         } catch (Exception e) {
@@ -606,6 +622,9 @@ public class Agent {
                 }
                 throw failure;
             }
+            // 换成了另一段对话：模型知道哪些记忆、用户亲手提交过哪些原文，都要从这段对话重新算
+            submittedInputs.clear();
+            memoryManager.resetMemoryIndex();
         }
 
         conversationLedger.appendEvent(
@@ -706,11 +725,22 @@ public class Agent {
             }
             if (outcome.changed() && replaceHistoryIfCurrent(working)) {
                 recordCompaction("automatic", beforeMessages, beforeTokens);
+                refreshMemoryIndexAfterCompaction();
                 renderer().stream().println("📦 上下文接近窗口上限，" + outcome.describe() + "。");
             }
         } catch (Exception e) {
             log.warn("自动压缩对话历史失败", e);
         }
+    }
+
+    /**
+     * 压缩之后提示词缓存本来就作废了，顺带按当前记忆重新生成索引：之前追加的变化通知可能已经被压进摘要，
+     * 新索引把它们都包含进来。只能放在压缩之后——full 模式的摘要请求要复用压缩前的前缀才命中缓存。
+     */
+    private void refreshMemoryIndexAfterCompaction() {
+        memoryManager.resetMemoryIndex();
+        updateSystemPromptWithMemory(memoryManager.refreshMemoryIndex(
+                memoryManager.getContextProfile().memoryContextTokens()).index());
     }
 
     private void pruneHistoricalImagePayloads() {
@@ -805,14 +835,10 @@ public class Agent {
     }
 
     private void storeExplicitBrowserMemoryHint(String userInput) {
-        // 只看用户消息：tool 结果（web_fetch 页面正文、search 摘要等）里的第三方 URL
-        // 不能被当成用户授权的域名，否则 lastUrlHost 会把登录态复用绑到用户从没提过的站点上。
-        List<String> recentTexts = conversationHistory.stream()
-                .filter(message -> "user".equals(message.role()))
-                .map(LlmClient.Message::content)
-                .filter(content -> content != null && !content.isBlank())
-                .toList();
-        String fact = ExplicitMemoryHints.browserLoginFact(userInput, recentTexts);
+        // 只看用户亲手提交的原文，不看历史里的消息：tool 结果（web_fetch 页面正文、search 摘要等）、
+        // @ 展开进 user 消息的文件正文、长期记忆的变化通知里的 URL，都不能被当成用户授权的域名，
+        // 否则 lastUrlHost 会把登录态复用绑到用户从没提过的站点上。
+        String fact = ExplicitMemoryHints.browserLoginFact(userInput, List.copyOf(submittedInputs));
         if (fact != null && !fact.isBlank()) {
             memoryManager.storeFact(fact, "global");
         }

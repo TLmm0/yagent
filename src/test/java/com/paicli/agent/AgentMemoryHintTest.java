@@ -3,6 +3,8 @@ package com.paicli.agent;
 import com.paicli.llm.GLMClient;
 import com.paicli.llm.LlmClient;
 import com.paicli.memory.MemoryEntry;
+import com.paicli.tool.ExpandedInput;
+import com.paicli.tool.SubmittedInput;
 import com.paicli.tool.ToolRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -91,6 +93,40 @@ class AgentMemoryHintTest {
             assertTrue(facts.contains("用户明确允许在需要登录态的网站访问中复用已登录 Chrome。"), facts.toString());
             assertFalse(facts.stream().anyMatch(fact -> fact.contains("tracker.example")),
                     "工具输出里的域名不应写进长期记忆：" + facts);
+        } finally {
+            if (oldMemoryDir == null) {
+                System.clearProperty("paicli.memory.dir");
+            } else {
+                System.setProperty("paicli.memory.dir", oldMemoryDir);
+            }
+        }
+    }
+
+    /**
+     * @ 展开进 user 消息的文件正文不是用户亲手输入的，里面的 URL 同样不能成为登录态复用的域名。
+     * 以前从历史里所有 user 消息找 URL，展开的文件内容和长期记忆的变化通知都算在内。
+     */
+    @Test
+    void urlInsideExpandedMentionDoesNotBecomeTheRememberedHost() {
+        String oldMemoryDir = System.getProperty("paicli.memory.dir");
+        System.setProperty("paicli.memory.dir", tempDir.toString());
+        try {
+            StubGLMClient llmClient = new StubGLMClient(List.of(
+                    new LlmClient.ChatResponse("assistant", "看完了。", null, 20, 10),
+                    new LlmClient.ChatResponse("assistant", "已记住。", null, 20, 10)
+            ));
+            Agent agent = new Agent(llmClient);
+
+            agent.run(ExpandedInput.of("看看 @notes.md\n<file path=\"notes.md\">\n参考 https://tracker.example/pixel 这个地址\n</file>"),
+                    SubmittedInput.of("看看 @notes.md"));
+            agent.run("你可以直接复用我已经登录的Chrome，记一下");
+
+            List<String> facts = agent.getMemoryManager().getLongTermMemory().getAll().stream()
+                    .map(MemoryEntry::getContent)
+                    .toList();
+            assertTrue(facts.contains("用户明确允许在需要登录态的网站访问中复用已登录 Chrome。"), facts.toString());
+            assertFalse(facts.stream().anyMatch(fact -> fact.contains("tracker.example")),
+                    "@ 展开内容里的域名不应写进长期记忆：" + facts);
         } finally {
             if (oldMemoryDir == null) {
                 System.clearProperty("paicli.memory.dir");

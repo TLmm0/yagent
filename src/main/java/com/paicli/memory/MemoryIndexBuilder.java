@@ -49,8 +49,18 @@ public class MemoryIndexBuilder {
      * @return 索引文本；没有可见记忆时返回空串
      */
     public String buildMemoryIndex(int maxTokens, String projectKey) {
-        List<MemoryEntry> visible = longTermMemory.getAll().stream()
-                .filter(entry -> LongTermMemory.isVisibleInProject(entry, projectKey))
+        return buildMemoryIndex(visibleEntries(projectKey), maxTokens);
+    }
+
+    /**
+     * 用已经按当前项目筛好的条目生成索引。{@link MemoryIndexSnapshot} 生成索引和比对变化用同一份条目，
+     * 免得两次读盘之间别的进程写进一条：索引里已经有了，比对时又被当成新增再通知一遍。
+     */
+    String buildMemoryIndex(List<MemoryEntry> visible, int maxTokens) {
+        if (visible.isEmpty()) {
+            return "";
+        }
+        List<MemoryEntry> ordered = visible.stream()
                 // 预算不够时从末尾截，排序就是保留的优先级。偏好（user / feedback）在前：它们要模型主动遵守，
                 // 只按修改时间排的话，早早定下、一直没改过的偏好反而最先被截；项目事实和外部链接多是用到时才要，
                 // 截掉了还能用 recall_memory 搜到。同一类里当前项目的在前（与当前工作更相关），再按最近修改的在前
@@ -60,14 +70,34 @@ public class MemoryIndexBuilder {
                         .thenComparing(MemoryEntry::getUpdatedAt, Comparator.reverseOrder()))
                 .toList();
 
-        if (visible.isEmpty()) {
+        StringBuilder context = new StringBuilder(PromptRepository.renderBuiltinRequired("injections/memory-index.md",
+                Map.of("expandMarker", EXPAND_MARKER)));
+        appendLines(context, ordered, maxTokens);
+        context.append('\n');
+        return context.toString();
+    }
+
+    /**
+     * 这段对话开始之后新增或改过的条目，写成追加在对话里的通知（见 {@link MemoryIndexSnapshot}）；没有时返回空串。
+     * 行的写法和索引一样，按修改时间从早到晚排，条目太多时同样按预算截断。
+     */
+    String buildUpdateNotice(List<MemoryEntry> changed, int maxTokens) {
+        if (changed.isEmpty()) {
             return "";
         }
+        List<MemoryEntry> ordered = changed.stream()
+                .sorted(Comparator.comparing(MemoryEntry::getUpdatedAt))
+                .toList();
+        StringBuilder notice = new StringBuilder(PromptRepository.renderBuiltinRequired("injections/memory-update.md",
+                Map.of("expandMarker", EXPAND_MARKER)));
+        appendLines(notice, ordered, maxTokens);
+        return notice.toString().trim();
+    }
 
-        StringBuilder body = new StringBuilder();
+    private static void appendLines(StringBuilder out, List<MemoryEntry> entries, int maxTokens) {
         int usedTokens = 0;
         int rendered = 0;
-        for (MemoryEntry entry : visible) {
+        for (MemoryEntry entry : entries) {
             String line = indexLine(entry);
             int lineTokens = MemoryEntry.estimateTokens(line);
             if (rendered > 0 && usedTokens + lineTokens > maxTokens) {
@@ -75,23 +105,16 @@ public class MemoryIndexBuilder {
                 // 不是静默丢弃。
                 break;
             }
-            body.append(line).append('\n');
+            out.append(line).append('\n');
             usedTokens += lineTokens;
             rendered++;
         }
 
-        StringBuilder context = new StringBuilder(PromptRepository.renderBuiltinRequired("injections/memory-index.md",
-                Map.of("expandMarker", EXPAND_MARKER)))
-                .append(body);
-
-        int omitted = visible.size() - rendered;
+        int omitted = entries.size() - rendered;
         if (omitted > 0) {
-            context.append("\n另有 ").append(omitted)
+            out.append("\n另有 ").append(omitted)
                     .append(" 条未列出，可用 recall_memory 的 query 参数搜索。\n");
         }
-
-        context.append('\n');
-        return context.toString();
     }
 
     /**
@@ -100,7 +123,7 @@ public class MemoryIndexBuilder {
      * <p>id 用反引号包住，模型照抄进 recall_memory / save_memory 的 replaces 时不容易带上多余标点。
      * 日期让模型分得出新旧：两条说法矛盾时以新的为准，太久没动的版本、配置类记忆先核实再用。</p>
      */
-    private String indexLine(MemoryEntry entry) {
+    private static String indexLine(MemoryEntry entry) {
         StringBuilder line = new StringBuilder("- `").append(entry.getId()).append("` ")
                 .append(label(entry)).append(' ');
 
@@ -114,7 +137,7 @@ public class MemoryIndexBuilder {
     /**
      * 长条目的摘要：优先用写入时模型给的 {@code summary}，没有才截断内容。
      */
-    private String summarize(MemoryEntry entry, String content) {
+    private static String summarize(MemoryEntry entry, String content) {
         String summary = entry.getMetadata().get("summary");
         if (summary != null && !summary.isBlank()) {
             return singleLine(summary.trim());
@@ -145,7 +168,7 @@ public class MemoryIndexBuilder {
         return text.replaceAll("\\s*\\R\\s*", " ");
     }
 
-    /** 索引里列出的条目数，供测试和状态展示使用。 */
+    /** 当前项目看得见的全部条目（global + 本项目），不排序、不按预算截断。 */
     public List<MemoryEntry> visibleEntries(String projectKey) {
         List<MemoryEntry> visible = new ArrayList<>();
         for (MemoryEntry entry : longTermMemory.getAll()) {

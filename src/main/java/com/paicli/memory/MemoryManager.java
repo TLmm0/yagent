@@ -29,6 +29,7 @@ public class MemoryManager {
     private static final Logger log = LoggerFactory.getLogger(MemoryManager.class);
     private final LongTermMemory longTermMemory;
     private final MemoryIndexBuilder indexBuilder;
+    private final MemoryIndexSnapshot indexSnapshot = new MemoryIndexSnapshot();
     private TokenBudget tokenBudget;
     private ContextProfile contextProfile;
     private String currentProject;
@@ -65,6 +66,8 @@ public class MemoryManager {
     public void applyContextProfile(ContextProfile contextProfile) {
         this.contextProfile = contextProfile;
         this.tokenBudget = new TokenBudget(contextProfile.maxContextWindow());
+        // 窗口变了，索引预算跟着变；换了模型提示词缓存也用不上了，下一轮按新预算重新生成
+        indexSnapshot.invalidate();
     }
 
     public void setProjectPath(String projectPath) {
@@ -135,7 +138,24 @@ public class MemoryManager {
         } else {
             outcome = replaceFact(ids, fact, scope, summary, type);
         }
+        rememberToolWrite(outcome);
         return outcome.forModel();
+    }
+
+    /**
+     * 模型自己写的，工具结果里已经有原文：记为模型已知，下一轮不再追加变化通知。
+     * 合并更新时删掉的几条同样已经交代过，不当成别处删除去重新生成索引。
+     */
+    private void rememberToolWrite(SaveOutcome outcome) {
+        switch (outcome.status()) {
+            case SAVED -> indexSnapshot.markKnown(outcome.entry());
+            case UPDATED -> {
+                indexSnapshot.markKnown(outcome.entry());
+                outcome.related().forEach(merged -> indexSnapshot.forget(merged.getId()));
+            }
+            default -> {
+            }
+        }
     }
 
     /**
@@ -208,16 +228,21 @@ public class MemoryManager {
     }
 
     /**
-     * 构建用于 LLM 的记忆上下文
-     */
-    /**
-     * 构建注入 system prompt 的长期记忆索引。
+     * 每轮开头调用：这一轮 system prompt 用的长期记忆索引，以及这段对话开始后新增、改过的条目写成的通知。
      *
-     * <p>不接收 query：相关性判断交给模型，不再做算法预筛。老实现按关键词打分挑记忆，
-     * 查询词与记忆用词不重叠时永远召回不到。</p>
+     * <p>索引同一段对话里不变，记忆中途的变化走通知，免得 system prompt 一变、整段历史的提示词缓存跟着作废，
+     * 见 {@link MemoryIndexSnapshot}。索引不接收 query：相关性判断交给模型，不做算法预筛——
+     * 老实现按关键词打分挑记忆，查询词与记忆用词不重叠时永远召回不到。</p>
      */
-    public String buildMemoryIndex(int maxTokens) {
-        return indexBuilder.buildMemoryIndex(maxTokens, currentProject);
+    public MemoryIndexSnapshot.Refresh refreshMemoryIndex(int maxTokens) {
+        return indexSnapshot.refresh(indexBuilder.visibleEntries(currentProject),
+                visible -> indexBuilder.buildMemoryIndex(visible, maxTokens),
+                changed -> indexBuilder.buildUpdateNotice(changed, maxTokens));
+    }
+
+    /** 下一轮重新生成索引。/clear、/resume、压缩之后调用：这些时候提示词缓存本来就要作废。 */
+    public void resetMemoryIndex() {
+        indexSnapshot.invalidate();
     }
 
     /** {@code recall_memory} 的 ids 模式：按 id 取全文，跳过不存在或当前项目不可见的 id。 */

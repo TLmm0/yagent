@@ -70,6 +70,23 @@ class ConversationReplayTest {
         assertEquals(1, result.messages().stream().filter(m -> "system".equals(m.role())).count());
     }
 
+    /** 长期记忆的变化通知不恢复：恢复后会按当前记忆重新生成完整索引，旧通知只会和它打架。 */
+    @Test
+    void skipsMemoryUpdateNotices() {
+        List<ConversationLedger.Entry> entries = List.of(
+                entry(0, "system", "react", "session_attach", LlmClient.Message.system("SYS")),
+                entry(1, "user", "react", "user_input", LlmClient.Message.user("Q1")),
+                entry(2, "assistant", "react", "llm_response", LlmClient.Message.assistant("A1")),
+                entry(3, "user", "react", ConversationReplay.MEMORY_UPDATE_SOURCE,
+                        LlmClient.Message.user("（长期记忆有更新：……）")),
+                entry(4, "user", "react", "user_input", LlmClient.Message.user("Q2")));
+
+        ConversationReplay.Result result = ConversationReplay.replay(entries);
+
+        assertEquals(List.of("SYS", "Q1", "A1", "Q2"),
+                result.messages().stream().map(LlmClient.Message::content).toList());
+    }
+
     /** /clear 之后只恢复清空后的内容，否则 /clear 等于白做。 */
     @Test
     void historyClearResetsAccumulatedMessages() {
