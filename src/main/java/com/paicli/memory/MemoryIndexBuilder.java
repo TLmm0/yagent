@@ -51,9 +51,12 @@ public class MemoryIndexBuilder {
     public String buildMemoryIndex(int maxTokens, String projectKey) {
         List<MemoryEntry> visible = longTermMemory.getAll().stream()
                 .filter(entry -> LongTermMemory.isVisibleInProject(entry, projectKey))
-                // project scope 优先（与当前工作更相关），同 scope 内最近改过的在前：预算不够时先截掉最久没动的
+                // 预算不够时从末尾截，排序就是保留的优先级。偏好（user / feedback）在前：它们要模型主动遵守，
+                // 只按修改时间排的话，早早定下、一直没改过的偏好反而最先被截；项目事实和外部链接多是用到时才要，
+                // 截掉了还能用 recall_memory 搜到。同一类里当前项目的在前（与当前工作更相关），再按最近修改的在前
                 .sorted(Comparator
-                        .comparing((MemoryEntry entry) -> "global".equals(LongTermMemory.scopeOf(entry)))
+                        .comparing((MemoryEntry entry) -> !isPreference(entry))
+                        .thenComparing(entry -> "global".equals(LongTermMemory.scopeOf(entry)))
                         .thenComparing(MemoryEntry::getUpdatedAt, Comparator.reverseOrder()))
                 .toList();
 
@@ -129,6 +132,12 @@ public class MemoryIndexBuilder {
      */
     static String label(MemoryEntry entry) {
         return "[" + LongTermMemory.scopeOf(entry) + " · " + MemoryEntry.formatDate(entry.getUpdatedAt()) + "]";
+    }
+
+    /** user / feedback：模型每次都要主动遵守的偏好，不是用到时才查的事实。 */
+    private static boolean isPreference(MemoryEntry entry) {
+        return entry.getType() == MemoryEntry.MemoryType.USER
+                || entry.getType() == MemoryEntry.MemoryType.FEEDBACK;
     }
 
     /** 索引是一行一条，内容里的换行会破坏结构。 */

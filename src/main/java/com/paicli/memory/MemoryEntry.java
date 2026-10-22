@@ -42,6 +42,9 @@ public class MemoryEntry {
      * PROJECT 通常是 project，而 FEEDBACK 和 REFERENCE 两种 scope 都合理
      * （「一律用中文回答」是 global feedback，「这个仓库跑测试必须带 -DskipTests=false」
      * 是 project feedback）。</p>
+     *
+     * <p>另有一处用途：记忆索引超出预算时，USER / FEEDBACK 排在前面先保留（见 {@link MemoryIndexBuilder}），
+     * 它们是模型每次都要遵守的偏好。只决定先后，不按类型筛掉任何条目。</p>
      */
     public enum MemoryType {
         /** 用户是谁：角色、专长、长期偏好 */

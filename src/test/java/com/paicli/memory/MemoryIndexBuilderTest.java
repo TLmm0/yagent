@@ -215,6 +215,56 @@ class MemoryIndexBuilderTest {
     }
 
     /**
+     * 预算紧张时偏好先保留：只按修改时间排的话，一条早早定下、一直没改过的偏好会最先被截掉，
+     * 而它恰恰要模型每次都主动遵守。被挤掉的项目事实还能用 recall_memory 搜到。
+     */
+    @Test
+    void oldPreferencesSurviveTruncationAheadOfNewerFacts() {
+        longTerm.store(new MemoryEntry("pref-old", "回答一律用中文", MemoryEntry.MemoryType.FEEDBACK,
+                Instant.parse("2025-01-01T00:00:00Z"), Map.of("scope", "global"), 10));
+        for (int i = 0; i < 20; i++) {
+            longTerm.store(new MemoryEntry("fact-" + i, "第 " + i + " 条项目事实占位文本", MemoryEntry.MemoryType.PROJECT,
+                    Instant.parse("2026-10-01T00:00:00Z").plusSeconds(i),
+                    Map.of("scope", "project", "project", "/repo/current"), 10));
+        }
+
+        String index = builder.buildMemoryIndex(60, "/repo/current");
+
+        assertTrue(index.contains("回答一律用中文"), index);
+        assertTrue(index.contains("未列出"), "预算应当截掉一部分事实: " + index);
+    }
+
+    /**
+     * 排列顺序：偏好（user / feedback）在事实（project / reference）前面；同一类里当前项目的在前；
+     * 再按最后修改时间，新的在前。
+     */
+    @Test
+    void preferencesComeFirstThenCurrentProjectThenRecency() {
+        Map<String, String> current = Map.of("scope", "project", "project", "/repo/current");
+        Map<String, String> global = Map.of("scope", "global");
+        longTerm.store(new MemoryEntry("fact-current", "发布走蓝绿部署", MemoryEntry.MemoryType.PROJECT,
+                Instant.parse("2026-10-01T00:00:00Z"), current, 10));
+        longTerm.store(new MemoryEntry("link-global", "需求看板在内网 wiki 首页", MemoryEntry.MemoryType.REFERENCE,
+                Instant.parse("2026-10-02T00:00:00Z"), global, 10));
+        longTerm.store(new MemoryEntry("pref-global", "用户是 Java 后端开发", MemoryEntry.MemoryType.USER,
+                Instant.parse("2025-01-01T00:00:00Z"), global, 10));
+        longTerm.store(new MemoryEntry("pref-current", "这个仓库跑测试必须带 -DskipTests=false",
+                MemoryEntry.MemoryType.FEEDBACK, Instant.parse("2025-06-01T00:00:00Z"), current, 10));
+        longTerm.store(new MemoryEntry("pref-global-newer", "回答一律用中文", MemoryEntry.MemoryType.FEEDBACK,
+                Instant.parse("2025-03-01T00:00:00Z"), global, 10));
+
+        String index = builder.buildMemoryIndex(1000, "/repo/current");
+
+        List<String> order = List.of("pref-current", "pref-global-newer", "pref-global", "fact-current", "link-global");
+        for (int i = 1; i < order.size(); i++) {
+            int previous = index.indexOf("`" + order.get(i - 1) + "`");
+            int next = index.indexOf("`" + order.get(i) + "`");
+            assertTrue(previous >= 0 && previous < next,
+                    order.get(i - 1) + " 应排在 " + order.get(i) + " 前面: " + index);
+        }
+    }
+
+    /**
      * 索引里的 id 必须能原样喂给 recall_memory —— 防止两边格式漂移。
      */
     @Test
