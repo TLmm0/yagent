@@ -111,8 +111,10 @@ class AgentStreamRendererTest {
         assertTrue(thinkingRenderer.ended);
         assertTrue(thinkingRenderer.thinking().contains("我先判断用户意图。"));
         assertFalse(transcript.contains("思考过程"), transcript);
-        assertTrue(transcript.contains("Thinking..."), transcript);
-        assertTrue(transcript.contains("│ 我先判断用户意图。"), transcript);
+        assertFalse(transcript.contains("Thinking..."),
+                "inline thinking 面板收起后不应再把整段思考刷进正文流: " + transcript);
+        assertFalse(transcript.contains("│ 我先判断用户意图。"),
+                "inline thinking 面板收起后不应在正文流残留推理行: " + transcript);
         assertFalse(transcript.contains("π 回复"), transcript);
         assertTrue(transcript.contains("好的"), transcript);
     }

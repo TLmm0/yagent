@@ -9,7 +9,6 @@ import org.jline.utils.AttributedStyle;
 import org.jline.utils.Status;
 
 import java.io.PrintStream;
-import java.nio.file.Path;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -37,9 +36,6 @@ public final class BottomStatusBar implements AutoCloseable {
             .bold());
     private static final AttributedStyle MCP_STYLE = style(AttributedStyle.DEFAULT.foreground(AttributedStyle.CYAN));
     private static final AttributedStyle SKILL_STYLE = style(AttributedStyle.DEFAULT.foreground(AttributedStyle.MAGENTA));
-    private static final AttributedStyle BRAND_STYLE = style(AttributedStyle.DEFAULT
-            .foreground(AttributedStyle.MAGENTA)
-            .bold());
     private static final AttributedStyle MODEL_STYLE = style(AttributedStyle.DEFAULT
             .foreground(AttributedStyle.CYAN)
             .bold());
@@ -59,12 +55,12 @@ public final class BottomStatusBar implements AutoCloseable {
     private static final AttributedStyle TOKEN_LABEL_STYLE = style(AttributedStyle.DEFAULT.foreground(AttributedStyle.YELLOW));
     private static final AttributedStyle CACHE_LABEL_STYLE = style(AttributedStyle.DEFAULT.foreground(AttributedStyle.MAGENTA));
     private static final AttributedStyle ELAPSED_STYLE = style(AttributedStyle.DEFAULT.foreground(AttributedStyle.YELLOW));
-    private static final AttributedStyle CWD_STYLE = style(AttributedStyle.DEFAULT.faint());
 
     private final Terminal terminal;
     private final PrintStream out;
     private volatile StatusInfo current;
     private Status status;
+    private Terminal.SignalHandler previousWinchHandler;
     private volatile boolean started;
     private volatile boolean closed;
 
@@ -87,6 +83,17 @@ public final class BottomStatusBar implements AutoCloseable {
         status = Status.getStatus(terminal);
         if (status != null) {
             status.setBorder(true);
+            previousWinchHandler = terminal.handle(Terminal.Signal.WINCH, signal -> {
+                Terminal.SignalHandler prev = previousWinchHandler;
+                if (prev != null && prev != Terminal.SignalHandler.SIG_DFL && prev != Terminal.SignalHandler.SIG_IGN) {
+                    prev.handle(signal);
+                }
+                Status dock = status;
+                if (dock != null && !closed) {
+                    dock.resize();
+                }
+                renderDock();
+            });
         }
         started = true;
         renderDock();
@@ -129,9 +136,10 @@ public final class BottomStatusBar implements AutoCloseable {
         if (info == null || dock == null || closed || !started) {
             return;
         }
-        int cols = TerminalCapabilities.safeSize(terminal).getColumns();
+        // 留 1 列安全余量，防止 CJK 字体下终端在最右列触发自动折行把状态栏冲歪
+        int safeCols = Math.max(20, TerminalCapabilities.safeSize(terminal).getColumns() - 1);
         synchronized (out) {
-            dock.update(formatStatusLines(info, cols));
+            dock.update(formatStatusLines(info, safeCols));
         }
     }
 
@@ -141,6 +149,10 @@ public final class BottomStatusBar implements AutoCloseable {
             return;
         }
         closed = true;
+        if (previousWinchHandler != null && terminal != null) {
+            terminal.handle(Terminal.Signal.WINCH, previousWinchHandler);
+            previousWinchHandler = null;
+        }
         Status dock = status;
         status = null;
         if (dock != null) {
@@ -161,24 +173,47 @@ public final class BottomStatusBar implements AutoCloseable {
     static String formatFooterLine(StatusInfo info, int cols) {
         String model = info.model() == null || info.model().isBlank() ? "Auto Model" : info.model().trim();
         String phase = info.phase() == null || info.phase().isBlank() ? "idle" : info.phase().trim();
-        StringBuilder sb = new StringBuilder(" Auto Model · ");
+        StringBuilder sb = new StringBuilder(" ");
         sb.append(model);
         appendField(sb, phase);
         appendField(sb, contextSegment(info));
-        if (info.inputTokens() > 0 || info.outputTokens() > 0 || info.cachedInputTokens() > 0) {
-            appendField(sb, "in " + formatTokens(info.inputTokens()) + " out " + formatTokens(info.outputTokens()));
+        String metrics = formatMetricsGroupPlain(info);
+        if (!metrics.isEmpty()) {
+            appendField(sb, metrics);
+        }
+        return fitToColumns(sb.toString(), cols);
+    }
+
+    private static boolean hasMetrics(StatusInfo info) {
+        return info != null && (hasTokenUsage(info) || info.elapsedMillis() > 0);
+    }
+
+    private static boolean hasTokenUsage(StatusInfo info) {
+        return info != null && (info.inputTokens() > 0 || info.outputTokens() > 0 || info.cachedInputTokens() > 0);
+    }
+
+    private static String formatMetricsGroupPlain(StatusInfo info) {
+        if (!hasMetrics(info)) {
+            return "";
+        }
+        List<String> parts = new java.util.ArrayList<>();
+        if (hasTokenUsage(info)) {
+            StringBuilder tokens = new StringBuilder("in ")
+                    .append(formatTokens(info.inputTokens()))
+                    .append(" out ")
+                    .append(formatTokens(info.outputTokens()));
             if (info.cachedInputTokens() > 0) {
-                sb.append(" cache ").append(formatTokens(info.cachedInputTokens()));
+                tokens.append(" cache ").append(formatTokens(info.cachedInputTokens()));
             }
+            parts.add(tokens.toString());
             if (info.estimatedCost() != null && !info.estimatedCost().isBlank()) {
-                sb.append(" · ").append(info.estimatedCost().trim());
+                parts.add(info.estimatedCost().trim());
             }
         }
         if (info.elapsedMillis() > 0) {
-            appendField(sb, formatElapsed(info.elapsedMillis()));
+            parts.add(formatElapsed(info.elapsedMillis()));
         }
-        appendField(sb, compactCwd());
-        return fitToColumns(sb.toString(), cols);
+        return "(" + String.join(" | ", parts) + ")";
     }
 
     private static void appendField(StringBuilder sb, String value) {
@@ -205,9 +240,26 @@ public final class BottomStatusBar implements AutoCloseable {
     }
 
     static List<AttributedString> formatStatusLines(StatusInfo info, int cols) {
+        AttributedString top = formatStatusLineAttributed(info, cols);
+        AttributedString baseFooter = buildBaseFooterAttributed(info);
+        if (!hasMetrics(info)) {
+            return List.of(top, clipToColumns(baseFooter, cols));
+        }
+        AttributedString metrics = buildMetricsGroupAttributed(info);
+        if (cols > 0 && baseFooter.columnLength() + 2 + metrics.columnLength() <= cols) {
+            AttributedStringBuilder single = new AttributedStringBuilder(cols);
+            single.append(baseFooter);
+            single.append("  ", BASE_STYLE);
+            single.append(metrics);
+            return List.of(top, clipToColumns(single.toAttributedString(), cols));
+        }
+        AttributedStringBuilder nextLine = new AttributedStringBuilder(Math.max(0, cols));
+        nextLine.append(" ", BASE_STYLE);
+        nextLine.append(metrics);
         return List.of(
-                formatStatusLineAttributed(info, cols),
-                formatFooterLineAttributed(info, cols)
+                top,
+                clipToColumns(baseFooter, cols),
+                clipToColumns(nextLine.toAttributedString(), cols)
         );
     }
 
@@ -221,33 +273,61 @@ public final class BottomStatusBar implements AutoCloseable {
             int gap = Math.max(1, cols - visibleLength(mode) - visibleLength(right) - 2);
             builder.append(" ".repeat(gap), BASE_STYLE);
             appendEnvironmentSummaryStyled(builder, info);
-            builder.append(" ", BASE_STYLE);
         }
-        return fitToColumns(builder.toAttributedString(), cols);
+        return clipToColumns(builder.toAttributedString(), cols);
     }
 
     static AttributedString formatFooterLineAttributed(StatusInfo info, int cols) {
+        AttributedString base = buildBaseFooterAttributed(info);
+        if (!hasMetrics(info)) {
+            return clipToColumns(base, cols);
+        }
+        AttributedStringBuilder builder = new AttributedStringBuilder(Math.max(0, cols));
+        builder.append(base);
+        builder.append("  ", BASE_STYLE);
+        builder.append(buildMetricsGroupAttributed(info));
+        return clipToColumns(builder.toAttributedString(), cols);
+    }
+
+    private static AttributedString buildBaseFooterAttributed(StatusInfo info) {
         String model = info.model() == null || info.model().isBlank() ? "Auto Model" : info.model().trim();
         String phase = info.phase() == null || info.phase().isBlank() ? "idle" : info.phase().trim();
-        AttributedStringBuilder builder = new AttributedStringBuilder(Math.max(0, cols));
+        AttributedStringBuilder builder = new AttributedStringBuilder();
         builder.append(" ", BASE_STYLE);
-        builder.append("Auto Model", BRAND_STYLE);
-        builder.append(" · ", BASE_STYLE);
         builder.append(model, MODEL_STYLE);
         appendStyledField(builder, phase, "idle".equalsIgnoreCase(phase) ? PHASE_IDLE_STYLE : PHASE_ACTIVE_STYLE);
         appendContextField(builder, info);
-        if (info.inputTokens() > 0 || info.outputTokens() > 0 || info.cachedInputTokens() > 0) {
-            appendUsageField(builder, info);
+        return builder.toAttributedString();
+    }
+
+    private static AttributedString buildMetricsGroupAttributed(StatusInfo info) {
+        AttributedStringBuilder builder = new AttributedStringBuilder();
+        builder.append("(", BASE_STYLE);
+        boolean hasSegment = false;
+        if (hasTokenUsage(info)) {
+            builder.append("in", TOKEN_LABEL_STYLE);
+            builder.append(" " + formatTokens(info.inputTokens()) + " ", BASE_STYLE);
+            builder.append("out", TOKEN_LABEL_STYLE);
+            builder.append(" " + formatTokens(info.outputTokens()), BASE_STYLE);
+            if (info.cachedInputTokens() > 0) {
+                builder.append(" ", BASE_STYLE);
+                builder.append("cache", CACHE_LABEL_STYLE);
+                builder.append(" " + formatTokens(info.cachedInputTokens()), BASE_STYLE);
+            }
+            hasSegment = true;
             if (info.estimatedCost() != null && !info.estimatedCost().isBlank()) {
-                builder.append(" · ", BASE_STYLE);
+                builder.append(" | ", BASE_STYLE);
                 builder.append(info.estimatedCost().trim(), TOKEN_LABEL_STYLE);
             }
         }
         if (info.elapsedMillis() > 0) {
-            appendStyledField(builder, formatElapsed(info.elapsedMillis()), ELAPSED_STYLE);
+            if (hasSegment) {
+                builder.append(" | ", BASE_STYLE);
+            }
+            builder.append(formatElapsed(info.elapsedMillis()), ELAPSED_STYLE);
         }
-        appendStyledField(builder, compactCwd(), CWD_STYLE);
-        return fitToColumns(builder.toAttributedString(), cols);
+        builder.append(")", BASE_STYLE);
+        return builder.toAttributedString();
     }
 
     private static String fitToColumns(String text, int cols) {
@@ -270,7 +350,7 @@ public final class BottomStatusBar implements AutoCloseable {
         if (skill.isBlank()) {
             return mcp;
         }
-        return mcp + " · " + skill;
+        return mcp + " | " + skill;
     }
 
     private static String formatEnvironment(String raw, String singular, String plural) {
@@ -297,7 +377,7 @@ public final class BottomStatusBar implements AutoCloseable {
             builder.append(mcp, MCP_STYLE);
         }
         if (!mcp.isBlank() && !skill.isBlank()) {
-            builder.append(" · ", BASE_STYLE);
+            builder.append(" | ", BASE_STYLE);
         }
         if (!skill.isBlank()) {
             builder.append(skill, SKILL_STYLE);
@@ -316,29 +396,16 @@ public final class BottomStatusBar implements AutoCloseable {
         ContextGauge gauge = contextGauge(info);
         builder.append("  ", BASE_STYLE);
         builder.append("ctx", CTX_LABEL_STYLE);
-        builder.append(" ", BASE_STYLE);
+        builder.append(" [", BASE_STYLE);
         if (gauge.filled() > 0) {
-            builder.append("█".repeat(gauge.filled()), CTX_FILL_STYLE);
+            builder.append("#".repeat(gauge.filled()), CTX_FILL_STYLE);
         }
         if (gauge.empty() > 0) {
-            builder.append("░".repeat(gauge.empty()), CTX_EMPTY_STYLE);
+            builder.append("-".repeat(gauge.empty()), CTX_EMPTY_STYLE);
         }
-        builder.append(" ", BASE_STYLE);
+        builder.append("] ", BASE_STYLE);
         builder.append(gauge.percent() + "%", contextPercentStyle(gauge.percent()));
         builder.append(" (" + formatTokens(gauge.total()) + "/" + formatTokens(gauge.window()) + ")", BASE_STYLE);
-    }
-
-    private static void appendUsageField(AttributedStringBuilder builder, StatusInfo info) {
-        builder.append("  ", BASE_STYLE);
-        builder.append("in", TOKEN_LABEL_STYLE);
-        builder.append(" " + formatTokens(info.inputTokens()) + " ", BASE_STYLE);
-        builder.append("out", TOKEN_LABEL_STYLE);
-        builder.append(" " + formatTokens(info.outputTokens()), BASE_STYLE);
-        if (info.cachedInputTokens() > 0) {
-            builder.append(" ", BASE_STYLE);
-            builder.append("cache", CACHE_LABEL_STYLE);
-            builder.append(" " + formatTokens(info.cachedInputTokens()), BASE_STYLE);
-        }
     }
 
     private static AttributedStyle contextPercentStyle(int percent) {
@@ -355,7 +422,11 @@ public final class BottomStatusBar implements AutoCloseable {
         return AnsiStyle.isEnabled() ? style : AttributedStyle.DEFAULT;
     }
 
-    private static AttributedString fitToColumns(AttributedString text, int cols) {
+    /**
+     * 只在超出列宽时截断，不在末尾补满空格：JLine Display 自身已做清到行尾（clr_eol），
+     * 补满整行空格一旦碰到 CJK 模糊宽度字符（如 ¥）就会触发终端自动折行错位。
+     */
+    private static AttributedString clipToColumns(AttributedString text, int cols) {
         if (cols <= 0) {
             return new AttributedString("");
         }
@@ -364,19 +435,13 @@ public final class BottomStatusBar implements AutoCloseable {
         if (length > cols) {
             return safe.columnSubSequence(0, cols);
         }
-        if (length == cols) {
-            return safe;
-        }
-        AttributedStringBuilder builder = new AttributedStringBuilder(cols);
-        builder.append(safe);
-        builder.append(" ".repeat(cols - length), BASE_STYLE);
-        return builder.toAttributedString();
+        return safe;
     }
 
     private static String contextSegment(StatusInfo info) {
         ContextGauge gauge = contextGauge(info);
-        String bar = "█".repeat(Math.max(0, gauge.filled()))
-                + "░".repeat(Math.max(0, gauge.empty()));
+        String bar = "[" + "#".repeat(Math.max(0, gauge.filled()))
+                + "-".repeat(Math.max(0, gauge.empty())) + "]";
         return "ctx " + bar + " " + gauge.percent() + "% ("
                 + formatTokens(gauge.total()) + "/" + formatTokens(gauge.window()) + ")";
     }
@@ -392,19 +457,6 @@ public final class BottomStatusBar implements AutoCloseable {
     }
 
     private record ContextGauge(long total, long window, int percent, int filled, int empty) {
-    }
-
-    private static String compactCwd() {
-        String cwd = System.getProperty("user.dir");
-        if (cwd == null || cwd.isBlank()) {
-            return "";
-        }
-        String normalized = Path.of(cwd).toAbsolutePath().normalize().toString();
-        String home = System.getProperty("user.home");
-        if (home != null && !home.isBlank() && normalized.startsWith(home)) {
-            normalized = "~" + normalized.substring(home.length());
-        }
-        return normalized;
     }
 
     private static int visibleLength(String text) {

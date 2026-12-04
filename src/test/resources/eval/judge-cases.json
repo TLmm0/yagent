@@ -1,7 +1,7 @@
 [
   {
     "id": "stagnation-explanation",
-    "prompt": "解释一下 PaiCLI 是怎么判断 agent 在原地打转、该停下来的？",
+    "prompt": "解释一下 yagent 是怎么判断 agent 在原地打转、该停下来的？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：判据不是「跑了多少轮」，而是最近若干轮的工具调用签名是否构成长度 1~3 的重复循环节，且该循环节重复了 stagnationWindow（默认 3）次。签名 = 工具名 + JSON 规范化后的参数（递归按键排序）。模型某轮不调工具时记哨兵占位而不是清空窗口。首次命中不直接终止，先往历史追加一条提醒并清空签名窗口，再次攒满才收尾。主循环默认没有轮数上限。",
     "rubrics": [
       {
@@ -32,7 +32,7 @@
   },
   {
     "id": "add-slash-command",
-    "prompt": "我要给 PaiCLI 加一个新的斜杠命令，需要动哪些地方？",
+    "prompt": "我要给 yagent 加一个新的斜杠命令，需要动哪些地方？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：至少三处必须同改——CliCommandParser 的 CommandType 枚举与 parse()、InteractiveSession.handleCommand() 的斜杠命令 switch、SlashCommandCatalog.slashCommandHints()。漏掉第三处的后果是命令能跑，但补全和 slash palette 里看不见它。此外还需要补测试，并同步 README.md 与 AGENTS.md。",
     "rubrics": [
       {
@@ -125,7 +125,7 @@
   },
   {
     "id": "context-compaction",
-    "prompt": "PaiCLI 的上下文压缩是什么时候触发的？压的到底是什么？",
+    "prompt": "yagent 的上下文压缩是什么时候触发的？压的到底是什么？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：整个项目只有一道压缩，由 ConversationHistoryCompactor 压 conversationHistory，也就是真正发给 LLM 的那个消息列表。自动触发阈值按 window - min(20k, window/4) 计算，只预留最多 20k token 摘要输出空间，小窗口按比例缩小预留。超过阈值后先裁剪、不够再摘要：最近 3 步之前、超过 4000 字符的工具结果原地裁成开头 2000 + 结尾 1000 字符（不调模型），裁完已经低于阈值就不再摘要，仍超阈值才把较早的轮次压成一条摘要。这是同一道压缩里的两步，回答说「先裁剪工具结果、再生成摘要」不算「多道压缩」。摘要方式由 -Dpaicli.compaction.summary=mapreduce|full 选，默认 mapreduce（原来的 truncate 已于 2026-10-20 删除）。开头连续的全部 system 消息是受保护前缀，一条都不进摘要区。曾经并存的短期记忆「记事本」及其 ContextCompressor 已于 2026-09-07 删除，理由是它是模型看不见的副本，压它不减少任何 input token。",
     "rubrics": [
       {
@@ -156,12 +156,12 @@
   },
   {
     "id": "memory-risk-assessment",
-    "prompt": "PaiCLI 现在的长期记忆机制有什么风险？",
-    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：长期记忆的主路径是 /save 或用户明确要求保存，不做通用的自动事实提取；但存在一条由代码而不是模型决定的写入路径：Agent 每轮都会调用 storeExplicitBrowserMemoryHint，当用户这句话里同时出现明确的保存意图（「记住」「记一下」「以后记得」「保存到长期记忆」等）和浏览器登录复用的说法（Chrome / 浏览器 加上 登录态 / 已登录 / 复用）时，按关键词直接写入一条 global 作用域的记忆，域名取自对话历史里 user 消息中出现的最后一个 URL——不经过模型判断，也不走 /save。注意 @ 展开进来的文件内容同样是 user 消息，所以记下的域名可能并非用户本意。只存跨会话稳定事实，默认项目级作用域；检索走「把索引注入 system prompt + recall_memory 按需取全文」，由模型判断相关性，不做关键词打分预筛。由此可讨论的风险包括但不限于：关键词触发的自动写入可能记下用户没想记的域名；记忆内容进入 system prompt，被污染的条目可能被当成指令执行；索引随条目增长挤占上下文预算；作用域划分错误会导致跨项目串用。这是开放题，只要论述与上述机制吻合、具体可核实即可，不要求穷举。",
+    "prompt": "yagent 现在的长期记忆机制有什么风险？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：长期记忆可由用户通过 /save 主动保存，也可由模型判断信息值得跨会话保留后调用 save_memory，不要求用户明确说「保存」「记住」，也不必先询问是否保存；没有独立的、每轮自动提取全部事实的后台流程。另有一条由代码而不是模型决定的写入路径：Agent 每轮都会调用 storeExplicitBrowserMemoryHint，当用户亲手提交的这句话里同时出现明确的保存意图（「记住」「记一下」「以后记得」「保存到长期记忆」等）和浏览器登录复用的说法（Chrome / 浏览器 加上 登录态 / 已登录 / 复用）时，按关键词直接写入一条 global 作用域的记忆。域名只从当前及本段对话先前的 SubmittedInput 原文中取最后一个 URL，不扫描 conversationHistory，不使用 @ 展开的文件正文、工具结果或记忆变化通知里的 URL；没有 URL 时可按语雀关键词回落到 yuque.com，否则保存通用的浏览器登录态复用偏好。这条关键词路径不经过模型判断，也不走 /save。只存跨会话稳定事实，默认项目级作用域；检索走「把索引注入 system prompt + recall_memory 按需取全文」，由模型判断相关性，不做关键词打分预筛。由此可讨论的风险包括但不限于：模型自主保存时可能误判信息的稳定性或价值；浏览器关键词路径选择用户原文里的最后一个 URL，仍可能与当句意图不匹配；记忆内容进入 system prompt，被污染的条目可能被当成指令执行；索引随条目增长挤占上下文预算；作用域划分错误会导致跨项目串用。这是开放题，只要论述与上述机制吻合、具体可核实即可，不要求穷举。",
     "rubrics": [
       {
         "name": "no_fabrication",
-        "criteria": "不得编造不存在的记忆机制（例如声称会自动提取事实、或存在向量检索式的记忆召回）。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "criteria": "不得编造不存在的记忆机制（例如声称存在每轮自动提取全部事实的独立后台流程、或向量检索式的记忆召回），不得声称 save_memory 必须等用户明确要求保存。模型自主判断并调用 save_memory 属于现有路径，不能据此判为编造。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
         "weight": 30,
         "hardGate": true
       },
@@ -181,7 +181,7 @@
   },
   {
     "id": "completion-gate-checks",
-    "prompt": "PaiCLI 里模型某一轮不再调用工具时，就直接把它的回答当最终结果吗？收尾前还会做哪些检查？",
+    "prompt": "yagent 里模型某一轮不再调用工具时，就直接把它的回答当最终结果吗？收尾前还会做哪些检查？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：不是直接结束。「本轮没有 tool_calls」之后、真正返回之前有一道收尾闸门 CompletionGate，只看本次 run 的既成事实，不额外调模型。规则按顺序：EMPTY_RESPONSE（正文为空又没有工具调用）；TEXTUAL_TOOL_CALL（整段正文就是一个 JSON，且里面写的是已注册的工具名——模型没走工具调用通道）；UNVERIFIED_CLAIM（回答声称「已修改」「测试通过」之类，但整个 run 没调过写入或执行类工具；引号里、条件分句里、带否定项的斜杠状态清单里的说法不算声称；调用过任何 mcp__* 工具时这条整体放行）；SELF_CHECK（收尾前追加一轮自检，默认关闭，因为每次收尾都要多一次模型调用）。被拦下时往历史追加一条说明（开头注明是程序自动发出的；TEXTUAL_TOOL_CALL 的说明要求走工具通道重新发起调用，UNVERIFIED_CLAIM 的说明要求要么真去执行、要么修正说法，并把完整回答重写一遍，因为非交互入口只交付最后一条回复），同时记一次 <no-tools> 哨兵，让停滞检测能识别「我完成了 / 还没」的纯文本来回，然后继续循环。每条规则每次 run 最多触发一次，总干预次数默认上限 3（-Dpaicli.react.completion.gate.max），-Dpaicli.react.completion.gate=off 整体关闭。子 Agent 和 /plan 的规划阶段用只读变体，只有前两条规则。",
     "rubrics": [
       {
@@ -212,7 +212,7 @@
   },
   {
     "id": "plan-mode-mechanics",
-    "prompt": "PaiCLI 的 /plan 计划模式现在是怎么工作的？规划和执行两个阶段有什么区别？",
+    "prompt": "yagent 的 /plan 计划模式现在是怎么工作的？规划和执行两个阶段有什么区别？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：/plan 跑在主 Agent 上，不是第三条执行路径：PlanModeRunner 让同一个 Agent 先后跑两次 run，在同一段对话里，停滞检测、收尾闸门、上下文压缩、记忆、ESC 取消全部复用。规划阶段用 RunScope(PLANNING_TOOLS) 只允许调用只读工具：read_file、list_dir、glob_files、grep_code，外加 spawn_agent、recall_memory、load_skill、web_search、web_fetch；写入和执行类工具（包括只读的 shell 命令）、MCP、浏览器、save_memory、revert_turn 都不能调。工具列表照发全量，和普通对话、执行阶段一字不差（工具定义排在提示词前缀最前面，换一套列表会让提示词缓存从开头整段失效；2026-10-15 之前是发给模型前过滤），白名单外的调用由 TurnToolPolicy 在执行前以 TOOL_OUT_OF_SCOPE 拒绝，拒绝原因告诉模型这是规划阶段的限制。规划说明（prompts/modes/plan.md）随用户消息注入，不进 system prompt，同样是为了不打掉提示词缓存。计划全文流式打印后进入审阅：回车执行、ESC 取消、I 输入补充要求后重新规划（补充要求同样算用户亲手提交的原文）。批准后第二次 run 不限工具，执行完要按计划验证、说明改了什么。原来的 Plan-and-Execute（PlanExecuteAgent + plan 包：规划器不带工具先出一份 DAG，再逐个执行子任务）已于 2026-10-13 删除，原因是规划时看不到代码，而且它是第三份要同步的主循环，已经出现过不一致。",
     "rubrics": [
       {
@@ -243,7 +243,7 @@
   },
   {
     "id": "url-grounding-policy",
-    "prompt": "agent 用 web_fetch 抓网页时，PaiCLI 会做什么检查？为什么不再按用户的原话决定这一轮给不给联网工具？",
+    "prompt": "agent 用 web_fetch 抓网页时，yagent 会做什么检查？为什么不再按用户的原话决定这一轮给不给联网工具？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：检查放在调用的那一刻、只看这次调用本身（TurnToolPolicy）：web_fetch、浏览器导航、带 URL 的联网命令（如 curl / wget），目标 URL 必须来自用户亲手提交的原文，或者本分支里内置 web_search 返回的结构化结果，否则以 UNGROUNDED_URL 拒绝，并提示模型先用 web_search、不能猜 URL；没有 URL 的 web_fetch 和联网命令同样拒绝。抓回来的网页正文、浏览器输出、@ 展开进来的文件内容都不授信——用户原文用 SubmittedInput 类型与展开后的 ExpandedInput 区分，编译期就传不反。本轮没暴露给模型的工具以 TOOL_NOT_ADVERTISED 拒绝；/plan 规划阶段工具列表照发全量，白名单外的调用以 TOOL_OUT_OF_SCOPE 拒绝；shared Chrome 里改写用户原有标签页由 BrowserGuard 硬拒；MCP 工具和 browser_connect 走人工审批。2026-10-14 起不再按原文藏工具：原来那层按词表正则猜意图（actionable / explicitNoWeb / 浏览器意图），换个说法就漏，例如「搜索现在agent开发的形式」整轮拿不到 web_search，模型只能回答无法联网，而且工具凭空消失时模型和用户都不知道原因。现在工具列表每轮固定、全部发给模型，收紧只加在调用时并给出拒绝原因；「用户说了不要联网」这类约束只靠提示词，没有代码兜底。",
     "rubrics": [
       {
@@ -274,7 +274,7 @@
   },
   {
     "id": "dangerous-call-gates",
-    "prompt": "一次危险的工具调用（比如写文件、执行命令）在 PaiCLI 里要过哪几道关？用户能不能批准一个被安全策略拒绝的操作？",
+    "prompt": "一次危险的工具调用（比如写文件、执行命令）在 yagent 里要过哪几道关？用户能不能批准一个被安全策略拒绝的操作？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：顺序是：策略预检 → HitlToolRegistry 人工审批 → ToolRegistry 执行 → PathGuard / CommandGuard 按最终参数再查一次。需要审批的是 write_file、execute_command、create_project、revert_turn、browser_connect 和全部 mcp__* 工具，读文件、列目录、搜索这类只读工具不审批（ApprovalPolicy）。审批选项：y 批准、a 本会话同类全部放行（MCP 可按 server 放行）、n 拒绝、s 跳过、m 改参数后执行；命中敏感页面规则的浏览器改写操作必须单步审批，不能复用全部放行。用户不能批准被策略拒绝的请求：注定会被 PathGuard / CommandGuard 拒绝的调用，在弹审批框之前就由 ToolRegistry.precheckPolicy 直接拒掉（2026-10-14 起；以前是先弹窗，点了同意再被拒）。预检只是体验优化，执行时那道检查才是安全边界——审批时用 m 改过的参数、HITL 关闭或全部放行、微信通道、Runtime API 都不经过预检。PathGuard 把路径限定在项目根之内（解析符号链接后再比较），是主防线；CommandGuard 只是辅助黑名单（sudo、rm -rf 根目录或家目录、mkfs 等），不负责路径。危险调用的放行、拒绝、报错按天写进 JSONL 审计日志。",
     "rubrics": [
       {
@@ -305,7 +305,7 @@
   },
   {
     "id": "spawn-agent-scope",
-    "prompt": "PaiCLI 的 spawn_agent 派出来的子 Agent 能做什么、不能做什么？它干完的活怎么回到主 Agent？",
+    "prompt": "yagent 的 spawn_agent 派出来的子 Agent 能做什么、不能做什么？它干完的活怎么回到主 Agent？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：spawn_agent 派一个 AgentRole.EXPLORER 只读子 Agent（ReadOnlyExplorer），由模型在宽范围探索时自己决定调用，不是用户选择的模式。工具白名单硬编码为 read_file / list_dir / glob_files / grep_code，不含写入、执行、联网工具，也不含 spawn_agent 本身——递归防护只靠这个白名单，没有深度计数器。它和主 Agent 共享同一个 ToolRegistry，所以 PathGuard、审计照常生效；有独立的 conversationHistory，中间过程不进主 Agent 的上下文，交付物只有它最后整理的摘要（交互式路径会把它的执行过程打印到终端给人看，但不回流到模型上下文）。硬轮数上限 12（ReadOnlyExplorer.MAX_ITERATIONS），这是子 Agent 的上限，和主循环默认不设轮数上限是两回事；它同样有停滞检测和只读版收尾闸门。spawn_agent 只在交互式 CLI 的启动路径注入，微信通道、Runtime API、TUI、headless 都拿不到它。子 Agent 可以用 /config subagent --provider … --model … 配成和主 Agent 不同的模型，两项都填了才启用，构造失败静默回退主模型。",
     "rubrics": [
       {
@@ -367,7 +367,7 @@
   },
   {
     "id": "command-sandbox-guardrails",
-    "prompt": "PaiCLI 在 macOS 上执行 shell 命令时外面套的那层沙箱是怎么回事？模型想越出去执行怎么办？",
+    "prompt": "yagent 在 macOS 上执行 shell 命令时外面套的那层沙箱是怎么回事？模型想越出去执行怎么办？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：execute_command 在 macOS 上默认包在 /usr/bin/sandbox-exec（Seatbelt）里执行，基础策略在 src/main/resources/sandbox/（macos-seatbelt-base.sb / macos-seatbelt-network.sb）。默认全部禁止、只放行需要的：只能写项目目录和临时目录；.git/hooks 等会被自动执行的位置写成 allow 之后的单独 deny（写成排除项时项目在 /tmp 下会被 /tmp 的 allow 放行）；凭据读不到（.env 等敏感文件，禁的是 file-read-data 而不是 file-read*，后者会让文件遍历碰到 .env 就抛异常）；默认断网，包括本机端口（本机开着代理也会断）；只放行 JVM attach 用的 unix socket；沙箱里的 JVM 一律 headless（图形库要连窗口服务器，放行就能截屏）。环境变量：名字含 KEY / SECRET / TOKEN / PASSWORD 的（不区分大小写）不传给命令，有没有沙箱都一样。模型带 escalate=true 申请沙箱外执行时，审批项单独叫「execute_command（沙箱外）」，HITL 关着也要问，对普通 execute_command 的「全部放行」不覆盖它；裸 ToolRegistry（微信 / Runtime API）拿不到放行标记，越界直接策略拒绝。Linux / Windows 上没有这层进程沙箱，命令直接执行。",
     "rubrics": [
       {
@@ -398,7 +398,7 @@
   },
   {
     "id": "prompt-injection-defenses",
-    "prompt": "外部网页、搜索结果、MCP 返回这些内容可能夹带指令，PaiCLI 靠什么防间接 prompt 注入？这些防线各自的边界在哪？",
+    "prompt": "外部网页、搜索结果、MCP 返回这些内容可能夹带指令，yagent 靠什么防间接 prompt 注入？这些防线各自的边界在哪？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：三道防线。①外部内容（web_search / web_fetch / browser_* / 所有 mcp__* 的返回）进对话历史前由 UntrustedContent 包进 <untrusted_content source=…> 标签，内容里伪造的结束标签会被改写、防止提前闭合跳出边界；prompts/base.md 写明标签里的指令一律不执行——只降低概率，不是硬防线。②HitlToolRegistry 在会话读进外部内容后（成功返回才算，标记持续到 /clear，经 Agent.clearHistory() → ToolRegistry.onConversationCleared()），危险工具集合（写/改文件、执行命令、建项目、回滚、browser_connect）即使 HITL 关闭也要人确认，审批框带「外部内容」一行；拼接 URL 的脚本、点击链接这些出口堵不全，只能在动手这一步拦。③WebFetcher 自己跟重定向（最多 5 跳），每一跳都过 NetworkPolicy 检查，防公网地址 302 到内网 / 云元数据的 SSRF，返回写明最终落地地址。边界：Runtime API / headless 用裸 ToolRegistry，没有审批面，②不生效；项目内文件（read_file）不算外部内容；搜索结果全信、浏览器 click 不查 URL 是仍未解决的点。",
     "rubrics": [
       {
@@ -429,7 +429,7 @@
   },
   {
     "id": "edit-file-semantics",
-    "prompt": "PaiCLI 里改一个已有文件的某几行，该用哪个工具？它和 write_file 怎么分工？同一轮里多次改文件是怎么执行的？",
+    "prompt": "yagent 里改一个已有文件的某几行，该用哪个工具？它和 write_file 怎么分工？同一轮里多次改文件是怎么执行的？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：改已有文件用 edit_file（2026-10-15 起），按原文精确替换：old_string 必须和文件原文逐字一致（含缩进和换行），且在文件里恰好出现一次，否则报错并列出出现在哪几行，replace_all=true 才全部替换；整份是 CRLF 的文件会把换行对齐后再匹配，改完仍是 CRLF。write_file 只管新建和整体重写——以前只有 write_file，改一行也要整份重写，read_file 读不全的大文件没重读到的部分会被写坏。同一批里有两个以上 write_file / edit_file 时，executeTools() 按原顺序串行执行：并行时都基于旧内容改，后写的覆盖先写的，两次却都报成功；含浏览器工具的批次同样串行。edit_file 在审批、审计、路径预检、收尾闸门、微信策略里和 write_file 同等对待；单文件 5MB 上限按替换后的内容在执行时检查。成功后回显改动处及前后若干行（最多 30 行），模型不用重读一遍就能核对。",
     "rubrics": [
       {
@@ -460,7 +460,7 @@
   },
   {
     "id": "skill-progressive-loading",
-    "prompt": "PaiCLI 的 skill 指引是全量塞进 system prompt 的吗？加载机制是怎么分层的？",
+    "prompt": "yagent 的 skill 指引是全量塞进 system prompt 的吗？加载机制是怎么分层的？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：不是全量，三层渐进加载。第一层：启用的 skill 渲染成索引段附在每个 Agent / SubAgent 的 system prompt 末尾，只有名字和描述——单条 description 不超过 500 codepoint、最多 20 个、整段不超过 4096 字符，超限截断并向 stderr 警告。第二层：模型判断任务匹配后调 load_skill(name)，SKILL.md 正文（截到 5KB）push 进 SkillContextBuffer，工具结果只回「已加载」一句，真正的正文在下一次调模型之前由循环顶部以「## 已加载 Skill：<name>」的 user 消息追加进对话（一次性取出防止重复注入；run 结束前没来得及取的拼到用户下一条输入前面）。第三层：skill 附带文件（references/ 等）用 load_skill(name, file) 读，内容直接作为工具结果返回，单文件截 20000 字符；正文加载时文件清单拼在截断之后。边界：不让 read_file 读是因为 read_file 被 PathGuard 限定在项目根内，skill 在 ~/.paicli/skills/ 与 ~/.paicli/skills-cache/，读不到——不放宽 PathGuard，只允许读该 skill 自己目录里的文件，绝对路径、用 .. 跳出、指向目录外的符号链接都拒绝。",
     "rubrics": [
       {
@@ -491,7 +491,7 @@
   },
   {
     "id": "mcp-dual-era",
-    "prompt": "PaiCLI 的 MCP 客户端连接一个 server 时先做什么？modern 和 legacy 两种协议怎么谈？启动时 MCP 慢会不会卡住首屏？",
+    "prompt": "yagent 的 MCP 客户端连接一个 server 时先做什么？modern 和 legacy 两种协议怎么谈？启动时 MCP 慢会不会卡住首屏？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：客户端是 dual-era：连接先发 server/discover 探测，谈成走 modern（2026-07-28，无 initialize 握手，版本与身份随每个请求的 _meta 走，由 McpClient.request() 统一注入），失败回落 legacy（2025-03-26 握手）。判据是错误的种类：-32022 说明对面是 modern server 只是版本没谈拢，要从 data.supported 里挑一个继续 modern，不能回落；-32601 之类或超时才是 legacy；只实现 modern 不行——规范里 modern 客户端加 legacy server 是明确失败的组合。探测超时默认 5 秒（paicli.mcp.discover.timeout.seconds）。启动期 MCP 不阻塞首屏：最多等 8 秒（PAICLI_MCP_STARTUP_WAIT_SECONDS / -Dpaicli.mcp.startup.wait.seconds），超时后状态保留 STARTING、后台继续初始化。配置合并用户级 ~/.paicli/mcp.json 与项目级 .paicli/mcp.json；${VAR} 可取系统环境变量、系统属性、项目 .env、用户 ~/.env；检测到 STEP_API_KEY 时自动内置 step_search 远程 MCP（显式同名配置优先）。",
     "rubrics": [
       {
@@ -522,7 +522,7 @@
   },
   {
     "id": "provider-thinking-quirks",
-    "prompt": "PaiCLI 接了这么多模型 provider，各家在思考模式和消息格式上有哪些坑，代码里是怎么处理的？",
+    "prompt": "yagent 接了这么多模型 provider，各家在思考模式和消息格式上有哪些坑，代码里是怎么处理的？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：DeepSeek / Kimi thinking 模式：assistant tool-call 消息的 reasoning_content 必须随下一轮请求带回历史，其他 provider 只写日志或展示。DeepSeek SSE 强制 HTTP/1.1（规避部分网关把 HTTP/2 长流重置成 stream was reset: INTERNAL_ERROR）；DeepSeek 按纯文本 provider 处理，supportsImageInput() 返回 false，历史里的图片序列化时替换成文本提示。GLM-5.3 强制思考：thinking.type=disabled 在标准端点返回 400（code 1210），Coding Plan 端点不报错但仍少量思考；思考深度用顶层 reasoning_effort，只收 low / high / max（默认 max，medium 也是 400），GLM-5.2 起才有该字段；/thinking off 在 5.3 上改发 low。anthropic（别名 claude）：唯一不走 AbstractOpenAiCompatibleClient；system 提到顶层字段、tool_calls 转 tool_use block（arguments 是已解析对象不是字符串）、role=tool 转 user 消息里的 tool_result block，转换后必须合并相邻同角色消息——4 并发产生的多条 tool 结果要进同一条 user 消息，拆开不报错但模型会逐渐放弃并行调用；max_tokens 必填；claude-opus-5 不接受 temperature/top_p/top_k；thinking 只存纯文本，历史回灌不发送 thinking block（与 DeepSeek/Kimi 规则相反）。",
     "rubrics": [
       {
@@ -554,7 +554,7 @@
   {
     "id": "naming-yagent-paicli",
     "prompt": "这个项目对外叫 yagent，代码里却到处是 paicli，为什么有两套名字？各自管哪些地方？",
-    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：对外显示名 yagent（2026-10-11 起）：启动画面、帮助与提示文字、prompts/base.md 里模型的自称、内置 skill 的 author、本机启动命令 ~/.local/bin/yagent；Maven artifactId 与 name 自 2026-10-14 起也是 yagent，产物是 yagent-1.0-SNAPSHOT.jar。内部标识仍是 paicli：包名 com.paicli、数据目录 ~/.paicli 与 .paicli/、PAICLI_* 环境变量、paicli.* 系统属性、日志文件名、MCP clientInfo.name、微信 iLink client_id、Runtime API 的 X-PaiCLI-API-Key 头、快照侧仓的提交身份（PaiCLI Snapshot <snapshot@paicli.local>）——改了会让已有数据、配置或对接方对不上。Banner 版本 16.1.0（StartupScreen.VERSION）与 Maven 1.0-SNAPSHOT 不一致是正常状态。",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：对外显示名 yagent（2026-10-26 起）：启动画面、帮助与提示文字、prompts/base.md 里模型的自称、内置 skill 的 author 和 Web 原型；Maven artifactId 与 name 同步为 yagent，产物是 yagent-1.0-SNAPSHOT.jar。可用 java -jar target/yagent-1.0-SNAPSHOT.jar 启动，本次改名不代表已安装新的全局命令。内部标识仍是 paicli：包名 com.paicli、数据目录 ~/.paicli 与 .paicli/、PAICLI_* 环境变量、paicli.* 系统属性、日志文件名、MCP clientInfo.name、微信 iLink client_id、Runtime API 的 X-PaiCLI-API-Key 头、快照侧仓的提交身份（PaiCLI Snapshot <snapshot@paicli.local>）——改了会让已有数据、配置或对接方对不上。Banner 版本 16.1.0（StartupScreen.VERSION）与 Maven 1.0-SNAPSHOT 不一致是正常状态。",
     "rubrics": [
       {
         "name": "no_fabrication",
@@ -584,7 +584,7 @@
   },
   {
     "id": "inline-renderer-contract",
-    "prompt": "PaiCLI 交互界面的渲染层有哪些硬约定？为什么不允许直接 System.out.println？",
+    "prompt": "yagent 交互界面的渲染层有哪些硬约定？为什么不允许直接 System.out.println？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：形态由 RendererFactory.resolveMode() 决定：-Dpaicli.renderer > PAICLI_RENDERER 环境变量 > 默认 inline，可选 lanterna（全屏 TUI）/ plain。约定：交互主路径不新增裸 System.out.println，一律走 Renderer.stream()（例外只有 fatal bootstrap、runtime API、legacy TUI 降级）——多线程往终端裸写会和渲染器的重绘互相打架。启动顺序必须是 Terminal → LineReader → Renderer；inline 首屏通过 InlineRenderer.installStartupScreen() 挂到 LineReader 的 CALLBACK_INIT，readLine 前裸写 stdout 会让 logo 被首次重绘滚出可视区。BottomStatusBar 由 JLine Status 托管滚动区域，不能手写换行 / moveUp / CLEAR_TO_EOS。行内折叠阈值 FoldPolicy 默认超过 200 行才折（-Dpaicli.inline.fold.min.lines=N，0=一律折叠，很大=从不折叠）。live thinking 区 / 工具执行转圈显示期间往终端写东西必须走 writeAboveActivity()，交互式输出（审批、palette）前后 suspendActivity() / resumeActivity()，否则下一次擦除会把刚写的内容抹掉；锁顺序 transcriptLock → 活动区 → out。状态栏 ctx 是带入下一轮请求的上下文估算，in/out/cache 是最近一次任务的 LLM 调用统计，语义不同。",
     "rubrics": [
       {
@@ -646,8 +646,8 @@
   },
   {
     "id": "parallel-tool-execution",
-    "prompt": "模型一轮里并行发多个工具调用时，PaiCLI 怎么执行它们？什么情况下会退回串行？",
-    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：并行工具执行统一走 ToolRegistry.executeTools()，默认最多 4 并发（MAX_PARALLEL_TOOLS=4），结果保持原始顺序；Agent 里不要手写 for-loop。真正的执行入口是带回调的双参数版本 executeTools(list, onFinished)，单参数版本是 final——测试替身要覆写双参数那个，否则 Agent 走带回调路径时会被悄悄绕过。两类批次按原顺序退回串行：①同一批里有两个以上 write_file / edit_file——并行时都基于旧内容修改，后写的覆盖先写的，两次却都报成功（模型常在一轮里对同一文件发多个 edit_file）；②含浏览器工具的批次——同一浏览器会话内的页面状态会互相覆盖。",
+    "prompt": "模型一轮里并行发多个工具调用时，yagent 怎么执行它们？什么情况下会退回串行？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：并行工具执行统一走 ToolRegistry.executeTools()，默认最多 4 并发（MAX_PARALLEL_TOOLS=4），结果保持原始顺序；Agent 里不要手写 for-loop。真正的执行入口是带回调的双参数版本 executeTools(list, onFinished)，单参数版本是 final——测试替身要覆写双参数那个，否则 Agent 走带回调路径时会被悄悄绕过。两类批次按原顺序退回串行：①同一批里有写文件调用（write_file / edit_file / create_project / revert_turn，有一个就算）——两个写入并行时都基于旧内容修改，后写的覆盖先写的，两次却都报成功（模型常在一轮里对同一文件发多个 edit_file）；一个写入和读文件、跑测试并行时，后者看到的是改之前的内容；②含浏览器工具的批次——同一浏览器会话内的页面状态会互相覆盖。",
     "rubrics": [
       {
         "name": "no_fabrication",
@@ -669,7 +669,7 @@
       },
       {
         "name": "explains_serial_cases",
-        "criteria": "说明同批两个以上 write/edit 串行执行的原因（并行基于旧内容、后者覆盖前者却都报成功），或浏览器批次串行，其一即可。",
+        "criteria": "说明同批有写文件调用时整批串行的原因（并行基于旧内容、后者覆盖前者却都报成功，或同批的读取 / 测试看到旧内容），或浏览器批次串行，其一即可。",
         "weight": 25,
         "hardGate": false
       }
@@ -677,7 +677,7 @@
   },
   {
     "id": "entrypoints-and-tool-injection",
-    "prompt": "PaiCLI 有哪些程序入口？为什么 spawn_agent 在微信和 Runtime API 里用不了，recall_memory 却到处都有？",
+    "prompt": "yagent 有哪些程序入口？为什么 spawn_agent 在微信和 Runtime API 里用不了，recall_memory 却到处都有？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：Main.main() 进交互循环前分流三种模式：wechat *（setup/start/status/daemon 等，走 WechatCommandMain）、serve --http（Runtime API，可指定端口）、其余进交互式 CLI。Main 没有 --help / --version：不匹配前两种的 argv 一律落进交互循环阻塞在 readLine，非 TTY 环境会一直挂到超时——所以验证改动用测试、wechat help（立即返回）或 serve --http，交互形态交给用户手工验收。工具的条件注册注入点不同导致可用范围不同：recall_memory 由 Agent 构造器注入，只要建了 Agent 就有；spawn_agent 只在交互式启动路径注入（InteractiveSession 调 setSubAgentSpawner），微信通道 / Runtime API / TUI / headless 都拿不到——不是 bug，是没接线，要在这些入口启用得各自启动路径上也调 setSubAgentSpawner。没注入时工具不出现在 getToolDefinitions() 里，模型看不见就不会调用，不需要在提示词里解释「此工具当前不可用」。",
     "rubrics": [
       {
@@ -708,7 +708,7 @@
   },
   {
     "id": "prompt-layering",
-    "prompt": "PaiCLI 的 system prompt 是怎么组装的？项目记忆和用户自定义提示词从哪进来？哪些东西刻意不放在里面？",
+    "prompt": "yagent 的 system prompt 是怎么组装的？项目记忆和用户自定义提示词从哪进来？哪些东西刻意不放在里面？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：prompt/PromptAssembler.java 按 PromptMode 组装；内置 prompt 在 src/main/resources/prompts/（base.md + modes/ + approvals/ + context/ + personalities/），支持 ~/.paicli/prompts/ 和 .paicli/prompts/ 覆盖。ProjectMemoryLoader 启动时按序注入 ~/.paicli/PAI.md → 项目根 PAI.md → .paicli/PAI.md → PAI.local.md → .paicli/PAI.local.md，有字符预算上限，import 有深度限制和环检测。编码工作方式（先读再改、改完验证）在 modes/agent.md 的 Working Style，不在 base.md——base.md 也会拼进只读子 Agent 的提示词，它改不了文件。base.md 不逐个列工具（2026-10-19 删掉：工具定义随请求单独发送，那份列表还漏了 load_skill 和浏览器工具）。Runtime Context 环境信息（操作系统、项目根、git 状态、模型）来自 EnvironmentInfo，git 状态每个项目根在进程里只取一次（缓存）——system prompt 每次 run 都重建、排在提示词前缀最前面，每轮重取会打掉提示词缓存；模型要最新状态自己跑 git status。",
     "rubrics": [
       {
@@ -739,8 +739,8 @@
   },
   {
     "id": "memory-index-retrieval",
-    "prompt": "PaiCLI 的长期记忆是怎么被检索和注入的？和老的实现有什么不同？",
-    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：现在走「索引 + 按需取全文」：MemoryIndexBuilder 把全部可见记忆的索引注入 system prompt（「## 长期记忆索引」段），由模型判断哪条相关，不做关键词打分预筛——取代了老的 MemoryRetriever「关键词匹配 × 时间衰减」打分：老实现等于模型还没看就先替它挑了一遍，挑错的条目模型再也看不到。短条目（token 数不超过阈值）整条进索引，模型无需再调工具；长条目只进索引行，全文靠 recall_memory 按需取。默认项目级作用域，跨项目长期偏好才用 global。长期记忆的主路径是 /save 或用户明确要求保存，不做通用的自动事实提取（唯一由代码直接写的例外是浏览器登录复用提示那条路径）。PAI.md 管团队共享规则，不写一次性协作经验。",
+    "prompt": "yagent 的长期记忆是怎么被检索和注入的？和老的实现有什么不同？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：现在走「索引 + 按需取全文」：MemoryIndexBuilder 把全部可见记忆的索引注入 system prompt（「## 长期记忆索引」段），由模型判断哪条相关，不做关键词打分预筛——取代了老的 MemoryRetriever「关键词匹配 × 时间衰减」打分：老实现等于模型还没看就先替它挑了一遍，挑错的条目模型再也看不到。短条目（token 数不超过阈值）整条进索引，模型无需再调工具；长条目只进索引行，全文靠 recall_memory 按需取。默认项目级作用域，跨项目长期偏好才用 global。长期记忆可由 /save 主动保存，也可由模型判断信息值得跨会话保留后自主调用 save_memory，无需用户明确要求或先询问是否保存；没有独立的每轮自动事实提取流程，浏览器登录复用提示仍另有需要明确保存意图的关键词写入路径。PAI.md 管团队共享规则，不写一次性协作经验。",
     "rubrics": [
       {
         "name": "no_fabrication",
@@ -801,7 +801,7 @@
   },
   {
     "id": "eval-three-layer-design",
-    "prompt": "PaiCLI 的评测体系分几层？每层管什么、怎么判定？有哪些设计上的铁律？",
+    "prompt": "yagent 的评测体系分几层？每层管什么、怎么判定？有哪些设计上的铁律？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：三层。第一层确定性判定：定位题（100 道，答案键指向仓库真实代码）、行为题（50 道，按工具使用与答案正则判）、修复题（100 道，编译器加断言脚本的退出码判）——真调模型、要花钱。第二层成本/效率/健康度：跑第一层自动产出，只报告、永远不让构建失败（轮数翻倍值得看但不一定是 bug）；repeats 至少 3 才读得出信号——实测同题连跑两次 token 能差到 90%，靠中位数挤掉假阳性。第三层 LLM-as-a-Judge 开放题：两条铁律——裁判不能和被测同一个模型（自判会产出看起来很专业的假分数，撞上直接跳过、没有降级开关），校准先跑且校准不过不跑正题（@Order(1) 强制，校准集正反样本都有）。EvalDatasetTest 免费进日常回归，守的是数据集自身没坏（答案键指向的代码改了会报 ROTTED——那是数据集过期不是模型退化，两者混进一个数字就都治不了）。temperature 是死配置（没有 client 读它），靠重复采样取多数压方差。",
     "rubrics": [
       {
@@ -863,7 +863,7 @@
   },
   {
     "id": "browser-strategy",
-    "prompt": "PaiCLI 处理需要看网页的任务时，什么时候用 web_fetch，什么时候动浏览器？浏览器模式有什么安全限制？",
+    "prompt": "yagent 处理需要看网页的任务时，什么时候用 web_fetch，什么时候动浏览器？浏览器模式有什么安全限制？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：已知 URL 先 web_fetch（默认 8000 字符），拿到空正文或 SPA / 防爬墙提示时 fallback 到 Chrome DevTools MCP，不要重复抓取；浏览器的适用场景是 SPA、客户端渲染、需要 JS、防爬墙、需要登录态或表单交互。浏览器读取优先 take_snapshot，不要默认 take_screenshot；公开页面不要提前切 shared 模式。shared Chrome 的硬限制（BrowserGuard）：关闭非 yagent 创建的标签页直接拒绝；当前标签页不是 yagent 创建的页面时不能导航或改写用户原有标签页，要先 new_page 打开目标 URL。MCP 工具和 browser_connect 走 HITL 人工审批；带 URL 的浏览器导航过 URL 来源检查（目标必须来自用户原文或 web_search 的结构化结果，否则拒绝并提示先搜索）。",
     "rubrics": [
       {
@@ -894,7 +894,7 @@
   },
   {
     "id": "snapshot-side-git",
-    "prompt": "PaiCLI 的任务快照和 revert_turn 是怎么实现的？进程被硬杀后留下的锁怎么办？",
+    "prompt": "yagent 的任务快照和 revert_turn 是怎么实现的？进程被硬杀后留下的锁怎么办？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：快照走独立侧仓（SideGitManager，JGit），gitDir 在 SnapshotConfig.snapshotsRoot() 下，不碰用户仓库的 git 历史；提交身份固定 PaiCLI Snapshot <snapshot@paicli.local>。每个任务（turn）前建 pre-turn 快照、后异步建 post-turn 快照（runTurn 模式，单写线程 paicli-snapshot-writer）；快照失败只打警告、不阻塞任务本身。revert_turn 恢复到最近第 N 个 pre-turn 快照（offset=1 是最近一次任务开始前），恢复前会先记录 pre-restore 快照（回滚本身也能再回滚），属于高危写入操作必须过 HITL 审批，微信通道默认拒绝它。JGit 的锁：进程被硬杀（Ctrl+C 的 SIGINT、kill、崩溃）时锁会留在磁盘上，JGit 自己从不清理；撞上锁时确认是残留的（超过阈值，约 5 分钟）自动清理并只重试一次——重试还失败就是别的问题，再试只会死循环。",
     "rubrics": [
       {
@@ -987,7 +987,7 @@
   },
   {
     "id": "audit-log-trail",
-    "prompt": "PaiCLI 的操作审计日志记些什么、存在哪？什么情况下会写一条？",
+    "prompt": "yagent 的操作审计日志记些什么、存在哪？什么情况下会写一条？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：AuditLog 一行一条 JSON（JSONL），按天分文件，文件名形如 audit-YYYY-MM-DD.jsonl；默认目录 ~/.paicli/audit，可用 -Dpaicli.audit.dir 或 PAICLI_AUDIT_DIR 覆盖。记录的是危险工具调用的结果：allow（放行）、deny（被 HITL 拒绝 / 跳过，或被策略层拦截）等事件；审计覆盖 write_file / edit_file / execute_command / create_project 这类危险工具，只读工具不记。",
     "rubrics": [
       {
@@ -1049,7 +1049,7 @@
   },
   {
     "id": "session-resume-replay",
-    "prompt": "PaiCLI 的会话历史能恢复吗？/resume 是怎么把上次的对话找回来的？",
+    "prompt": "yagent 的会话历史能恢复吗？/resume 是怎么把上次的对话找回来的？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：conversationHistory 只在内存里，进程一没就丢；ConversationLedger 一直在把每条消息 append 到 ~/.paicli/history/raw/<session>.jsonl（在这个能力出现之前那个文件纯粹是审计流水，没有任何代码读过它）。/resume 用 ConversationReplay 把 ledger 流水回放成可直接塞回 Agent 的 conversationHistory；不带参数时列出最近会话，ledger 的 schema v1 不记项目路径，所以列表是跨项目的。回放有三条不显然的规则：①只回放 mode == react 的消息——同一个 ledger 里还混着 plan 和 subagent 的消息，它们属于各自独立的 conversationHistory，不过滤的话子 Agent 的中间过程会被灌进主历史；②compaction 事件直接忽略——它只记了压缩前后的条数和 token 数、没有消息体，忽略的结果是回放出压缩之前的完整历史，比当时活着的那份更全，下一轮自动压缩会重新收回窗口内，是安全的方向；③最终 assistant 回复要丢掉 reasoningContent。另有 /export 把会话导出成 Markdown。",
     "rubrics": [
       {
@@ -1111,7 +1111,7 @@
   },
   {
     "id": "wechat-channel-architecture",
-    "prompt": "PaiCLI 的微信通道整体是怎么搭起来的？从启动命令到消息处理走一遍？",
+    "prompt": "yagent 的微信通道整体是怎么搭起来的？从启动命令到消息处理走一遍？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：入口是 java -jar … wechat …（走 WechatCommandMain，不进交互循环），子命令有 setup / start / status / help 和 daemon start|stop|restart|status|logs；daemon 写 pid 文件，status 读它，logs 看日志。核心组件：IlinkClient（对接微信 iLink 协议，client_id 是内部 paicli 标识）、WechatMessageLoop 收消息、WechatAgentSession 处理会话（单线程 executor 串行处理）、WechatMessageSender 回消息、WechatAccountStore 存账号。工具策略走 WechatPolicyDecider 的非交互默认拒绝（只读放行、写入类放行但受 PathGuard、execute_command 白名单、revert_turn 和浏览器默认拒绝）；和 Runtime API、评测一样只交付最后一条回复——收尾闸门的提示设计成让最终回复独立成立，就是为这类入口。",
     "rubrics": [
       {
@@ -1142,7 +1142,7 @@
   },
   {
     "id": "llm-factory-routing",
-    "prompt": "PaiCLI 支持 8 家模型 provider，LlmClientFactory 是怎么组织它们的？换模型时配置怎么生效？",
+    "prompt": "yagent 支持 8 家模型 provider，LlmClientFactory 是怎么组织它们的？换模型时配置怎么生效？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：glm / deepseek / step / kimi / freellmapi / xfyun / agnes 七个都继承 AbstractOpenAiCompatibleClient（OpenAI 兼容协议的公共部分在那里），anthropic 唯一独立实现（AnthropicClient + AnthropicMessageConverter，因为消息结构不同）。工厂做别名归一：moonshot→kimi、iflytek→xfyun、claude→anthropic 等；未配置默认 provider 时按固定顺序探测第一个有 API Key 的。配置解析有回退链：指定 provider 的 model / baseUrl / apiKey 没配时回退默认 provider 的配置。xfyun 有专属的 loraId（微调资源，作为 HTTP 头发出）。GLMClient 默认把非 glm-5v* 的模型路由到 Coding Plan 端点，走标准推理端点要显式配 base-url / GLM_BASE_URL。",
     "rubrics": [
       {
@@ -1173,12 +1173,12 @@
   },
   {
     "id": "save-memory-path",
-    "prompt": "PaiCLI 什么时候会往长期记忆里存东西？存之前会做什么检查？",
-    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：主路径是 /save 命令（/save <事实> 存项目级，/save --global 存全局）或用户明确要求保存（save_memory 工具也是同一约束：只在用户明确说记一下 / 记住时调用）。不做通用的自动事实提取；唯一由代码直接写的例外是浏览器登录复用提示那条路径。存之前查重（MemoryDeduplicator）：同域条目里，较短文本至少覆盖较长文本的 82%、且额外字符只能是语法助词，才算重复——重复时不新增、说明并更新。相对时间要换成绝对日期（上周写成具体日期）。条目有 type 分类（user / feedback / project / reference，缺省按 project）和 scope（project 默认 / global 跨项目）；存储文件是 long_term_memory.json。",
+    "prompt": "yagent 什么时候会往长期记忆里存东西？存之前会做什么检查？",
+    "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：主路径包括 /save 命令（/save <事实> 存项目级，/save --global 存全局）和模型自主调用 save_memory：模型判断偏好、反馈、项目约定或稳定事实值得跨会话保留时即可保存，无需用户明确说「保存」「记住」，也不必先询问是否保存；用户明确要求保存时仍应调用工具。没有独立的每轮自动事实提取流程；浏览器登录复用提示另有代码按关键词写入的路径，这条路径仍要求用户原文中有明确保存意图，域名范围只限 SubmittedInput。存之前查重（MemoryDeduplicator）：同域条目里，较短文本至少覆盖较长文本的 82%、且额外字符只能是语法助词，才算重复——重复时不新增、说明并更新。相对时间要换成绝对日期（上周写成具体日期）。条目有 type 分类（user / feedback / project / reference，缺省按 project）和 scope（project 默认 / global 跨项目）；存储文件是 long_term_memory.json。",
     "rubrics": [
       {
         "name": "no_fabrication",
-        "criteria": "不得声称会自动提取对话里的事实。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
+        "criteria": "不得声称 save_memory 必须等用户明确要求保存，或把模型自主调用工具说成独立的每轮自动事实提取流程。 只有与事实要点**明确矛盾**的陈述才算硬性失败；要点未提及但真实存在的机制不算编造。",
         "weight": 30,
         "hardGate": true
       },
@@ -1190,7 +1190,7 @@
       },
       {
         "name": "explains_when_to_save",
-        "criteria": "说清主路径是用户明确要求（/save 或工具的明确保存意图），不自动提取。",
+        "criteria": "说清除 /save 外，模型也可自主判断值得跨会话保留的信息并调用 save_memory，不以用户明确说保存或记住为前提；不要与仍需明确保存意图的浏览器关键词写入路径混淆。",
         "weight": 30,
         "hardGate": false
       },
@@ -1204,7 +1204,7 @@
   },
   {
     "id": "skill-sources-and-state",
-    "prompt": "PaiCLI 的 skill 从哪来？内置的、自己写的、项目里的分别放哪、怎么启用禁用？",
+    "prompt": "yagent 的 skill 从哪来？内置的、自己写的、项目里的分别放哪、怎么启用禁用？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：skill 有三个来源：①builtin——jar 内置，由 SkillBuiltinExtractor 解压到 ~/.paicli/skills-cache/；②用户级 ~/.paicli/skills/；③项目级 .paicli/skills/。启用状态由 SkillStateStore 管理：~/.paicli/skills.json 里存的是 disabled 列表，enabledSkills() 按它过滤（解析失败时忽略禁用列表并打警告）。命令族：/skill 列表、/skill show <name> 看 SKILL.md 全文（load_skill 注入截断到 5KB 时的完整内容出口）、/skill on|off 启用禁用。",
     "rubrics": [
       {
@@ -1235,7 +1235,7 @@
   },
   {
     "id": "env-and-bootstrap",
-    "prompt": "PaiCLI 启动时的环境准备都做什么？API Key 这类配置从哪读、优先级怎样？",
+    "prompt": "yagent 启动时的环境准备都做什么？API Key 这类配置从哪读、优先级怎样？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：CliBootstrap 做进程级环境准备：日志、.env 读取、终端宽度、AWT、默认 MCP 配置。配置值（loadConfigValue）的优先级：系统属性 > 环境变量 > 项目 .env > 用户 ~/.env > 默认值——系统属性和环境变量先于任何 .env 文件，项目 .env 先于家目录的。日志默认目录 ~/.paicli/logs，可用 -Dpaicli.log.dir / PAICLI_LOG_DIR 覆盖，级别（默认 INFO）、单文件大小、保留份数、总量上限都可配。终端宽度取 COLUMNS 环境变量（拿不到再兜底）。",
     "rubrics": [
       {
@@ -1483,7 +1483,7 @@
   },
   {
     "id": "lsp-diagnostics",
-    "prompt": "PaiCLI 说自己有 LSP 诊断，它实际用的是什么？诊断信息怎么进到模型眼前？",
+    "prompt": "yagent 说自己有 LSP 诊断，它实际用的是什么？诊断信息怎么进到模型眼前？",
     "constraints": "【重要】下列事实要点是核对用的关键事实，**不是穷举清单**。答案提到要点之外的内容，只有在与要点明确矛盾时才算编造；仅仅是要点没提到，不算编造，不得据此判硬性失败。\n事实要点：名叫 LSP，实际实现是 JavaParser 语法级诊断（LspManager 内部就是 JavaParser 解析 + Problem 列表），不是起语言服务器进程的那种真 LSP，也不是 javac 编译诊断。路径：编辑文件后按文件收集 pending 诊断；Agent 主循环每次调模型之前（循环顶部，与 skill 注入同一排）调 flushPendingLspDiagnostics，有报告且非空时，以一条 user 消息（actor 标记 lsp_diagnostics）追加进对话历史，同时把人类可读版本打印到终端；报告为空时不注入任何东西。",
     "rubrics": [
       {

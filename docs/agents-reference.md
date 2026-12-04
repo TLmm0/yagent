@@ -82,6 +82,14 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 格式兼容 Claude Code：`command` + `args` = stdio，`url` + `headers` = Streamable HTTP。内置变量：`${PROJECT_DIR}`、`${HOME}`；其他 `${VAR}` 从系统环境变量、系统属性、项目 `.env`、用户 `~/.env` 读取。
 检测到 `STEP_API_KEY` 时自动内置 `step_search` 远程 MCP（显式同名配置优先），用于 Step 3.7 Flash 的 `web_search` / `web_fetch` 优先代理。
 
+### Hooks Config
+
+1. 用户级：`~/.paicli/hooks.json`
+2. 项目级：`.paicli/hooks.json`
+3. 两份都加载，不按名字合并：同一事件下用户级的 hook 先跑、项目级后跑；两个路径是同一个文件时（在 home 目录下启动）只读一次
+
+格式兼容 Claude Code settings 里的 `hooks` 段（`{"hooks": {"PreToolUse": [{"matcher": "...", "hooks": [{"type": "command", "command": "...", "timeout": 30}]}]}}`），没有外层 `hooks` 时整个对象当事件表。不做 `${VAR}` 展开，命令交给 `bash -c`，环境变量由 bash 展开。启动时读一次，交互式、`serve --http`、微信三个入口各自用 `HookRunner.load(home, 项目根)` 加载。写错的条目跳过并在启动提示和 `/hooks` 里列出。`-Dpaicli.hooks=off` 整体关闭，`-Dpaicli.hooks.stop.max` 调 Stop 的继续次数上限（默认 3）。行为见 `AGENTS.md`「Hooks」。
+
 ---
 
 ## Detailed Feature Behavior
@@ -111,7 +119,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 - 摘要方式 `-Dpaicli.compaction.summary=mapreduce|full`（或环境变量 `PAICLI_COMPACTION_SUMMARY`），默认 `mapreduce`，认不出来的取值按默认处理：拼成文字后超上限时按时间顺序分段（每段 ≥ 6 万字符、最多 16 段）各段同时摘要（段数即并发数）后合并，调用次数为「段数 + 1」，一步不拆、任何一段失败整次作废；`full` 把旧对话消息原样发出去再追加一条「请总结」，用裁剪之前的消息拼请求以命中提示词缓存，失败时退回 `mapreduce`。原来的 `truncate`（超过 6 万字符截断、只摘前面）2026-10-20 删除
 - 切割在 user message 边界，保留最近 3 个 user 起算的尾部
 - 两条路径（ReAct 主 Agent，含 /plan；SubAgent）都接入
-- 曾经并存的短期记忆「记事本」及其 `ContextCompressor` 已于 2026-09-07 删除：它与 conversationHistory 并行维护、没有任何一条路通向模型，压缩它不减少 input token 却要花真实 LLM 调用。其配套的 `extractFacts()`（对话 → 自动提取事实入长期记忆）零调用方，且与「不自动提取事实」的约束冲突，一并删除
+- 曾经并存的短期记忆「记事本」及其 `ContextCompressor` 已于 2026-09-07 删除：它与 conversationHistory 并行维护、没有任何一条路通向模型，压缩它不减少 input token 却要花真实 LLM 调用。其配套的 `extractFacts()`（对话 → 自动提取事实入长期记忆）零调用方，一并删除；当前由模型按信息的跨会话价值主动调用 `save_memory`
 - `/compact` 可手动压缩当前 ReAct conversationHistory，不等待 token 阈值触发，保留最近 1 个 user 轮次；Plan/SubAgent 仍只走调 LLM 前的自动压缩
 - `ConversationLedger` 与可变 conversationHistory 解耦：默认 CLI 的 ReAct 与 Plan 共享一个 append-only JSONL。每行带 schemaVersion / sessionId / sequence / timestamp / event / mode / actor / source，并保留完整 `LlmClient.Message`；最终响应的 reasoning 也只在账本中完整保留，不改变 provider 的发送视图语义
 - `/clear`、历史图片 payload 裁剪和 conversationHistory 压缩只能追加 boundary event，不能覆盖或删除账本旧行。原始工具参数、工具结果和图片 payload 可能敏感；POSIX 下 `history/raw` 为 0700、账本文件为 0600
@@ -120,7 +128,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 - 索引一段对话只生成一次（`MemoryIndexSnapshot`）：中途新增、改过的条目在下一轮写成通知（单独的 user 消息，账本 source `memory_update`，`/resume` 回放跳过），模型自己 `save_memory` 写的不通知；`/clear`、`/resume`、压缩之后、换模型、发现删除时重新生成。system prompt 在缓存前缀最前面，每轮按当前记忆重生成会让记忆一变整段历史的提示词缓存就作废
 - 索引不做关键词预筛：老的 `MemoryRetriever` 按 `keywordScore × timeDecay` 打分，`matchedWords == 0` 直接返回 0，查询词与记忆用词零重叠时永远召回不到。2026-09-07 换掉，同时消掉了衰减 bug、衰减公式套长期记忆的概念错配、预算截断用 break 浪费预算这三个已知问题
 - `save_memory` 可选 `summary` 参数：给了就用作索引行，比按字符截断内容准；老记忆没有这个字段照常工作
-- 长期记忆只通过 `/save` 或用户明确要求保存
+- 模型判断信息具有跨会话价值时，可主动调用 `save_memory` 保存长期记忆，不要求用户明确说“保存”或“记住”；`/save` 仍可手动触发保存
 - 长期记忆只保存跨会话稳定事实，不保存临时指令；默认项目级作用域，跨项目通用偏好才用 global
 - 长期记忆去重以 `type + scope + project` 为边界，内容使用确定性的 Unicode/格式规范化和保守语法助词近似匹配；不同数字、代码符号或实质内容不会自动覆盖，当前不做事实冲突消解
 - 长期记忆管理命令：`/memory list`、`/memory search <关键词>`、`/memory delete <id>`、`/memory clear`
@@ -152,7 +160,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 - `ResourceLimit`：write_file / edit_file 5MB（edit_file 按替换后的内容算）/ execute_command 60s + 8KB 输出
 - `AuditLog`：JSONL 字段 timestamp/tool/args/outcome/reason/approver/durationMs
 - 拦截顺序：策略预检 → HitlToolRegistry → ToolRegistry → 策略层。用户无法批准策略拒绝的请求，注定被拒的调用也不会弹审批（`ToolRegistry.precheckPolicy()`）；执行时按最终参数再查一次
-- `CommandSandbox`（2026-10-15，macOS）：`execute_command` 包在 `/usr/bin/sandbox-exec` 里执行。默认全部禁止（基础规则移植自 Codex，`resources/sandbox/`）；只能写项目和临时目录，`.git/hooks` / `.git/config` / `.paicli` / `.vscode` / `PAI.md` / `.env` 不能写；凭据、项目 `.env`、`~/.paicli` 读不到内容；默认断网（含本机端口）；只放行 JVM attach 的 unix socket，沙箱外已有 JVM 的逐个禁掉；JVM 一律 headless。名字含 KEY/SECRET/TOKEN/PASSWORD 的环境变量不传给命令。`escalate=true` 申请沙箱外执行，审批项 `execute_command（沙箱外）`，HITL 关着也问；裸 `ToolRegistry`（微信 / Runtime API）一律拒绝。配置：`PAICLI_SANDBOX` / `PAICLI_SANDBOX_NETWORK` / `PAICLI_SANDBOX_WRITABLE` / `PAICLI_COMMAND_ENV_ALLOW`
+- `CommandSandbox`（macOS 2026-10-15，Linux 2026-11-10）：`execute_command` 在 macOS 上包在 `/usr/bin/sandbox-exec` 里执行，Linux 上包在 bubblewrap 里（`LinuxBubblewrap`，规则对等：只读根 + 可写项目、受保护路径只读挂回、凭据换成 000 空目录 / 空文件、`--unshare-net` 和独立 user/pid/IPC 命名空间；`/tmp` 私有、`/run` 隐藏；不存在的受保护路径由 `SandboxPlaceholders` 放空占位、命令结束删掉；WSL 不启用）。默认全部禁止（基础规则移植自 Codex，`resources/sandbox/`）；只能写项目和临时目录，`.git/hooks` / `.git/config` / `.paicli` / `.vscode` / `PAI.md` / `.env` 不能写；凭据、项目 `.env`、`~/.paicli` 读不到内容；默认断网（含本机端口）；只放行 JVM attach 的 unix socket，沙箱外已有 JVM 的逐个禁掉；JVM 一律 headless。名字含 KEY/SECRET/TOKEN/PASSWORD 的环境变量不传给命令。`escalate=true` 申请沙箱外执行，审批项 `execute_command（沙箱外）`，HITL 关着也问；裸 `ToolRegistry`（微信 / Runtime API）一律拒绝。配置：`PAICLI_SANDBOX` / `PAICLI_SANDBOX_NETWORK` / `PAICLI_SANDBOX_WRITABLE` / `PAICLI_COMMAND_ENV_ALLOW`
 
 ### Parallel Tool Execution
 
@@ -189,10 +197,14 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 - `/browser connect <port>`：旧式 CDP 端口路径
 - `/browser disconnect`：切回 isolated
 - 敏感页面策略：改写型工具必须单步 HITL，不复用全部放行
-- shared 模式 close_page 只允许关闭 PaiCLI 创建的 tab
+- shared 模式 close_page 只允许关闭 yagent 创建的 tab
 
 ### Skill System
 
+- 内置 `web-access` / `better-harness` / `openspec` / `superpowers`；后两者的官方来源、版本和许可随资源打包，详见 `docs/workflow-skills.md`。
+- `SkillRuntime.load(home, workspace)` 为交互式、Runtime API / headless、微信共用；`attachTo` 同时给工具与主 Agent 接 registry / buffer。缓存提取在 JVM 内串行，每次 load 返回独立 buffer；缓存失败报告后继续加载用户/项目技能。
+- 微信允许只读 `load_skill`，执行 OpenSpec CLI 仍需命令精确白名单；没有新增插件权限。Superpowers 的实现工作由主 Agent 顺序执行，现有只读探索子 Agent 不能跑实现或测试。
+- 交互式 CLI 工作流入口为 `/openspec` / `/superpowers`，阶段、参考文件及提示清单由 `WorkflowCommands` 维护；支持 `/opsx:*` 等别名。帮助、未知阶段、缺失/禁用技能在本地处理；可执行阶段经同一 `runAgentTurn` 交给 Agent，路由模板只扩展模型输入，不扩大 SubmittedInput 授权。Runtime API / 微信仍使用自然语言。
 - 三层加载：jar 内置 < 用户级 ~/.paicli/skills/ < 项目级 .paicli/skills/
 - frontmatter：name(必填) / description(必填,<=500) / version / author / tags
 - system prompt 索引段注入到主 Agent 和子 Agent 两处提示词末尾，上限 20 个 / 4KB
@@ -203,7 +215,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 
 ### Better Harness
 
-- `/better-harness [quick|normal] [--inline]` 是 PaiCLI 原生命令，不调用 Node sidecar
+- `/better-harness [quick|normal] [--inline]` 是 yagent 原生命令，不调用 Node sidecar
 - `BetterHarnessEvidenceCollector` 先冻结三路证据：当前 ConversationLedger 脱敏元数据、Project Harness、Agent Customize
 - 三个 specialist 使用同一 LLM 并行调用，但不暴露任何工具；它们只能分析各自证据 lane
 - 进度以 5 个确定性工作单元展示：证据冻结 1 个、三个 specialist 各 1 个、Lead 汇总 1 个；并行结果按完成顺序收集，谁先完成谁先刷新活动面板
@@ -259,6 +271,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 - DurableTaskManager(SQLite) / CLI: /task, /task list, /task add, /task cancel, /task log
 - Runtime API: `serve --http --port 8080`，仅 127.0.0.1，需 API Key
 - 端点：POST /v1/threads / POST /v1/threads/{id}/turns / GET /v1/threads/{id}/events
+- 建 thread 可带 `{"workspace": "/绝对路径"}`：存在 `runtime_threads.workspace`（老库打开时自动补列），每一轮用 `ServeMode.createHeadlessAgent(client, workspace)` 建 Agent（`ToolRegistry.setProjectPath`，同微信通道）；不带时是启动目录。响应带回实际生效的 `workspace`。每轮仍是新 Agent，不带上一轮上下文
 
 ### Image Input (Phase 21)
 
@@ -309,7 +322,7 @@ TuiBootstrap / LanternaWindow / TuiSessionController / pane/ / hitl/ / history/ 
 - StepClient：step-3.5-flash，可通过 STEP_BASE_URL 切通道
 - KimiClient：kimi-k2.6，thinking + tool calls 带回 reasoning_content
 - FreeLlmApiClient：auto，默认 http://localhost:5173/v1，OpenAI-compatible 本地网关；可用 `/config provider freellmapi ...` 写入配置后 `/model freellmapi` 切换
-- XfyunMaaSClient：Qwen3.6-35B-A3B，默认 https://maas-api.cn-huabei-1.xf-yun.com/v2，OpenAI-compatible 讯飞星辰 MaaS；可用 `/config provider xfyun ...` 写入配置后 `/model xfyun` 切换。`model` 必须使用 MaaS 服务管控页展示的 modelId；微调模型可配置 `--lora-id <resourceId>`，作为 HTTP header `lora_id` 发出；该 provider 不发送 PaiCLI 内置 tools。
+- XfyunMaaSClient：Qwen3.6-35B-A3B，默认 https://maas-api.cn-huabei-1.xf-yun.com/v2，OpenAI-compatible 讯飞星辰 MaaS；可用 `/config provider xfyun ...` 写入配置后 `/model xfyun` 切换。`model` 必须使用 MaaS 服务管控页展示的 modelId；微调模型可配置 `--lora-id <resourceId>`，作为 HTTP header `lora_id` 发出；该 provider 不发送 yagent 内置 tools。
 - AgnesClient：agnes-2.0-flash，默认 https://apihub.agnes-ai.com/v1，OpenAI-compatible Agnes AI，默认 1M context window；可用 `/config provider agnes ...` 写入配置后 `/model agnes` 切换，支持流式输出和 tools。
 
 ---

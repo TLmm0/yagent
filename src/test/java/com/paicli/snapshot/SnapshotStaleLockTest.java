@@ -60,7 +60,7 @@ class SnapshotStaleLockTest {
     }
 
     /**
-     * 锁很新时不能抢：同一台机器开两个 PaiCLI 是正常用法，
+     * 锁很新时不能抢：同一台机器开两个 yagent 是正常用法，
      * 把对方正在用的锁删掉会直接破坏它那一侧的写入。
      */
     @Test

@@ -178,7 +178,7 @@ class BetterHarnessRunnerTest {
             }
             String json = """
                     {
-                      "reportMarkdown": "# PaiCLI Better Harness Report\\n\\n## Findings\\n\\nOne finding.",
+                      "reportMarkdown": "# yagent Better Harness Report\\n\\n## Findings\\n\\nOne finding.",
                       "findings": [
                         {
                           "id": "BH-001",

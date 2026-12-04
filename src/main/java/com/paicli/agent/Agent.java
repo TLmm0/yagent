@@ -5,6 +5,9 @@ import com.paicli.llm.LlmTraceLogger;
 import com.paicli.context.TokenUsageFormatter;
 import com.paicli.history.ConversationLedger;
 import com.paicli.history.ConversationReplay;
+import com.paicli.hook.HookPrompts;
+import com.paicli.hook.HookResult;
+import com.paicli.hook.HookRunner;
 import com.paicli.lsp.LspDiagnosticReport;
 import com.paicli.memory.ConversationHistoryCompactor;
 import com.paicli.memory.ExplicitMemoryHints;
@@ -29,7 +32,6 @@ import com.paicli.tool.ToolRegistry;
 import com.paicli.tool.ToolRegistry.ToolExecutionResult;
 import com.paicli.tool.ToolRegistry.ToolInvocation;
 import com.paicli.tool.TurnToolPolicy;
-import com.paicli.tool.UntrustedContent;
 import com.paicli.util.TerminalMarkdownRenderer;
 import com.paicli.image.ImageReferenceParser;
 import com.paicli.prompt.PromptRepository;
@@ -99,6 +101,17 @@ public class Agent {
     /** 最近一次 run 收尾时交付的正文；被取消或调用失败时为 null。见 {@link #lastFinalContent()}。 */
     private String lastFinalContent;
     private final PromptAssembler promptAssembler = PromptAssembler.createDefault();
+    /**
+     * 下一次 run 开头要触发的 SessionStart 来源：构造时 startup，/clear 后 clear，/resume 后 resume，触发后置空。
+     * 放到一段对话的第一条输入时才跑而不是构造时：hook 是入口在构造之后才装上的，
+     * 这样三个入口（交互式、serve、微信）不用各自记得在哪个时机调用。
+     */
+    private volatile String pendingSessionStartSource = "startup";
+    /**
+     * SessionStart hook 给的上下文，已套好说明。一段对话内不变，拼进 system prompt：
+     * system prompt 每次 run 都重建，内容不变就不会打掉提示词缓存；压缩时 system 不进摘要，也就不用重跑。
+     */
+    private volatile String sessionHookContext = "";
 
     public Agent(LlmClient llmClient) {
         this(llmClient, new ToolRegistry());
@@ -138,6 +151,8 @@ public class Agent {
             this.conversationLedger.appendMessage(
                     "react", "agent", "session_attach", conversationHistory.get(0));
         }
+        // hook 的 stdin 里带 session_id / transcript_path，指向这份账本
+        toolRegistry.hooks().bindSession(next.sessionId(), next.file());
     }
 
     public void setLlmClient(LlmClient llmClient) {
@@ -206,12 +221,22 @@ public class Agent {
      *
      * @param toolAllowlist 允许调用的工具名，{@code null} 表示不限。非空时这一轮按只读处理，收尾闸门换成只读版本
      * @param outOfScopeReason 模型调了白名单外的工具时回给它的说明：哪条限制、下一步该做什么
+     * @param userPromptHooks 这一轮的输入是不是用户新提交的、要不要触发 UserPromptSubmit hook。
+     *                        plan 模式批准执行的那一轮发的是内部指令，不是用户输入，关掉
      */
-    public record RunScope(Set<String> toolAllowlist, String outOfScopeReason) {
+    public record RunScope(Set<String> toolAllowlist, String outOfScopeReason, boolean userPromptHooks) {
         public static final RunScope DEFAULT = new RunScope(null, null);
 
         public RunScope {
             toolAllowlist = toolAllowlist == null ? null : Set.copyOf(toolAllowlist);
+        }
+
+        public RunScope(Set<String> toolAllowlist, String outOfScopeReason) {
+            this(toolAllowlist, outOfScopeReason, true);
+        }
+
+        public RunScope withoutUserPromptHooks() {
+            return new RunScope(toolAllowlist, outOfScopeReason, false);
         }
 
         boolean restrictsTools() {
@@ -251,6 +276,22 @@ public class Agent {
         String userInput = deliveredInput.text();
         log.info("ReAct 开始运行: inputLength={}, scope={}", userInput.length(), scope);
         lastFinalContent = null;
+        HookRunner hooks = toolRegistry.hooks();
+        // SessionStart 在 UserPromptSubmit 之前：和 Claude Code 一样，会话开始的 hook 先于第一条输入
+        runSessionStartHookIfPending(hooks);
+        String promptHookContext = "";
+        if (scope.userPromptHooks()) {
+            HookResult promptHook = hooks.userPromptSubmit(submittedUserInput.text());
+            if (promptHook.blocked()) {
+                // 在任何状态变化之前返回：被拦的输入不进历史、不进 submittedInputs，也不触发浏览器记忆规则。
+                // lastFinalContent 保持 null，plan 模式据此当成失败，不进审阅。
+                log.info("UserPromptSubmit hook 拦下了这条输入: {}", promptHook.reason());
+                conversationLedger.appendEvent("hook_block", "react", "agent", "user_prompt_submit",
+                        Map.of("reason", promptHook.reason()));
+                return "🪝 这条输入被 UserPromptSubmit hook 拦下：" + promptHook.reason();
+            }
+            promptHookContext = promptHook.context();
+        }
         TurnToolPolicy turnToolPolicy = TurnToolPolicy.fromUserInput(submittedUserInput);
         pruneHistoricalImagePayloads();
         storeExplicitBrowserMemoryHint(submittedUserInput.text());
@@ -264,6 +305,12 @@ public class Agent {
         if (memory.hasNotice()) {
             appendConversationMessage(LlmClient.Message.user(memory.notice()),
                     ConversationReplay.MEMORY_UPDATE_SOURCE);
+        }
+        // UserPromptSubmit hook 补充的上下文单独一条，放在用户输入前面：和记忆通知一样，
+        // 模型要分得清哪些是用户说的、哪些是程序附上的
+        if (!promptHookContext.isEmpty()) {
+            appendConversationMessage(LlmClient.Message.user(HookPrompts.promptContext(promptHookContext)),
+                    "hook_context");
         }
 
         // 添加用户输入到历史（如有 skill body 注入，前置到原文之前）
@@ -284,6 +331,7 @@ public class Agent {
         CompletionGate completionGate = scope.restrictsTools()
                 ? CompletionGate.readOnlyFromSystemProperties()
                 : CompletionGate.fromSystemProperties();
+        StopHookGate stopHookGate = new StopHookGate(hooks, false);
         pushStatus(budget, startNanos, "running");
 
         // 主退出条件 = LLM 自己决定（不再调用工具就返回）；
@@ -364,15 +412,16 @@ public class Agent {
                     // 内部 pending 缓冲区（仅按换行 flush）里的文本被 HITL 提示"跨过"
                     // 造成标题和内容错位。重置后下一轮迭代的 reasoning/content 会重新打印标题。
                     streamRenderer.resetBetweenIterations();
+                    renderer().collapseIntermediateOutput();
                     renderer().appendToolCalls(
                             turnToolPolicy.visibleToolCalls(response.toolCalls(), toolExposure));
 
                     List<ToolExecutionResult> toolResults = executeToolCalls(
                             response.toolCalls(), iteration, turnToolPolicy, toolExposure);
                     for (ToolExecutionResult toolResult : toolResults) {
+                        // 外部内容包进 untrusted 标签，PreToolUse / PostToolUse hook 的补充拼在标签外面
                         appendConversationMessage(
-                                LlmClient.Message.tool(toolResult.id(),
-                                        UntrustedContent.forHistory(toolResult.name(), toolResult.result())),
+                                LlmClient.Message.tool(toolResult.id(), toolResult.historyContent()),
                                 "tool_execution");
                     }
                     appendImageToolMessages(toolResults);
@@ -417,6 +466,25 @@ public class Agent {
                             "⚠️ 收尾检查未通过（" + gateDecision.rule() + "），已要求补完后重新作答"));
                     pushStatus(budget, startNanos, "running");
                     continue;
+                }
+
+                // 闸门放行之后再问用户配置的 Stop hook：闸门只看既成事实，hook 管的是用户自己的规矩
+                StopHookGate.Decision stopDecision = stopHookGate.evaluate(response.content());
+                if (stopDecision.continueRun()) {
+                    log.info("Stop hook 要求继续（第 {} 次）: {}", stopDecision.continuations(), stopDecision.reason());
+                    // 记哨兵，理由同收尾闸门：无工具轮也继续循环时不记，纯文本对打永远攒不满周期
+                    budget.recordToolCalls(null);
+                    appendConversationMessage(LlmClient.Message.user(stopDecision.instruction()), "stop_hook");
+                    streamRenderer.resetBetweenIterations();
+                    renderer().stream().println(AnsiStyle.section(
+                            "🪝 Stop hook 要求继续：" + stopDecision.reasonFirstLine()));
+                    pushStatus(budget, startNanos, "running");
+                    continue;
+                }
+                if (stopDecision.limitReached()) {
+                    log.info("Stop hook 仍要求继续，但本次 run 已继续 {} 次，按上限结束", stopDecision.continuations());
+                    renderer().stream().println(AnsiStyle.section("🪝 Stop hook 仍要求继续，但这次已经继续了 "
+                            + stopDecision.continuations() + " 次（上限），直接结束"));
                 }
 
                 // 记录 token 使用
@@ -531,6 +599,9 @@ public class Agent {
      * 清空对话历史并重建基础系统提示，不影响长期记忆条目
      */
     public void clearHistory() {
+        // 新的一段对话：SessionStart 在下一条输入时以 clear 为来源重跑，先把旧的上下文从 system prompt 里拿掉
+        sessionHookContext = "";
+        pendingSessionStartSource = "clear";
         LlmClient.Message systemMessage = LlmClient.Message.system(buildSystemPrompt(""));
         synchronized (historyLock) {
             // 取消后还没退出的旧线程醒来时，不能把结果写进清空后的历史。
@@ -625,6 +696,9 @@ public class Agent {
             // 换成了另一段对话：模型知道哪些记忆、用户亲手提交过哪些原文，都要从这段对话重新算
             submittedInputs.clear();
             memoryManager.resetMemoryIndex();
+            // SessionStart 在下一条输入时以 resume 为来源重跑；system prompt 那时按新结果重建
+            sessionHookContext = "";
+            pendingSessionStartSource = "resume";
         }
 
         conversationLedger.appendEvent(
@@ -693,6 +767,7 @@ public class Agent {
                 .memoryContext(memoryContext)
                 .externalContext(buildExternalContext())
                 .skillIndex(buildSkillIndex())
+                .hookContext(sessionHookContext)
                 .environmentContext(EnvironmentInfo.describe(
                         Path.of(toolRegistry.getProjectPath()),
                         llmClient == null ? null : llmClient.getProviderName() + " / " + llmClient.getModelName()))
@@ -782,6 +857,26 @@ public class Agent {
         }
         appendConversationMessage(LlmClient.Message.user(loadedSkills), "skill_injection");
         log.info("已把 load_skill 读到的 skill 说明注入 ReAct 对话");
+    }
+
+    /**
+     * 一段对话的第一条输入之前跑一次 SessionStart hook，结果存进 {@link #sessionHookContext}，
+     * 随后 {@link #updateSystemPromptWithMemory} 重建 system prompt 时带上。
+     */
+    private void runSessionStartHookIfPending(HookRunner hooks) {
+        String source = pendingSessionStartSource;
+        if (source == null) {
+            return;
+        }
+        pendingSessionStartSource = null;
+        hooks.bindSession(conversationLedger.sessionId(), conversationLedger.file());
+        HookResult result = hooks.sessionStart(source);
+        sessionHookContext = HookPrompts.sessionContext(result.context());
+        if (result.hasContext()) {
+            log.info("SessionStart hook 注入了上下文: source={}, chars={}", source, result.context().length());
+            renderer().stream().println(AnsiStyle.subtle(
+                    "🪝 SessionStart hook 注入了 " + result.context().length() + " 字上下文"));
+        }
     }
 
     private String buildSkillIndex() {
@@ -1639,7 +1734,6 @@ public class Agent {
             }
             renderer.endThinking();
             pendingReasoning.setLength(0);
-            printThinkingQuoteIfNeeded();
         }
 
         private void printThinkingQuoteIfNeeded() {
@@ -1679,6 +1773,9 @@ public class Agent {
          * 上面什么都没有的时候再来一条横线只是噪音。</p>
          */
         private void printAnswerDivider() {
+            if (hasThinkingPanel() && !thinkingQuotePrinted) {
+                return;
+            }
             if (!reasoningStarted && !thinkingQuotePrinted && pendingReasoning.length() == 0) {
                 return;
             }

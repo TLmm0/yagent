@@ -17,8 +17,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 命令沙箱里不起进程的那部分：环境变量过滤、策略内容、失败说明、配置解析。
- * 真正在 sandbox-exec 里跑命令的验证在 {@link CommandSandboxExecutionTest}。
+ * 命令沙箱里不起进程的那部分：环境变量过滤、macOS 的策略内容、失败说明、配置解析。
+ * 一律按 macOS 构造，在 Linux 上跑也检查同一份 Seatbelt 策略；Linux 的 bwrap 参数在 {@link LinuxBubblewrapTest}。
+ * 真正在沙箱里跑命令的验证在 {@link CommandSandboxExecutionTest}。
  */
 class CommandSandboxTest {
 
@@ -36,7 +37,7 @@ class CommandSandboxTest {
     private CommandSandbox sandbox(boolean network, Set<String> envAllow) throws Exception {
         Path home = Files.createDirectories(tempDir.resolve("home"));
         Path tmp = Files.createDirectories(tempDir.resolve("tmp"));
-        return CommandSandbox.of(new CommandSandbox.Settings(true, network, List.of(), envAllow), home, List.of(tmp), null);
+        return CommandSandbox.forMacOs(new CommandSandbox.Settings(true, network, List.of(), envAllow), home, List.of(tmp), null);
     }
 
     private static Map<String, String> environment() {
@@ -115,7 +116,7 @@ class CommandSandboxTest {
         assertTrue(policy.params().containsValue(homePath + "/.paicli/skills"), "skill 目录要能读");
         assertFalse(policy.text().contains("(allow network-outbound (remote ip))"), "默认断网");
         assertTrue(policy.params().values().stream().anyMatch(value -> value.endsWith(".java_pid" + ProcessHandle.current().pid())),
-                "PaiCLI 自己的 JVM attach socket 必须禁掉，连上就能往这个进程里加载代码");
+                "yagent 自己的 JVM attach socket 必须禁掉，连上就能往这个进程里加载代码");
         assertTrue(policy.text().contains("(deny mach-lookup (xpc-service-name-prefix \"\"))"));
     }
 
@@ -212,7 +213,7 @@ class CommandSandboxTest {
         assertTrue(unavailable.toolDescription().contains("只支持 macOS"));
         assertTrue(disabled.toolDescription().contains("用户关闭了沙箱"));
         assertNull(unavailable.failureHint("Operation not permitted"), "没开沙箱时不能把失败算到沙箱头上");
-        assertEquals(List.of("bash", "-c", "ls"), unavailable.command("ls", tempDir, true));
+        assertEquals(List.of("bash", "-c", "ls"), unavailable.launch("ls", tempDir, true).argv());
 
         assertTrue(sandbox(false, Set.of()).toolDescription().contains("不能联网"));
         assertTrue(sandbox(true, Set.of()).toolDescription().contains("可以联网"));

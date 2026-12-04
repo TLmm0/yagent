@@ -1,6 +1,6 @@
 # Code Search Golden Set
 
-PaiCLI 的代码理解走 `glob_files -> grep_code -> read_file`。同一份 `golden-set.json` 被两个测试消费，分工不同，**缺一不可**：
+yagent 的代码理解走 `glob_files -> grep_code -> read_file`。同一份 `golden-set.json` 被两个测试消费，分工不同，**缺一不可**：
 
 | 测试 | 用哪些字段 | 测什么 | 何时跑 |
 |------|-----------|--------|--------|

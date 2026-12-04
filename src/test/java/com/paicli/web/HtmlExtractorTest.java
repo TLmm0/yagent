@@ -16,19 +16,19 @@ class HtmlExtractorTest {
     @Test
     void extractsArticleTagAsMain() {
         String html = """
-                <html><head><title>开发指南周刊</title></head>
+                <html><head><title>工程技术周刊</title></head>
                 <body>
                   <nav><a href="/">首页</a></nav>
                   <article>
                     <h1>第 9 期 · 联网能力</h1>
-                    <p>本文介绍 PaiCLI 的 web_search 与 web_fetch 工具实现。</p>
+                    <p>本文介绍 yagent 的 web_search 与 web_fetch 工具实现。</p>
                     <p>核心是把搜索抽象成 SearchProvider 接口，正文抽取走 Jsoup。</p>
                   </article>
                   <footer>© 2026</footer>
                 </body></html>
                 """;
         HtmlExtractor.Extracted out = extractor.extract(html, "https://docs.example.com");
-        assertEquals("开发指南周刊", out.title());
+        assertEquals("工程技术周刊", out.title());
         String md = out.markdown();
         assertTrue(md.contains("# 第 9 期"), "应包含 H1: " + md);
         assertTrue(md.contains("web_search"), "应保留正文内容");
@@ -62,11 +62,11 @@ class HtmlExtractorTest {
     void rendersLinksAsMarkdown() {
         String html = """
                 <html><body><article>
-                  <p>访问 <a href="https://docs.example.com/about">开发指南</a> 了解更多。</p>
+                  <p>访问 <a href="https://docs.example.com/about">关于我们</a> 了解更多。</p>
                 </article></body></html>
                 """;
         String md = extractor.extract(html, "https://docs.example.com").markdown();
-        assertTrue(md.contains("[开发指南](https://docs.example.com/about)"), md);
+        assertTrue(md.contains("[关于我们](https://docs.example.com/about)"), md);
     }
 
     /**

@@ -41,6 +41,7 @@ public final class InlineRenderer implements Renderer {
     private final AtomicBoolean startupScreenPrinted = new AtomicBoolean(true);
     private volatile LineReader lineReader;
     private int renderedRows;
+    private int iterationStartIndex;
     private boolean redrawing;
     private volatile boolean started;
     private volatile boolean closed;
@@ -78,6 +79,7 @@ public final class InlineRenderer implements Renderer {
         synchronized (transcriptLock) {
             transcript.clear();
             renderedRows = 0;
+            iterationStartIndex = 0;
             lineBuffer.setLength(0);
             inCodeBlock = false;
             codeBodyLines.clear();
@@ -127,7 +129,7 @@ public final class InlineRenderer implements Renderer {
 
     @Override
     public String inputRightPrompt() {
-        return "message / @path / @image";
+        return terminalColumns() < 72 ? null : "message / @path / @image";
     }
 
     @Override
@@ -305,6 +307,99 @@ public final class InlineRenderer implements Renderer {
     }
 
     @Override
+    public void collapseIntermediateOutput() {
+        synchronized (transcriptLock) {
+            if (iterationStartIndex < 0 || iterationStartIndex >= transcript.size()) {
+                iterationStartIndex = transcript.size();
+                return;
+            }
+            List<TranscriptEntry> segment = new ArrayList<>(
+                    transcript.subList(iterationStartIndex, transcript.size()));
+            List<String> rawLines = new ArrayList<>();
+            List<String> nonBlankPlain = new ArrayList<>();
+            int segmentRows = 0;
+            for (TranscriptEntry entry : segment) {
+                String rendered = entry.render();
+                segmentRows += estimateRows(rendered);
+                for (String part : rendered.split("\\R")) {
+                    String plain = stripAnsi(part).trim();
+                    if (!plain.isEmpty()) {
+                        rawLines.add(part);
+                        nonBlankPlain.add(plain);
+                    }
+                }
+            }
+            if (nonBlankPlain.size() <= 1 && segmentRows <= 2) {
+                iterationStartIndex = transcript.size();
+                return;
+            }
+            String first = nonBlankPlain.get(0);
+            if (first.startsWith("●")) {
+                first = first.substring(1).trim();
+            }
+            first = first.replaceAll("\\s+", " ");
+            if (first.length() > 68) {
+                first = first.substring(0, 65) + "...";
+            }
+            String header = AnsiStyle.subtle(
+                    "⏵ 💬 " + first + " (" + nonBlankPlain.size() + " 行, ctrl+o to expand)");
+            FoldableBlock block = new FoldableBlock(out, header, rawLines);
+            blockRegistry.register(block);
+            TranscriptEntry collapsedEntry = new BlockEntry(block);
+            String renderedCollapsed = collapsedEntry.render();
+
+            transcript.subList(iterationStartIndex, transcript.size()).clear();
+            transcript.add(collapsedEntry);
+            int collapsedRows = estimateRows(renderedCollapsed);
+            renderedRows = Math.max(0, renderedRows - segmentRows) + collapsedRows;
+            iterationStartIndex = transcript.size();
+
+            int rowsToErase = segmentRows;
+            if (activePrintAboveReader() == null && rowsToErase > 0) {
+                writeAboveActivity(() -> {
+                    int termRows = TerminalCapabilities.safeSize(terminal).getRows();
+                    int maxMove = Math.max(1, termRows - (statusBar == null ? 1 : 3));
+                    int move = Math.min(rowsToErase, maxMove);
+                    out.print(AnsiSeq.moveUp(move));
+                    out.print("\r");
+                    out.print(AnsiSeq.CLEAR_TO_EOS);
+                    out.print(renderedCollapsed);
+                    out.flush();
+                });
+            }
+        }
+    }
+
+    @Override
+    public void appendCollapsedBlock(String summaryHeader, List<String> detailLines) {
+        if (summaryHeader == null || summaryHeader.isBlank()) {
+            return;
+        }
+        List<String> safeLines = detailLines == null ? List.of() : detailLines;
+        if (safeLines.isEmpty()) {
+            String single = AnsiStyle.subtle("⏵ " + summaryHeader) + "\n";
+            synchronized (transcriptLock) {
+                transcript.add(new TextEntry(single));
+                renderedRows += estimateRows(single);
+                iterationStartIndex = transcript.size();
+                writeAboveActivity(() -> emit(single));
+            }
+            return;
+        }
+        String header = AnsiStyle.subtle("⏵ " + summaryHeader + " (ctrl+o to expand)");
+        FoldableBlock block = new FoldableBlock(out, header, safeLines);
+        blockRegistry.register(block);
+        TranscriptEntry entry = new BlockEntry(block);
+        String rendered = entry.render();
+        synchronized (transcriptLock) {
+            transcript.add(entry);
+            renderedRows += estimateRows(rendered);
+            iterationStartIndex = transcript.size();
+            writeAboveActivity(() -> emit(rendered));
+        }
+    }
+
+    @Override
     public void appendToolCalls(List<LlmClient.ToolCall> toolCalls) {
         if (toolCalls == null || toolCalls.isEmpty()) {
             return;
@@ -319,13 +414,34 @@ public final class InlineRenderer implements Renderer {
         synchronized (transcriptLock) {
             transcript.add(entry);
             renderedRows += estimateRows(rendered);
+            iterationStartIndex = transcript.size();
             writeAboveActivity(() -> emit(rendered));
         }
     }
 
     @Override
     public void appendDiff(String filePath, String before, String after) {
-        writeAboveActivity(() -> new InlineDiffRenderer(out).render(filePath, before, after));
+        InlineDiffRenderer.DiffSummary summary = InlineDiffRenderer.summarize(filePath, before, after);
+        if (!summary.changed()) {
+            String line = summary.collapsedHeader() + "\n";
+            synchronized (transcriptLock) {
+                transcript.add(new TextEntry(line));
+                renderedRows += estimateRows(line);
+                iterationStartIndex = transcript.size();
+                writeAboveActivity(() -> emit(line));
+            }
+            return;
+        }
+        FoldableBlock block = new FoldableBlock(out, summary.collapsedHeader(), summary.expandedLines());
+        blockRegistry.register(block);
+        TranscriptEntry entry = new BlockEntry(block);
+        String rendered = entry.render();
+        synchronized (transcriptLock) {
+            transcript.add(entry);
+            renderedRows += estimateRows(rendered);
+            iterationStartIndex = transcript.size();
+            writeAboveActivity(() -> emit(rendered));
+        }
     }
 
     @Override

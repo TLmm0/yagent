@@ -176,8 +176,21 @@ public final class CompletionGate {
     /** 分句边界，条件词只管到它所在的分句。 */
     private static final String CLAUSE_DELIMITERS = "，,。；;！!？?\n";
 
-    /** 状态清单里的否定项。「测试通过/编译通过」没有否定项，仍然算声称。 */
-    private static final Pattern NEGATIVE_ITEM = Pattern.compile("未|没|失败|不");
+    /**
+     * 状态清单里的否定项。「测试通过/编译通过」没有否定项，仍然算声称。
+     *
+     * <p>「阻塞」是安全阀收尾提示词自己的说法（budget-finalization.md：已完成；已验证；未完成或阻塞；建议下一步）。
+     * 模型转述时常把「未完成」省掉：2026-10-19 第三层评测里讲安全阀的回答写成「已完成/已验证/阻塞/建议下一步」，
+     * 清单里再没有别的否定项，「已验证」又被拦了一次。</p>
+     */
+    private static final Pattern NEGATIVE_ITEM = Pattern.compile("未|没|失败|不|阻塞");
+
+    /**
+     * 具体日期：说法前面带日期，是在讲历史，不是这次运行做的。
+     * 2026-10-19 第三层评测里，讲 /plan 来历的回答写「独立的 Plan-and-Execute……，2026-10-13 已删除」，被当成声称删过文件拦了下来。
+     */
+    private static final Pattern DATED = Pattern.compile(
+            "\\d{4}\\s*-\\s*\\d{1,2}\\s*-\\s*\\d{1,2}|\\d{4}\\s*年\\s*\\d{1,2}\\s*月|\\d{1,2}\\s*月\\s*\\d{1,2}\\s*日");
 
     /** 能产生变更的工具。{@code mcp__*} 不在列内，另行放行（见 {@link #hasOpaqueToolUse}）。 */
     private static final Set<String> MUTATION_TOOLS = Set.of(
@@ -332,15 +345,16 @@ public final class CompletionGate {
     /**
      * 把正文里算作「声称做过」的说法收进 {@code into}（最多 3 个，够定位就行）；有一处算数就返回 true。
      *
-     * <p>引号里的已经在调用前换掉了，这里再跳过两种只是在提到这些词的写法：带否定项的斜杠状态清单，
-     * 和条件分句里的假设。2026-10-12 第三层评测里，讲停滞检测的回答转述收尾提示词
+     * <p>引号里的已经在调用前换掉了，这里再跳过三种只是在提到这些词的写法：带否定项的斜杠状态清单、
+     * 条件分句里的假设、同一分句里前面带具体日期的历史陈述。2026-10-12 第三层评测里，讲停滞检测的回答转述收尾提示词
      * 「必须交代已完成/已验证/未完成/下一步」，就因为其中的「已验证」被拦，完整回答最后被换成了一段答辩。</p>
      */
     private static boolean collectClaims(Pattern pattern, String text, Set<String> into) {
         Matcher matcher = pattern.matcher(text);
         boolean found = false;
         while (matcher.find()) {
-            if (isStatusList(text, matcher.start(), matcher.end()) || isConditional(text, matcher.start())) {
+            if (isStatusList(text, matcher.start(), matcher.end()) || isConditional(text, matcher.start())
+                    || isDated(text, matcher.start())) {
                 continue;
             }
             found = true;
@@ -379,6 +393,11 @@ public final class CompletionGate {
     /** 所在分句里、命中位置之前出现了条件词。 */
     private static boolean isConditional(String text, int matchStart) {
         return CONDITIONAL.matcher(text.substring(clauseStart(text, matchStart), matchStart)).find();
+    }
+
+    /** 所在分句里、命中位置之前出现了具体日期。只看同一分句：前一句带日期，后一句的「我已删除了……」照样算声称。 */
+    private static boolean isDated(String text, int matchStart) {
+        return DATED.matcher(text.substring(clauseStart(text, matchStart), matchStart)).find();
     }
 
     private static int clauseStart(String text, int from) {

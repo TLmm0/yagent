@@ -31,7 +31,7 @@ class AgentPlaygroundTest {
 
     /** 改这里。多个元素 = 多轮对话，共享同一个 Agent 的历史与记忆。 */
     private static final List<String> PROMPTS = List.of(
-            "我叫小王，正在调 PaiCLI 的记忆模块。",
+            "我叫小王，正在调 yagent 的记忆模块。",
             "我刚才说我叫什么？"
     );
 

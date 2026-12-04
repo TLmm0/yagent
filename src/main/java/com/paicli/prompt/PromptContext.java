@@ -11,7 +11,8 @@ public record PromptContext(
         String skillIndex,
         boolean toolsEnabled,
         Map<String, String> variables,
-        String environmentContext
+        String environmentContext,
+        String hookContext
 ) {
     public static Builder builder() {
         return new Builder();
@@ -37,6 +38,7 @@ public record PromptContext(
         private boolean toolsEnabled = true;
         private final Map<String, String> variables = new LinkedHashMap<>();
         private String environmentContext = "";
+        private String hookContext = "";
 
         public Builder approvalMode(String approvalMode) {
             if (approvalMode != null && !approvalMode.isBlank()) {
@@ -71,6 +73,12 @@ public record PromptContext(
             return this;
         }
 
+        /** SessionStart hook 给的上下文，一段对话内不变，见 {@code Agent.sessionHookContext}。 */
+        public Builder hookContext(String hookContext) {
+            this.hookContext = normalize(hookContext);
+            return this;
+        }
+
         public Builder toolsEnabled(boolean toolsEnabled) {
             this.toolsEnabled = toolsEnabled;
             return this;
@@ -85,7 +93,7 @@ public record PromptContext(
 
         public PromptContext build() {
             return new PromptContext(approvalMode, projectMemoryContext, memoryContext, externalContext,
-                    skillIndex, toolsEnabled, Map.copyOf(variables), environmentContext);
+                    skillIndex, toolsEnabled, Map.copyOf(variables), environmentContext, hookContext);
         }
 
         private static String normalize(String value) {

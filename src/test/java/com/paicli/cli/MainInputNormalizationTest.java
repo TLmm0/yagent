@@ -123,18 +123,18 @@ class MainInputNormalizationTest {
     @Test
     void rendersBetterHarnessMarkdownInsteadOfPrintingSourceMarkers() {
         String rendered = BetterHarnessCommand.renderBetterHarnessMarkdown("""
-                # PaiCLI Better Harness 报告
+                # yagent Better Harness 报告
 
                 ## 范围与限制
                 - **会话证据**：仅包含脱敏元数据
                 1. **BH-001**：补充验证记录
                 """, 100);
 
-        assertTrue(rendered.contains("PaiCLI Better Harness 报告"), rendered);
+        assertTrue(rendered.contains("yagent Better Harness 报告"), rendered);
         assertTrue(rendered.contains("范围与限制"), rendered);
         assertTrue(rendered.contains("- 会话证据：仅包含脱敏元数据"), rendered);
         assertTrue(rendered.contains("1. BH-001：补充验证记录"), rendered);
-        assertFalse(rendered.contains("# PaiCLI"), rendered);
+        assertFalse(rendered.contains("# yagent"), rendered);
         assertFalse(rendered.contains("## 范围"), rendered);
         assertFalse(rendered.contains("**"), rendered);
     }
@@ -172,11 +172,11 @@ class MainInputNormalizationTest {
     void submittedPromptIsRenderedBackIntoTranscript() {
         ByteArrayOutputStream sink = new ByteArrayOutputStream();
 
-        TerminalInput.printSubmittedPrompt(new PrintStream(sink, true, StandardCharsets.UTF_8), "  开发者是谁？  ");
+        TerminalInput.printSubmittedPrompt(new PrintStream(sink, true, StandardCharsets.UTF_8), "  项目入口在哪里？  ");
 
         String emitted = sink.toString(StandardCharsets.UTF_8);
         assertTrue(emitted.contains(">"), emitted);
-        assertTrue(emitted.contains("开发者是谁？"), emitted);
+        assertTrue(emitted.contains("项目入口在哪里？"), emitted);
         assertTrue(emitted.endsWith("\n"), emitted);
         assertFalse(emitted.endsWith("\n\n"), emitted);
     }
@@ -278,6 +278,10 @@ class MainInputNormalizationTest {
                 .toList();
 
         assertTrue(commands.contains("/compact"));
+        assertTrue(commands.contains("/openspec"));
+        assertTrue(commands.contains("/superpowers"));
+        assertTrue(commands.contains("/opsx:propose [任务或变更]"));
+        assertTrue(commands.contains("/superpowers:write-plan [任务]"));
         assertTrue(commands.contains("/better-harness"));
         // RAG 检索已下线，这三个命令不应再出现在补全与 palette 里
         assertFalse(commands.contains("/index [路径]"));

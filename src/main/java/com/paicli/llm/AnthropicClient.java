@@ -22,7 +22,7 @@ import java.util.Locale;
 /**
  * Anthropic Claude provider（Messages API）。
  *
- * 这是 PaiCLI 第一个非 OpenAI-compatible 的 provider，所以不继承
+ * 这是 yagent 第一个非 OpenAI-compatible 的 provider，所以不继承
  * {@link AbstractOpenAiCompatibleClient}，而是直接实现 {@link LlmClient}：
  * 请求体、消息角色、工具调用形状、流式事件全都不同，抽象共用只会互相迁就。
  * 消息层的四处结构性差异集中在 {@link AnthropicMessageConverter}。
@@ -34,7 +34,7 @@ import java.util.Locale;
  *   <li>{@code paicli.anthropic.thinking} —— 设为 off 关闭 adaptive thinking</li>
  * </ul>
  *
- * 已知边界：PaiCLI 的 {@code Message.reasoningContent} 只存纯文本摘要，无法还原带签名的
+ * 已知边界：yagent 的 {@code Message.reasoningContent} 只存纯文本摘要，无法还原带签名的
  * thinking block，因此历史回灌时不发送 thinking block（只发文本与 tool_use）。这与
  * DeepSeek/Kimi 必须回灌 {@code reasoning_content} 的规则不同，不要互相套用。
  */
@@ -78,11 +78,11 @@ public class AnthropicClient implements LlmClient {
         if (!converted.system().isBlank()) {
             params.system(converted.system());
         }
-        // 顶层自动缓存：PaiCLI 的 system prompt 大且稳定，命中后按 ~0.1x 计价。
+        // 顶层自动缓存：yagent 的 system prompt 大且稳定，命中后按 ~0.1x 计价。
         params.cacheControl(com.anthropic.models.messages.CacheControlEphemeral.builder().build());
 
         if (thinkingEnabled()) {
-            // display=summarized：PaiCLI 的 inline renderer 要把 reasoning 流式显示给用户，
+            // display=summarized：yagent 的 inline renderer 要把 reasoning 流式显示给用户，
             // 默认的 omitted 会让 thinking 块文本为空，表现为"长时间没有输出"。
             params.thinking(ThinkingConfigAdaptive.builder()
                     .display(ThinkingConfigAdaptive.Display.SUMMARIZED)
@@ -162,7 +162,7 @@ public class AnthropicClient implements LlmClient {
         );
     }
 
-    /** tool_use.input 是 JSON 对象；PaiCLI 的 ToolCall.arguments 是 JSON 字符串，这里要序列化回去。 */
+    /** tool_use.input 是 JSON 对象；yagent 的 ToolCall.arguments 是 JSON 字符串，这里要序列化回去。 */
     private ToolCall toToolCall(ToolUseBlock toolUse) {
         String arguments;
         try {

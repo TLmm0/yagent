@@ -3,11 +3,13 @@ package com.paicli.wechat;
 import com.paicli.agent.Agent;
 import com.paicli.config.PaiCliConfig;
 import com.paicli.history.ConversationLedger;
+import com.paicli.hook.HookRunner;
 import com.paicli.llm.LlmClient;
 import com.paicli.llm.LlmClientFactory;
 import com.paicli.render.Renderer;
 import com.paicli.runtime.CancellationContext;
 import com.paicli.runtime.CancellationToken;
+import com.paicli.skill.SkillRuntime;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -46,8 +48,11 @@ public class WechatAgentSession implements AutoCloseable {
         WechatPolicyConfig policyConfig = WechatPolicyConfig.forWorkspace(workspace);
         WechatToolRegistry registry = new WechatToolRegistry(new WechatPolicyDecider(policyConfig));
         registry.setProjectPath(workspace.toString());
+        // 和交互式同一套 hook 配置（工作区的 .paicli/hooks.json + 用户级）；提示写日志
+        registry.setHooks(HookRunner.load(Path.of(System.getProperty("user.home")), workspace));
         this.renderer = new WechatTerminalRenderer(localRenderer, sender);
         this.agent = new Agent(client, registry);
+        SkillRuntime.load(Path.of(System.getProperty("user.home")), workspace).attachTo(this.agent, registry);
         try {
             this.agent.setConversationLedger(ConversationLedger.openDefault(
                     Path.of(System.getProperty("user.home"))));

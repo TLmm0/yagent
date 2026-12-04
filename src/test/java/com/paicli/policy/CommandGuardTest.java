@@ -118,6 +118,40 @@ class CommandGuardTest {
     }
 
     /**
+     * 按路径起点拦是有意的：/、~、$HOME 开头的路径连子路径一起拦，不只是根目录本身。
+     * 前四条是 2026-10-14 一轮真实会话（模型在找 mvn、手动编译）和评测里被拦的原命令，
+     * find /usr 那条挡的是评测里去数系统 /usr、没去看项目里 usr/ 的错。后三条是模型换用的写法，照常放行。
+     */
+    @Test
+    void subpathsOfDangerousStartsAreBlockedOnPurpose() {
+        assertNotNull(CommandGuard.check("cd /Users/me/IdeaProjects/paicli && CP=~/.m2/repository/com/fasterxml/"
+                + "jackson/core/jackson-core/2.15.4/jackson-core-2.15.4.jar:$(find ~/.m2/repository/com/fasterxml/"
+                + "jackson/core/jackson-annotations -name \"*.jar\" | head -1) && javac -d /tmp/paicli-check -cp \"$CP\" A.java"));
+        assertNotNull(CommandGuard.check("cd /Users/me/IdeaProjects/paicli && M2=~/.m2/repository"
+                + " && rm -rf /tmp/paicli-inc && mkdir -p /tmp/paicli-inc && cp -r target/classes/* /tmp/paicli-inc/"));
+        assertNotNull(CommandGuard.check("find /Applications -maxdepth 6 -name \"mvn\" -path \"*Contents*\" 2>/dev/null"));
+        assertNotNull(CommandGuard.check("find /usr -maxdepth 1 -mindepth 1 -name '.*' ! -name '*u*' | wc -l"));
+
+        assertNull(CommandGuard.check("ls ~/.m2/repository/com/fasterxml/jackson/core/jackson-annotations/"));
+        assertNull(CommandGuard.check("mkdir -p /tmp/paicli-inc && cp -r target/classes/* /tmp/paicli-inc/"));
+        assertNull(CommandGuard.check("find ./usr -maxdepth 1 -name '.*'"));
+    }
+
+    /**
+     * 拒绝原因要照实说拦的范围，并给出下一步。原来写「全盘或用户目录」，拦的却是 /tmp/xxx、~/.m2/…，
+     * 也没说该怎么办：2026-10-14 那一轮模型三次撞上这几条，只能一次次换写法试。
+     */
+    @Test
+    void pathStartReasonsDescribeTheRealScopeAndTheNextStep() {
+        String rm = CommandGuard.check("rm -rf /tmp/paicli-inc");
+        assertTrue(rm.contains("子路径") && rm.contains("相对路径") && !rm.contains("全盘"), rm);
+        String find = CommandGuard.check("find ~/.m2/repository -name '*.jar'");
+        assertTrue(find.contains("子目录") && find.contains("相对路径") && find.contains("ls"), find);
+        String chmod = CommandGuard.check("chmod -R 777 \"$HOME/project\"");
+        assertTrue(chmod.contains("子路径") && chmod.contains("相对路径"), chmod);
+    }
+
+    /**
      * 拒绝对根目录批量改权限。
      */
     @Test

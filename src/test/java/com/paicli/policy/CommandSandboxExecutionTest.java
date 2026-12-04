@@ -29,18 +29,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * 在真实的 sandbox-exec 里跑命令，验证沙箱确实拦住了、该放行的放行了，以及申请沙箱外执行的审批流程。
+ * 在真实的沙箱（macOS 的 sandbox-exec、Linux 的 bwrap）里跑命令，验证沙箱确实拦住了、该放行的放行了，
+ * 以及申请沙箱外执行的审批流程。Linux 特有的部分在 {@link CommandSandboxLinuxExecutionTest}。
  *
- * <p>只在 macOS 上跑。沙箱的临时目录特意只给一个子目录：真实的临时目录整块可写，
- * JUnit 的 @TempDir 又在它下面，那样测不出「写到沙箱外」。</p>
+ * <p>沙箱的临时目录特意只给一个子目录：macOS 上真实的临时目录整块可写，JUnit 的 @TempDir 又在它下面，
+ * 那样测不出「写到沙箱外」。Linux 上沙箱里的 /tmp 是私有的，宿主机 /tmp 下面的东西沙箱里根本看不到，
+ * 所以测试目录改放 /var/tmp。</p>
  */
 class CommandSandboxExecutionTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final boolean LINUX = CommandSandbox.Backend.current() == CommandSandbox.Backend.BUBBLEWRAP;
 
     @TempDir
     Path tempDir;
 
+    private Path base;
     private Path project;
     private Path home;
     private Path outside;
@@ -50,13 +54,14 @@ class CommandSandboxExecutionTest {
     @BeforeEach
     void setUp() throws Exception {
         assumeTrue(CommandSandbox.platformUnavailableReason() == null,
-                "需要 macOS 的 sandbox-exec：" + CommandSandbox.platformUnavailableReason());
+                "需要能用的系统沙箱：" + CommandSandbox.platformUnavailableReason());
+        base = LINUX ? Files.createTempDirectory(Path.of("/var/tmp"), "paicli-sandbox-test-") : tempDir;
         previousAuditDir = System.getProperty("paicli.audit.dir");
-        System.setProperty("paicli.audit.dir", tempDir.resolve("audit").toString());
-        project = Files.createDirectories(tempDir.resolve("project"));
-        home = Files.createDirectories(tempDir.resolve("home"));
-        outside = Files.createDirectories(tempDir.resolve("outside"));
-        Path scratch = Files.createDirectories(tempDir.resolve("tmp"));
+        System.setProperty("paicli.audit.dir", base.resolve("audit").toString());
+        project = Files.createDirectories(base.resolve("project"));
+        home = Files.createDirectories(base.resolve("home"));
+        outside = Files.createDirectories(base.resolve("outside"));
+        Path scratch = Files.createDirectories(base.resolve("tmp"));
         sandbox = CommandSandbox.of(new CommandSandbox.Settings(true, false, List.of(), Set.of()), home, List.of(scratch), null);
     }
 
@@ -67,6 +72,16 @@ class CommandSandboxExecutionTest {
         } else {
             System.setProperty("paicli.audit.dir", previousAuditDir);
         }
+        if (LINUX && base != null) {
+            LinuxBubblewrap.State.deleteTree(base);
+        }
+    }
+
+    /** 沙箱拦下读写时的报错：macOS 一律 Operation not permitted；Linux 写报 Read-only file system，读凭据报 Permission denied。 */
+    private static void assertBlocked(String result) {
+        assertTrue(LINUX
+                ? result.contains("Read-only file system") || result.contains("Permission denied")
+                : result.contains("Operation not permitted"), result);
     }
 
     private <T extends ToolRegistry> T configure(T registry) {
@@ -93,7 +108,7 @@ class CommandSandboxExecutionTest {
 
         assertTrue(Files.exists(project.resolve("inside.txt")), result);
         assertFalse(Files.exists(target), "项目目录之外不能写：" + result);
-        assertTrue(result.contains("Operation not permitted"), result);
+        assertBlocked(result);
         assertTrue(result.contains("[沙箱]") && result.contains("escalate=true"), "要告诉模型是沙箱拦的、可以怎么申请：" + result);
     }
 
@@ -119,7 +134,7 @@ class CommandSandboxExecutionTest {
         String result = configure(new ToolRegistry()).executeTool("execute_command", command("cat '" + key + "'"));
 
         assertFalse(result.contains("PRIVATE KEY MATERIAL"), result);
-        assertTrue(result.contains("Operation not permitted"), result);
+        assertBlocked(result);
     }
 
     /** 本机常开着代理，放行本机端口就等于放行外网，所以本机端口也要拦。 */

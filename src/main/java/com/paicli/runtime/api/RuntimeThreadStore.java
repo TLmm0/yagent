@@ -32,18 +32,34 @@ public class RuntimeThreadStore implements AutoCloseable {
         return Path.of(configured).resolve("runtime.db");
     }
 
-    public synchronized String createThread() {
+    /** workspace 为 null 时，这个 thread 的每一轮都在服务的启动目录里跑（老行为） */
+    public synchronized String createThread(String workspace) {
         String id = "thread_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         try (PreparedStatement ps = connection.prepareStatement("""
-                INSERT INTO runtime_threads (id, created_at) VALUES (?, ?)
+                INSERT INTO runtime_threads (id, created_at, workspace) VALUES (?, ?, ?)
                 """)) {
             ps.setString(1, id);
             ps.setString(2, Instant.now().toString());
+            ps.setString(3, workspace);
             ps.executeUpdate();
-            appendEvent(id, "thread.created", "{\"thread_id\":\"" + id + "\"}");
+            String data = workspace == null
+                    ? "{\"thread_id\":\"" + id + "\"}"
+                    : "{\"thread_id\":\"" + id + "\",\"workspace\":\"" + jsonEscape(workspace) + "\"}";
+            appendEvent(id, "thread.created", data);
             return id;
         } catch (SQLException e) {
             throw new IllegalStateException("创建 runtime thread 失败: " + e.getMessage(), e);
+        }
+    }
+
+    public synchronized String workspace(String threadId) {
+        try (PreparedStatement ps = connection.prepareStatement("SELECT workspace FROM runtime_threads WHERE id = ?")) {
+            ps.setString(1, threadId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString("workspace") : null;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("读取 runtime thread 失败: " + e.getMessage(), e);
         }
     }
 
@@ -120,7 +136,26 @@ public class RuntimeThreadStore implements AutoCloseable {
                     )
                     """);
             stmt.execute("CREATE INDEX IF NOT EXISTS idx_runtime_events_thread ON runtime_events(thread_id, id)");
+            // workspace 列是后加的：老库补上，老 thread 的值为 NULL（在启动目录里跑）
+            if (!hasColumn(stmt, "runtime_threads", "workspace")) {
+                stmt.execute("ALTER TABLE runtime_threads ADD COLUMN workspace TEXT");
+            }
         }
+    }
+
+    private static boolean hasColumn(Statement stmt, String table, String column) throws SQLException {
+        try (ResultSet rs = stmt.executeQuery("PRAGMA table_info(" + table + ")")) {
+            while (rs.next()) {
+                if (column.equalsIgnoreCase(rs.getString("name"))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    private static String jsonEscape(String value) {
+        return value.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
     @Override

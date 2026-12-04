@@ -10,7 +10,7 @@ import org.jline.terminal.TerminalBuilder;
 import java.io.IOException;
 
 /**
- * PaiCLI v16.1.0 - Terminal-First Agent IDE
+ * yagent v16.1.0 - Terminal-First Agent IDE
  * 支持 ReAct（含 /plan 计划模式）、只读探索子 Agent、Memory、HITL、并行工具调用、多模型切换、MCP、CDP 会话复用
  * 第 15 期新增：Skill 系统（三层加载 + load_skill 工具 + SkillContextBuffer 注入）、内置 web-access skill
  * 第 16 期新增：TUI 界面（Lanterna 3）、文件树浏览、代码高亮、对话历史可视化、配置管理面板

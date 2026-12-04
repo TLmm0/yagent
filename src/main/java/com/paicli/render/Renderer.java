@@ -67,6 +67,18 @@ public interface Renderer extends AutoCloseable {
     default void finishAssistantContent() {
     }
 
+    /**
+     * 收起本轮工具调用前的中间过渡输出（如多行分析说明），仅保留单行摘要；最终回复轮不调用。
+     */
+    default void collapseIntermediateOutput() {
+    }
+
+    /**
+     * 追加一个默认折叠的中间过程块（如子 Agent 探索过程），按 Ctrl+O 可展开查看详情。
+     */
+    default void appendCollapsedBlock(String summaryHeader, List<String> detailLines) {
+    }
+
     /** 当前渲染器是否支持通用临时活动面板。 */
     default boolean supportsActivityPanel() {
         return supportsThinkingPanel();

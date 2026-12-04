@@ -48,6 +48,34 @@ class PaiCliCompleterTest {
                 candidates.stream().map(Candidate::displ).toList().toString());
     }
 
+    @Test
+    void workflowRootsAppearOnceAndNamespacedAliasesCompleteOnDemand() {
+        PaiCliCompleter completer = new PaiCliCompleter(List::of);
+        List<Candidate> candidates = new ArrayList<>();
+        completer.complete(null, parsed("/", "/"), candidates);
+        List<String> roots = candidates.stream().map(Candidate::value).toList();
+        assertTrue(roots.containsAll(List.of("/openspec", "/superpowers")));
+        assertTrue(roots.stream().noneMatch(WorkflowCommands::isNamespacedAlias));
+
+        candidates.clear();
+        completer.complete(null, parsed("/openspec pr", "pr"), candidates);
+        assertEquals(List.of("propose "), candidates.stream().map(Candidate::value).toList());
+
+        candidates.clear();
+        completer.complete(null, parsed("/opsx:", "/opsx:"), candidates);
+        assertTrue(candidates.stream().anyMatch(c -> c.value().equals("/opsx:apply ")));
+        assertTrue(candidates.stream().anyMatch(c -> c.value().equals("/opsx:propose ")));
+
+        candidates.clear();
+        completer.complete(null, parsed("/superpowers ", ""), candidates);
+        assertTrue(candidates.stream().anyMatch(c -> c.value().equals("debug ")));
+        assertTrue(candidates.stream().anyMatch(c -> c.value().equals("verify ")));
+
+        candidates.clear();
+        completer.complete(null, parsed("/superpowers:write", "/superpowers:write"), candidates);
+        assertEquals(List.of("/superpowers:write-plan "), candidates.stream().map(Candidate::value).toList());
+    }
+
     /**
      * 补全子命令时不重复已输入的前缀。
      */

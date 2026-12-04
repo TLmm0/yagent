@@ -2,6 +2,8 @@ package com.paicli.cli;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -17,10 +19,11 @@ class ProjectMemoryInitializerTest {
     /**
      * 生成简洁的项目记忆 PAI.md。
      */
-    @Test
-    void generatesConcisePaiCliProjectMemory() throws Exception {
-        Files.writeString(tempDir.resolve("README.md"), "# PaiCLI\n\nJava Agent CLI");
-        Files.writeString(tempDir.resolve("AGENTS.md"), "项目名：PaiCLI\n改命令入口要联动");
+    @ParameterizedTest
+    @ValueSource(strings = {"yagent", "PaiCLI"})
+    void generatesConciseProjectMemoryForCurrentAndLegacyNames(String projectName) throws Exception {
+        Files.writeString(tempDir.resolve("README.md"), "# " + projectName + "\n\nJava Agent CLI");
+        Files.writeString(tempDir.resolve("AGENTS.md"), "项目名：" + projectName + "\n改命令入口要联动");
         Files.writeString(tempDir.resolve("pom.xml"), "<project></project>");
 
         ProjectMemoryInitializer.InitResult result = ProjectMemoryInitializer.initialize(tempDir, false);
@@ -53,7 +56,7 @@ class ProjectMemoryInitializerTest {
      */
     @Test
     void forceOverwritesExistingFile() throws Exception {
-        Files.writeString(tempDir.resolve("README.md"), "# PaiCLI\n");
+        Files.writeString(tempDir.resolve("README.md"), "# yagent\n");
         Files.writeString(tempDir.resolve("PAI.md"), "existing");
 
         ProjectMemoryInitializer.InitResult result = ProjectMemoryInitializer.initialize(tempDir, true);

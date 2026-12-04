@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 覆盖 PaiCLI 消息模型 → Anthropic Messages API 的四处结构性差异。
+ * 覆盖 yagent 消息模型 → Anthropic Messages API 的四处结构性差异。
  * 这些是 OpenAI-compatible 路径上不存在的转换，出错时表现为 400 或"模型悄悄不再并行调用"。
  */
 class AnthropicMessageConverterTest {
@@ -31,12 +31,12 @@ class AnthropicMessageConverterTest {
     @Test
     void extractsSystemMessagesToTopLevelAndJoinsThem() throws IOException {
         AnthropicMessageConverter.Converted converted = AnthropicMessageConverter.convert(List.of(
-                LlmClient.Message.system("你是 PaiCLI。"),
+                LlmClient.Message.system("你是 yagent。"),
                 LlmClient.Message.system("当前项目根是 /tmp/demo。"),
                 LlmClient.Message.user("你好")
         ), true);
 
-        assertEquals("你是 PaiCLI。\n\n当前项目根是 /tmp/demo。", converted.system());
+        assertEquals("你是 yagent。\n\n当前项目根是 /tmp/demo。", converted.system());
         // system 不占 messages 槽位
         assertEquals(1, converted.messages().size());
         assertEquals(MessageParam.Role.USER, converted.messages().get(0).role());

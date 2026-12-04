@@ -3,10 +3,12 @@ package com.paicli.cli;
 import com.paicli.agent.Agent;
 import com.paicli.config.PaiCliConfig;
 import com.paicli.history.ConversationLedger;
+import com.paicli.hook.HookRunner;
 import com.paicli.llm.LlmClient;
 import com.paicli.llm.LlmClientFactory;
 import com.paicli.runtime.api.RuntimeApiServer;
 import com.paicli.runtime.api.RuntimeThreadStore;
+import com.paicli.skill.SkillRuntime;
 import com.paicli.tool.ToolRegistry;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -40,7 +42,7 @@ final class ServeMode {
             RuntimeThreadStore store = new RuntimeThreadStore(RuntimeThreadStore.defaultDbPath());
             RuntimeApiServer server = new RuntimeApiServer(
                     store,
-                    prompt -> runHeadlessTask(prompt, client),
+                    (prompt, workspace) -> runHeadlessTask(prompt, client, workspace),
                     port,
                     RuntimeApiServer.configuredApiKey());
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -79,10 +81,22 @@ final class ServeMode {
         return createHeadlessAgent(llmClient).run(prompt);
     }
 
+    /** Runtime API：每个 thread 有自己的工作目录，项目根限定、命令沙箱、PAI.md、项目记忆都跟着它走 */
+    static String runHeadlessTask(String prompt, LlmClient llmClient, Path workspace) {
+        return createHeadlessAgent(llmClient, workspace).run(prompt);
+    }
+
     static Agent createHeadlessAgent(LlmClient llmClient) {
+        return createHeadlessAgent(llmClient, Path.of(".").toAbsolutePath().normalize());
+    }
+
+    static Agent createHeadlessAgent(LlmClient llmClient, Path workspace) {
         ToolRegistry registry = new ToolRegistry();
-        registry.setProjectPath(Path.of(".").toAbsolutePath().normalize().toString());
+        registry.setProjectPath(workspace.toString());
+        // 和交互式同一套 hook 配置；没有终端，提示写日志
+        registry.setHooks(HookRunner.load(Path.of(System.getProperty("user.home")), workspace));
         Agent agent = new Agent(llmClient, registry);
+        SkillRuntime.load(Path.of(System.getProperty("user.home")), workspace).attachTo(agent, registry);
         try {
             agent.setConversationLedger(ConversationLedger.openDefault(
                     Path.of(System.getProperty("user.home"))));

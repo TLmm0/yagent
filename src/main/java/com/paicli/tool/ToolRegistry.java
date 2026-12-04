@@ -9,6 +9,11 @@ import com.paicli.browser.BrowserCheckResult;
 import com.paicli.browser.BrowserConnector;
 import com.paicli.browser.BrowserGuard;
 import com.paicli.context.ContextProfile;
+import com.paicli.hook.HookConfigLoader;
+import com.paicli.hook.HookEvent;
+import com.paicli.hook.HookPrompts;
+import com.paicli.hook.HookResult;
+import com.paicli.hook.HookRunner;
 import com.paicli.lsp.LspDiagnosticReport;
 import com.paicli.lsp.LspManager;
 import com.paicli.mcp.protocol.McpToolDescriptor;
@@ -117,8 +122,8 @@ public class ToolRegistry {
     // 需要审计的内置工具（与 ApprovalPolicy 的 DANGEROUS_TOOLS 保持一致）；MCP 工具按前缀动态纳入审计。
     private static final Set<String> AUDIT_TOOLS = Set.of(
             "write_file", "edit_file", "execute_command", "create_project", "revert_turn");
-    /** 改文件内容的工具。同一批里出现两个以上时按原顺序逐个执行，见 {@link #executeTools}。 */
-    private static final Set<String> FILE_WRITE_TOOLS = Set.of("write_file", "edit_file");
+    /** 改项目文件的工具。同一批里只要有一个，整批按原顺序逐个执行，见 {@link #executeTools}。 */
+    private static final Set<String> FILE_WRITE_TOOLS = Set.of("write_file", "edit_file", "create_project", "revert_turn");
     /** edit_file 成功后回显改动处及前后几行，模型不用再读一遍就能核对缩进和上下文衔接。 */
     private static final int EDIT_SNIPPET_CONTEXT_LINES = 3;
     private static final int EDIT_SNIPPET_MAX_LINES = 30;
@@ -171,6 +176,11 @@ public class ToolRegistry {
     private volatile String currentModel = "";
     private volatile SubAgentSpawner subAgentSpawner;
     private volatile MemoryRecaller memoryRecaller;
+    /**
+     * 用户配置的 hook。放在 registry 上而不是 Agent 上：主 Agent、子 Agent、微信、Runtime API 共用同一个执行底座，
+     * PreToolUse / PostToolUse 在 {@link #runInvocation} 里包一层，哪条路径调工具都绕不开。默认什么都不做。
+     */
+    private volatile HookRunner hooks = HookRunner.disabled();
 
     /** spawn_agent 只在派生器注入后才注册，工具名同时是子 Agent 白名单里必须排除的项。 */
     public static final String SPAWN_AGENT_TOOL = "spawn_agent";
@@ -256,6 +266,15 @@ public class ToolRegistry {
      */
     public String getProjectPath() {
         return projectPath;
+    }
+
+    /** 入口在构造 Agent 之前调用；之后 Agent / 子 Agent 经 {@link #hooks()} 拿到同一个实例。 */
+    public void setHooks(HookRunner hooks) {
+        this.hooks = hooks == null ? HookRunner.disabled() : hooks;
+    }
+
+    public HookRunner hooks() {
+        return hooks;
     }
 
     public void setContextProfile(ContextProfile contextProfile) {
@@ -480,6 +499,7 @@ public class ToolRegistry {
                     String content = args.get("content") == null ? "" : args.get("content");
                     checkWriteSize(content);
                     Path safe = pathGuard.resolveSafe(path);
+                    rejectHookConfigWrite(safe);
                     String before = null;
                     try {
                         if (Files.exists(safe) && Files.isRegularFile(safe)) {
@@ -678,6 +698,7 @@ public class ToolRegistry {
             return "修改文件失败: old_string 和 new_string 相同，没有任何改动";
         }
         Path safe = pathGuard.resolveSafe(path);
+        rejectHookConfigWrite(safe);
         if (!Files.isRegularFile(safe)) {
             return "修改文件失败: " + path + " 不存在或不是普通文件；新建文件请用 write_file";
         }
@@ -1158,7 +1179,8 @@ public class ToolRegistry {
     private void registerMemoryTools() {
         tools.put("save_memory", new Tool(
                 "save_memory",
-                "当且仅当用户明确说“记一下”“记住”“以后记得”或要求保存长期偏好/稳定事实时调用，把精炼事实写入长期记忆。"
+                "你判断信息具有跨会话复用价值时，可以主动调用，把精炼的稳定事实或长期偏好写入长期记忆，"
+                        + "无需用户明确说“保存”“记住”，也不必为保存本身额外询问确认；用户明确要求保存时也应调用。"
                         + "写入前先判断它属于哪一类（type），不属于任何一类就不要存。"
                         + "不要保存仓库本身已经记录的东西——代码结构、过往修复、git 历史、PAI.md 里已有的规则；"
                         + "用户要求保存这类内容时，先问清楚哪一点是不显然的，只存那一点。"
@@ -1448,8 +1470,28 @@ public class ToolRegistry {
      */
     private ToolExecutionResult runInvocation(ToolInvocation invocation, Consumer<ToolExecutionResult> onFinished) {
         long startedAt = System.nanoTime();
-        ToolOutput output = executeToolOutput(invocation.name(), invocation.argumentsJson());
-        ToolExecutionResult result = ToolExecutionResult.completed(invocation, output, elapsedMillis(startedAt));
+        // hook 包在审批外面：PreToolUse 先跑，拦下的调用不弹审批框；子类（HITL / 微信）的审批和策略检查
+        // 都在 executeToolOutput 里，hook 只能多拦，不能替用户放行。
+        HookRunner hookRunner = hooks;
+        HookResult pre = CancellationContext.isCancelled()
+                ? HookResult.NONE
+                : hookRunner.preToolUse(invocation.name(), invocation.id(), invocation.argumentsJson());
+        ToolOutput output;
+        String hookNote = "";
+        if (pre.blocked()) {
+            output = hookDenied(hookRunner, invocation, pre.reason(), startedAt);
+        } else {
+            output = executeToolOutput(invocation.name(), invocation.argumentsJson());
+            hookNote = HookPrompts.toolNote(HookEvent.PRE_TOOL_USE, pre.context());
+            // 和 Claude Code 一样只在成功后触发：被拒绝、被跳过、执行失败的调用没有「执行后」可言
+            if (output != null && output.successful() && !CancellationContext.isCancelled()) {
+                HookResult post = hookRunner.postToolUse(invocation.name(), invocation.id(),
+                        invocation.argumentsJson(), output.text(), true);
+                hookNote = joinHookNotes(hookNote, postToolUseNote(post));
+            }
+        }
+        ToolExecutionResult result = ToolExecutionResult.completed(invocation, output, elapsedMillis(startedAt))
+                .withHookNote(hookNote);
         log.info("Tool finished: {} elapsedMs={} successful={}",
                 invocation.name(), result.elapsedMillis(), result.successful());
         if (onFinished != null) {
@@ -1460,6 +1502,79 @@ public class ToolRegistry {
             }
         }
         return result;
+    }
+
+    /** PreToolUse 拦下：工具不执行，原因作为失败结果回给模型；危险工具和策略拒绝一样记审计。 */
+    private ToolOutput hookDenied(HookRunner hookRunner, ToolInvocation invocation, String reason, long startNanos) {
+        String name = invocation.name();
+        if (shouldAudit(name)) {
+            auditLog.record(AuditLog.AuditEntry.denyByHook(
+                    name, invocation.argumentsJson(), reason, elapsedMillis(startNanos)));
+        }
+        log.info("PreToolUse hook 拦下工具调用: tool={}, reason={}", name, reason);
+        hookRunner.notifyUser("🪝 PreToolUse hook 拦下了 " + name + "：" + firstLineOf(reason));
+        return ToolOutput.failure("🪝 PreToolUse hook 拒绝执行 " + name + "：" + reason);
+    }
+
+    /** PostToolUse 的 block 是反馈不是拦截：工具已经执行完了，原因和补充上下文一起交给模型。 */
+    private static String postToolUseNote(HookResult post) {
+        if (post.blocked()) {
+            String feedback = post.hasContext() ? post.reason() + "\n\n" + post.context() : post.reason();
+            return HookPrompts.toolNote(HookEvent.POST_TOOL_USE, feedback);
+        }
+        return HookPrompts.toolNote(HookEvent.POST_TOOL_USE, post.context());
+    }
+
+    private static String joinHookNotes(String first, String second) {
+        if (first == null || first.isBlank()) {
+            return second == null ? "" : second;
+        }
+        if (second == null || second.isBlank()) {
+            return first;
+        }
+        return first + "\n\n" + second;
+    }
+
+    private static String firstLineOf(String text) {
+        String value = text == null ? "" : text.strip();
+        int newline = value.indexOf('\n');
+        String line = newline < 0 ? value : value.substring(0, newline);
+        return line.length() <= 200 ? line : line.substring(0, 199) + "…";
+    }
+
+    /**
+     * 模型不能写 hook 配置：里面的命令会在下次启动时以用户身份、在沙箱外自动执行。
+     * 沙箱里的命令本来就写不了 {@code .paicli}，这里把 write_file / edit_file 也堵上，所有入口都生效。
+     * 比较时不分大小写并核对是否同一个文件：macOS 默认文件系统不区分大小写，{@code .PAICLI/Hooks.json} 也是它。
+     * 目标路径来自 {@link PathGuard#resolveSafe}，是解析过符号链接的真实路径（macOS 上 /var 是 /private/var），
+     * 所以配置文件的位置也要用它解析一遍再比，只按字面拼出来的路径对不上。
+     */
+    private void rejectHookConfigWrite(Path target) {
+        if (target == null) {
+            return;
+        }
+        Path candidate = target.toAbsolutePath().normalize();
+        List<Path> hookConfigs = new ArrayList<>(2);
+        hookConfigs.add(HookConfigLoader.projectConfigPath(Path.of(projectPath)));
+        try {
+            hookConfigs.add(pathGuard.resolveSafe(".paicli/" + HookConfigLoader.FILE_NAME));
+        } catch (PolicyException ignored) {
+            // .paicli 指向项目外时，写它本来就会被 PathGuard 当越界拦下
+        }
+        for (Path hookConfig : hookConfigs) {
+            if (candidate.toString().equalsIgnoreCase(hookConfig.toString()) || sameExistingFile(candidate, hookConfig)) {
+                throw new PolicyException("hook 配置（.paicli/hooks.json）里的命令会在下次启动时自动执行，"
+                        + "只能由用户手动修改，模型不能写入。需要改 hook 时，把要写的内容告诉用户");
+            }
+        }
+    }
+
+    private static boolean sameExistingFile(Path a, Path b) {
+        try {
+            return Files.exists(a) && Files.exists(b) && Files.isSameFile(a, b);
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     private String searchPrimeToolName() {
@@ -1951,9 +2066,9 @@ public class ToolRegistry {
                 case "execute_command" -> checkCommandPolicy(args.get("command"));
                 case "write_file" -> {
                     checkWriteSize(args.get("content"));
-                    pathGuard.resolveSafe(args.get("path"));
+                    rejectHookConfigWrite(pathGuard.resolveSafe(args.get("path")));
                 }
-                case "edit_file" -> pathGuard.resolveSafe(args.get("path"));
+                case "edit_file" -> rejectHookConfigWrite(pathGuard.resolveSafe(args.get("path")));
                 case "create_project" -> pathGuard.resolveSafe(args.get("name"));
                 default -> {
                 }
@@ -2038,12 +2153,12 @@ public class ToolRegistry {
         if (invocations.size() == 1) {
             return List.of(runInvocation(invocations.get(0), onFinished));
         }
-        // 两种情况按原顺序逐个执行：浏览器工具共用同一个页面状态；同一批里有两个以上写文件调用时，
-        // 它们可能改的是同一个文件（模型常在一轮里对同一文件发多个 edit_file），并行时都基于旧内容修改，
-        // 后写的覆盖先写的，两次却都报成功。
+        // 两种情况按原顺序逐个执行：浏览器工具共用同一个页面状态；批次里只要有写文件调用，
+        // 其他调用就可能读到写之前的内容——两个 edit_file 改同一文件时都基于旧内容、后写的覆盖先写的，
+        // edit_file 和 mvn test 并行时测试跑的是旧代码。按协议这类调用不该同批发出，但模型不总守规矩。
         if (invocations.stream().anyMatch(invocation ->
-                TurnToolPolicy.isBrowserToolName(invocation.name()))
-                || invocations.stream().filter(invocation -> FILE_WRITE_TOOLS.contains(invocation.name())).count() > 1) {
+                TurnToolPolicy.isBrowserToolName(invocation.name())
+                        || FILE_WRITE_TOOLS.contains(invocation.name()))) {
             List<ToolExecutionResult> results = new ArrayList<>(invocations.size());
             for (ToolInvocation invocation : invocations) {
                 if (CancellationContext.isCancelled()) {
@@ -2155,12 +2270,18 @@ public class ToolRegistry {
         });
 
         Process process = null;
+        CommandSandbox.Launch pendingLaunch = null;
         try {
-            ProcessBuilder pb = new ProcessBuilder(commandSandbox.command(normalized, Path.of(projectPath), sandboxed));
+            CommandSandbox.Launch launch = commandSandbox.launch(normalized, Path.of(projectPath), sandboxed);
+            pendingLaunch = launch;
+            ProcessBuilder pb = new ProcessBuilder(launch.argv());
             pb.directory(new File(projectPath));
             pb.redirectErrorStream(true);
             commandSandbox.prepareEnvironment(pb.environment(), sandboxed);
             process = pb.start();
+            // Linux 沙箱的占位要等沙箱里的进程全部退出再交还：正常结束、超时强杀、用户取消都走这里
+            process.onExit().whenComplete((exited, error) -> launch.close());
+            pendingLaunch = null;
 
             Process runningProcess = process;
             Future<String> outputFuture = outputReaderExecutor.submit(() -> readProcessOutput(runningProcess));
@@ -2168,10 +2289,14 @@ public class ToolRegistry {
             boolean finished = process.waitFor(commandTimeoutSeconds, TimeUnit.SECONDS);
             if (!finished) {
                 process.destroyForcibly();
-                process.waitFor(2, TimeUnit.SECONDS);
+                if (process.waitFor(2, TimeUnit.SECONDS)) {
+                    launch.close();
+                }
                 outputFuture.cancel(true);
                 return "命令执行超时（" + commandTimeoutSeconds + "秒），已强制终止";
             }
+            // onExit 的回调是异步的；这里同步交还一次，下一条命令开始前占位已经清掉（close 只生效一次）
+            launch.close();
 
             String output = getCommandOutput(outputFuture);
             int exitCode = process.exitValue();
@@ -2195,6 +2320,10 @@ public class ToolRegistry {
             }
             return "执行命令失败: " + e.getMessage();
         } finally {
+            if (pendingLaunch != null) {
+                // 进程没启动起来：没有 onExit 可等，直接交还
+                pendingLaunch.close();
+            }
             outputReaderExecutor.shutdownNow();
         }
     }
@@ -2274,15 +2403,49 @@ public class ToolRegistry {
 
     public record ToolInvocation(String id, String name, String argumentsJson) {}
 
+    /**
+     * @param hookNote PreToolUse / PostToolUse hook 给模型的补充，已套好说明。和 {@code result} 分开放：
+     *                 Agent 把它拼在 {@code <untrusted_content>} 包裹之外——这是用户自己脚本的输出，
+     *                 拼进工具结果里会被当成外部内容忽略。
+     */
     public record ToolExecutionResult(String id, String name, String argumentsJson,
                                       String result, long elapsedMillis, boolean timedOut,
                                       List<com.paicli.llm.LlmClient.ContentPart> imageParts,
                                       boolean successful,
-                                      List<String> discoveredUrls) {
+                                      List<String> discoveredUrls,
+                                      String hookNote) {
         public ToolExecutionResult {
             imageParts = imageParts == null ? List.of() : List.copyOf(imageParts);
             discoveredUrls = discoveredUrls == null ? List.of() : List.copyOf(discoveredUrls);
             successful = successful && !timedOut;
+            hookNote = hookNote == null ? "" : hookNote;
+        }
+
+        public ToolExecutionResult(String id, String name, String argumentsJson,
+                                   String result, long elapsedMillis, boolean timedOut,
+                                   List<com.paicli.llm.LlmClient.ContentPart> imageParts,
+                                   boolean successful,
+                                   List<String> discoveredUrls) {
+            this(id, name, argumentsJson, result, elapsedMillis, timedOut, imageParts, successful,
+                    discoveredUrls, "");
+        }
+
+        public ToolExecutionResult withHookNote(String note) {
+            if (note == null || note.isBlank()) {
+                return this;
+            }
+            return new ToolExecutionResult(id, name, argumentsJson, result, elapsedMillis, timedOut,
+                    imageParts, successful, discoveredUrls, note);
+        }
+
+        public boolean hasHookNote() {
+            return !hookNote.isBlank();
+        }
+
+        /** 写进对话历史的工具消息正文：外部内容照常包进 untrusted 标签，hook 的补充拼在标签外面。 */
+        public String historyContent() {
+            String content = UntrustedContent.forHistory(name, result);
+            return hasHookNote() ? content + "\n\n" + hookNote : content;
         }
 
         /** Backward-compatible constructor for existing registries and tests. */

@@ -1,6 +1,6 @@
 # 提示词目录
 
-PaiCLI 的模型指令模板统一在这里维护。原来散落在 Java 中的摘要、收尾检查、计划衔接、Harness、评测裁判和上下文注入指令也已移入本目录。Java 负责选择模板、填入运行数据和执行策略检查。
+yagent 的模型指令模板统一在这里维护。原来散落在 Java 中的摘要、收尾检查、计划衔接、Harness、评测裁判和上下文注入指令也已移入本目录。Java 负责选择模板、填入运行数据和执行策略检查。
 
 ## 按用途查找
 
@@ -21,6 +21,7 @@ PaiCLI 的模型指令模板统一在这里维护。原来散落在 Java 中的�
 | 停滞提醒、预算用尽后收尾、取消后的历史标记 | [agent/](agent/) |
 | 空回复、正文伪造工具调用、未验证声称、交付自检 | [agent/completion/](agent/completion/) |
 | 图片、LSP 诊断、已加载 Skill、记忆索引、记忆变化通知的注入说明 | [injections/](injections/) |
+| 用户配置的 hook 输出交给模型时套的说明（SessionStart / UserPromptSubmit / 工具前后 / Stop 要求继续） | [hooks/](hooks/) |
 | `/better-harness` 专家审查、三路问题与 Lead 汇总 | [harness/](harness/) |
 | 评分裁判、两两比较裁判 | [eval/rubric-judge.md](eval/rubric-judge.md)、[eval/pairwise-judge.md](eval/pairwise-judge.md) |
 | 摘要事实核对、代码搜索评测的模型指令 | [eval/summary-fact-checker.md](eval/summary-fact-checker.md)、[eval/code-search.md](eval/code-search.md)（仅评测使用） |
@@ -38,7 +39,7 @@ PaiCLI 的模型指令模板统一在这里维护。原来散落在 Java 中的�
 
 把文件按相同相对路径放到 `~/.paicli/prompts/`（用户级）或 `<项目>/.paicli/prompts/`（项目级）。例如 `.paicli/prompts/modes/agent.md`。优先级是 **项目级 > 用户级 > jar 内置**；重启会话即可使用，无需重新打包。覆盖 `base.md` 时必须保留 `## Language`。
 
-`agent/`、`plan/`、`memory/`、`injections/`、`harness/`、`eval/` 是原来写在 Java 中的内部指令，保留原来的内置加载行为，**不读取用户/项目覆盖**。修改这些文件需要重新打包；此次整理没有扩大覆盖权限或改变审批策略。
+`agent/`、`plan/`、`memory/`、`injections/`、`hooks/`、`harness/`、`eval/` 是原来写在 Java 中的内部指令，保留原来的内置加载行为，**不读取用户/项目覆盖**。修改这些文件需要重新打包；此次整理没有扩大覆盖权限或改变审批策略。
 
 ## 模板变量
 
@@ -57,6 +58,10 @@ PaiCLI 的模型指令模板统一在这里维护。原来散落在 Java 中的�
 | `agent/completion/unverified-claim.md` | `phrases`、`missing`、`invoked` |
 | `injections/loaded-skills.md` / `memory-index.md` / `memory-update.md` | `skills` / `expandMarker` / `expandMarker` |
 | `injections/tool-image.md` | `tool` |
+| `injections/workflow-command.md` | `skill`、`action`、`description`、`references`、`request` |
+| `hooks/session-context.md` / `prompt-context.md` | `content` |
+| `hooks/tool-note.md` | `event`、`content` |
+| `hooks/stop-continue.md` | `reason` |
 | `harness/specialist-system.md` / `lead-system.md` | `skillGuidance` |
 | `harness/specialist-user.md` | `depth`、`lane`、`question`、`evidence` |
 
@@ -68,7 +73,7 @@ PaiCLI 的模型指令模板统一在这里维护。原来散落在 Java 中的�
 
 下列内容有独立的格式或加载约定，在这里统一提供导航：
 
-- [项目记忆 PAI.md](../../../../PAI.md)：每个项目根目录加载；`/init` 根据项目事实生成。个人长期记忆由 `/save` 和 `/memory` 管理。
+- [项目记忆 PAI.md](../../../../PAI.md)：每个项目根目录加载；`/init` 根据项目事实生成。模型可主动调用 `save_memory` 保存跨会话有用的稳定信息，无需用户明确要求；`/save` 可手动保存，`/memory` 用于管理。
 - [内置 Skills](../skills/)：每个技能仍以 `SKILL.md` 和附带文件组成独立包，用户/项目技能分别在 `~/.paicli/skills/`、`.paicli/skills/`。
 - [工具定义 ToolRegistry.java](../../java/com/paicli/tool/ToolRegistry.java)：工具描述与 JSON Schema 参数协议保持在一起；MCP 工具说明及 server instructions 由外部服务提供。
 - [PromptAssembler.java](../../java/com/paicli/prompt/PromptAssembler.java)：决定 system prompt 组装顺序；日期、工作目录、Git 快照、记忆条目等动态数据仍由代码生成。

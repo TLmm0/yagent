@@ -2,7 +2,7 @@
   "schema_version": 2,
   "diagram_type": "workflow",
   "meta": {
-    "title": "PaiCLI 一次工具调用",
+    "title": "yagent 一次工具调用",
     "locale": "zh-CN",
     "quality_profile": "showcase",
     "views": [

@@ -20,7 +20,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * PaiCLI 统一消息模型（{@link LlmClient.Message}）→ Anthropic Messages API 的转换层。
+ * yagent 统一消息模型（{@link LlmClient.Message}）→ Anthropic Messages API 的转换层。
  *
  * Anthropic 不是 OpenAI-compatible，四处结构性差异都在这里收敛：
  *
@@ -29,7 +29,7 @@ import java.util.Map;
  *    JSON **字符串** 变成已解析的 **对象**。
  * 3. role="tool" 的工具结果没有对应角色，要变成 **user** 消息里的 tool_result block。
  * 4. 消息角色必须 user/assistant 交替，所以转换后要合并相邻同角色消息 ——
- *    这条对 PaiCLI 尤其关键：ToolRegistry 默认 4 并发，一轮会产生多条 role="tool"
+ *    这条对 yagent 尤其关键：ToolRegistry 默认 4 并发，一轮会产生多条 role="tool"
  *    消息，**必须合并进同一条 user 消息**。拆成多条不会报错，但会让模型逐渐放弃并行调用。
  *
  * 图片块形状也不同：OpenAI 用 image_url，Anthropic 用 source.type=base64/url。
@@ -86,7 +86,7 @@ final class AnthropicMessageConverter {
     }
 
     /**
-     * PaiCLI 的 Tool（name + description + JsonNode parameters）→ Anthropic Tool。
+     * yagent 的 Tool（name + description + JsonNode parameters）→ Anthropic Tool。
      * OpenAI 那边要包一层 {"type":"function","function":{...,"parameters":...}}，
      * Anthropic 是平铺的 {name, description, input_schema}。
      */

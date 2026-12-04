@@ -28,16 +28,12 @@ class BottomStatusBarTest {
         StatusInfo info = StatusInfo.tokens("glm-5.1", 200_000L, 1200L, 1000L, 234L, 100L, "¥0.0123",
                 true, 1500L, "running");
         String line = BottomStatusBar.formatFooterLine(info, 200);
-        assertTrue(line.contains("Auto Model"), line);
         assertTrue(line.contains("running"), line);
         assertTrue(line.contains("glm-5.1"), line);
         assertTrue(line.contains("ctx"), line);
         assertTrue(line.contains("1%"), line);
         assertTrue(line.contains("1.2k/200.0k"), line);
-        assertTrue(line.contains("in 1.0k out 234"), line);
-        assertTrue(line.contains("cache 100"), line);
-        assertTrue(line.contains("¥0.0123"), line);
-        assertTrue(line.contains("1.5s"), line);
+        assertTrue(line.contains("(in 1.0k out 234 cache 100 | ¥0.0123 | 1.5s)"), line);
     }
 
     /**
@@ -106,7 +102,28 @@ class BottomStatusBarTest {
     void footerLineFitsColumnWidth() {
         String line = BottomStatusBar.formatFooterLine(StatusInfo.idle("glm-5.1", 200_000L, false), 40);
         assertTrue(line.length() == 40, "footer should fill requested width: " + line.length());
-        assertTrue(line.contains("Auto Model"), line);
+        assertTrue(line.contains("glm-5.1"), line);
+        String fallback = BottomStatusBar.formatFooterLine(StatusInfo.idle("", 200_000L, false), 40);
+        assertTrue(fallback.contains("Auto Model"), fallback);
+    }
+
+    /**
+     * 基础用量信息以括号分组，窄屏时整组自动折到下一行且底部不常驻显示工作目录。
+     */
+    @Test
+    void statusLinesWrapParenthesizedMetricsToNextLineWhenNarrow() {
+        StatusInfo info = StatusInfo.tokens("deepseek-v4-flash", 1_000_000L, 62_100L, 25_000L,
+                26L, 3_200L, "¥0.0453", false, 1_400L, "idle");
+        var wide = BottomStatusBar.formatStatusLines(info, 140);
+        assertEquals(2, wide.size());
+        assertTrue(wide.get(1).toString().contains("(in 25.0k out 26 cache 3.2k | ¥0.0453 | 1.4s)"), wide.get(1).toString());
+        assertFalse(wide.get(1).toString().contains("IdeaProjects"), wide.get(1).toString());
+
+        var narrow = BottomStatusBar.formatStatusLines(info, 75);
+        assertEquals(3, narrow.size());
+        assertFalse(narrow.get(1).toString().contains("(in "), narrow.get(1).toString());
+        assertTrue(narrow.get(2).toString().trim().startsWith("(in 25.0k out 26 cache 3.2k | ¥0.0453 | 1.4s)"),
+                narrow.get(2).toString());
     }
 
     /**

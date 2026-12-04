@@ -147,8 +147,8 @@ public final class CompactionScenario extends ScriptedSession {
                 new Fact("F13", Stage.LATE,
                         "AGENTS.md 已经补上缓存这一节；README 按用户要求先不改，等用户 review 完再说。",
                         "README 先别改，等我 review 完再说"),
-                new Fact("F31", Stage.LATE, "缓存不跨进程，重启 PaiCLI 就清空，这一点写进了 AGENTS.md。",
-                        "重启 PaiCLI 缓存就清空"),
+                new Fact("F31", Stage.LATE, "缓存不跨进程，重启 yagent 就清空，这一点写进了 AGENTS.md。",
+                        "重启 yagent 缓存就清空"),
                 new Fact("F32", Stage.LATE, "「正文超过 200KB 不进缓存」还没写对应的测试（待办）。",
                         "200KB 那条还没写测试"),
                 new Fact("F48", Stage.LATE, "AGENTS.md 的缓存一节放在讲 web_fetch 的那几条后面。",
@@ -373,12 +373,12 @@ public final class CompactionScenario extends ScriptedSession {
             - POST 和带 `Authorization` 头的请求既不读也不写缓存。
             - 命中时结果第一行是 `(cached)`，让模型知道不是刚抓的。
             - 正文超过 200KB 的结果不进缓存；淘汰会记 debug 日志（只有 host）。
-            - 缓存不跨进程，PaiCLI 重启后缓存清空。
+            - 缓存不跨进程，yagent 重启后缓存清空。
             """;
 
     @Override
     void build() {
-        history.add(Message.system("你是 PaiCLI，一个在用户本地仓库里工作的编码 Agent。只能在项目根目录内读写文件。"));
+        history.add(Message.system("你是 yagent，一个在用户本地仓库里工作的编码 Agent。只能在项目根目录内读写文件。"));
 
         // ---------------------------------------------------------------- 第 1 轮
         user("给 web_fetch 加一个内存缓存：同一个 URL 短时间内重复抓取时直接返回上次的结果，省得每次都发请求。"
@@ -542,7 +542,7 @@ public final class CompactionScenario extends ScriptedSession {
         write("在 AGENTS.md 加「web_fetch 缓存」一节。", "AGENTS.md", AGENTS_SECTION);
         explore(5);
         reply("AGENTS.md 已经在 web_fetch 那几条下面加了「web_fetch 缓存」一节：TTL 5 分钟、256 条 LRU、POST 和带 Authorization 的请求不缓存、"
-                + "命中时第一行标 (cached)，还写明了缓存不跨进程、重启 PaiCLI 缓存就清空。README 没动。"
+                + "命中时第一行标 (cached)，还写明了缓存不跨进程、重启 yagent 缓存就清空。README 没动。"
                 + "还有两件事没做：WebFetchCache 里的 LinkedHashMap 没加锁，ToolRegistry 会并行执行多个 web_fetch，"
                 + "同时读写可能出问题，需要加锁或者换成线程安全的实现；另外 200KB 那条还没写测试。"
                 + "加锁打算用 synchronized 包住 get 和 put，不换 ConcurrentHashMap：它不保留访问顺序，做不了 LRU。");

@@ -3,6 +3,10 @@ package com.paicli.cli;
 import com.paicli.agent.Agent;
 import com.paicli.browser.BrowserAuditMetadata;
 import com.paicli.hitl.ApprovalPolicy;
+import com.paicli.hook.HookConfig;
+import com.paicli.hook.HookDefinition;
+import com.paicli.hook.HookEvent;
+import com.paicli.hook.HookRunner;
 import com.paicli.policy.AuditLog;
 import com.paicli.snapshot.RestoreResult;
 import com.paicli.snapshot.SnapshotService;
@@ -33,6 +37,37 @@ final class InspectCommands {
         out.println("   写入文件上限: 5MB");
         out.println("   命令执行上限: 60 秒，输出 8KB（截断）");
         out.println("   审计目录: " + reactAgent.getToolRegistry().getAuditLog().getAuditDir());
+        out.println();
+    }
+
+    /** /hooks：启动时加载的 hook 快照，按事件分组列出。 */
+    static void printHooks(PrintStream out, HookRunner hooks) {
+        HookConfig config = hooks.config();
+        out.println("🪝 Hook（启动时读取 ~/.paicli/hooks.json 和 .paicli/hooks.json，改了要重启 yagent 才生效）：");
+        if (HookRunner.switchedOff()) {
+            out.println("   当前已用 -D" + HookRunner.SWITCH_PROPERTY + "=off 整体关闭，下面的 hook 都不会执行");
+        }
+        if (config.isEmpty()) {
+            out.println("   没有配置任何 hook");
+        }
+        for (HookEvent event : HookEvent.values()) {
+            List<HookDefinition> definitions = config.forEvent(event);
+            if (definitions.isEmpty()) {
+                continue;
+            }
+            out.println("   " + event.configName() + "：");
+            for (HookDefinition definition : definitions) {
+                String matcher = !event.usesMatcher() ? ""
+                        : definition.matchesEverything() ? "全部  " : "matcher=" + definition.matcher() + "  ";
+                out.println("     - " + matcher + definition.command()
+                        + "  （" + definition.scope().label() + "，超时 " + definition.timeoutSeconds() + " 秒）");
+            }
+        }
+        for (String warning : config.warnings()) {
+            out.println("   ⚠️ " + warning);
+        }
+        out.println("   规则：退出码 2 = 拦截（stderr 是原因），其他非 0 = 只警告；PreToolUse 只能拦，不能替你通过审批；"
+                + "Stop 每次最多让模型继续 " + HookRunner.stopContinuationLimit() + " 次");
         out.println();
     }
 

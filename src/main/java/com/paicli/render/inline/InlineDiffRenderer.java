@@ -2,8 +2,11 @@ package com.paicli.render.inline;
 
 import com.paicli.util.AnsiStyle;
 
+import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -23,11 +26,64 @@ import java.util.Objects;
  */
 public final class InlineDiffRenderer {
 
-    private static final String GREEN = "[32m";
-    private static final String RED = "[31m";
-    private static final String CYAN = "[36m";
-    private static final String RESET = "[0m";
+    private static final String GREEN = "\u001B[32m";
+    private static final String RED = "\u001B[31m";
+    private static final String CYAN = "\u001B[36m";
+    private static final String RESET = "\u001B[0m";
     private static final int CONTEXT_LINES = 2;
+
+    public record DiffSummary(String collapsedHeader, List<String> expandedLines, boolean changed) {
+    }
+
+    /**
+     * 生成可折叠的 diff 摘要与展开行列表，默认在主屏只占一行摘要，按 Ctrl+O 展开完整彩色 diff。
+     */
+    public static DiffSummary summarize(String filePath, String before, String after) {
+        String displayPath = filePath == null || filePath.isBlank() ? "(unnamed)" : filePath;
+        if (before == null && after == null) {
+            return new DiffSummary(AnsiStyle.subtle("⏵ 📝 " + displayPath + " (空 diff)"), List.of(), false);
+        }
+        if (Objects.equals(before, after)) {
+            return new DiffSummary(AnsiStyle.subtle("⏵ 📝 " + displayPath + " (内容未变)"), List.of(), false);
+        }
+
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        PrintStream capture = new PrintStream(buffer, true, StandardCharsets.UTF_8);
+        new InlineDiffRenderer(capture).render(displayPath, before, after);
+        List<String> expandedLines = Arrays.stream(buffer.toString(StandardCharsets.UTF_8).split("\\R"))
+                .filter(line -> !line.isEmpty())
+                .toList();
+
+        String summary;
+        if (before == null) {
+            int added = countNonEmptyLines(after);
+            summary = "📝 新建 " + displayPath + " (+" + added + " 行)";
+        } else if (after == null) {
+            int removed = countNonEmptyLines(before);
+            summary = "📝 删除 " + displayPath + " (-" + removed + " 行)";
+        } else {
+            String[] beforeLines = before.split("\n", -1);
+            String[] afterLines = after.split("\n", -1);
+            List<DiffOp> ops = computeDiff(beforeLines, afterLines);
+            long added = ops.stream().filter(op -> op.type == OpType.ADD).count();
+            long removed = ops.stream().filter(op -> op.type == OpType.DELETE).count();
+            summary = "📝 修改 " + displayPath + " (+" + added + " / -" + removed + " 行)";
+        }
+        String header = AnsiStyle.subtle("⏵ " + summary + " (ctrl+o to expand)");
+        return new DiffSummary(header, expandedLines, true);
+    }
+
+    private static int countNonEmptyLines(String content) {
+        if (content == null || content.isEmpty()) {
+            return 0;
+        }
+        String[] lines = content.split("\n", -1);
+        int count = lines.length;
+        if (count > 0 && lines[count - 1].isEmpty()) {
+            count--;
+        }
+        return Math.max(1, count);
+    }
 
     private final PrintStream out;
 

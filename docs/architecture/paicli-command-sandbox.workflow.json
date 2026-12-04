@@ -1,0 +1,253 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "execute_command 执行过程（macOS 沙箱）",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "output": "docs/architecture/paicli-command-sandbox.html"
+  },
+  "lanes": [
+    {
+      "id": "agent",
+      "label": "Agent 主循环"
+    },
+    {
+      "id": "hitl",
+      "label": "审批层"
+    },
+    {
+      "id": "exec",
+      "label": "执行：ToolRegistry → 子进程"
+    },
+    {
+      "id": "reject",
+      "label": "拒绝出口",
+      "variant": "exception"
+    }
+  ],
+  "phases": [
+    {
+      "id": "dispatch",
+      "label": "调度",
+      "fromCol": 0,
+      "toCol": 1
+    },
+    {
+      "id": "check",
+      "label": "审批 + 校验",
+      "fromCol": 2,
+      "toCol": 2,
+      "variant": "emphasis"
+    },
+    {
+      "id": "run",
+      "label": "包沙箱 · 执行 · 回写",
+      "fromCol": 3,
+      "toCol": 5,
+      "variant": "dashed"
+    }
+  ],
+  "groups": [
+    {
+      "id": "execute_command_impl",
+      "label": "ToolRegistry.executeCommand()",
+      "lane": "exec",
+      "fromCol": 2,
+      "toCol": 3,
+      "variant": "dashed"
+    }
+  ],
+  "mainPath": [
+    "llm",
+    "turnpolicy",
+    "approve",
+    "guard",
+    "wrap",
+    "seatbelt",
+    "result",
+    "history"
+  ],
+  "nodes": [
+    {
+      "id": "llm",
+      "lane": "agent",
+      "col": 0,
+      "type": "external",
+      "label": "LLM 返回 tool_call",
+      "sublabel": "command / escalate",
+      "width": 150
+    },
+    {
+      "id": "turnpolicy",
+      "lane": "agent",
+      "col": 1,
+      "type": "security",
+      "label": "TurnToolPolicy",
+      "sublabel": "调用时授权",
+      "width": 150
+    },
+    {
+      "id": "history",
+      "lane": "agent",
+      "col": 5,
+      "type": "backend",
+      "label": "写回对话历史",
+      "sublabel": "tool 消息 → 下一轮",
+      "width": 150
+    },
+    {
+      "id": "approve",
+      "lane": "hitl",
+      "col": 2,
+      "type": "security",
+      "label": "HitlToolRegistry",
+      "sublabel": "预检 + 人工审批",
+      "width": 150
+    },
+    {
+      "id": "guard",
+      "lane": "exec",
+      "col": 2,
+      "type": "security",
+      "label": "CommandGuard",
+      "sublabel": "执行时再查一遍",
+      "width": 150
+    },
+    {
+      "id": "wrap",
+      "lane": "exec",
+      "col": 3,
+      "type": "backend",
+      "label": "CommandSandbox",
+      "sublabel": "拼 argv + 剥密钥 env",
+      "width": 150
+    },
+    {
+      "id": "seatbelt",
+      "lane": "exec",
+      "col": 4,
+      "type": "security",
+      "label": "sandbox-exec 子进程",
+      "sublabel": "内核逐操作匹配 · 60s",
+      "width": 150
+    },
+    {
+      "id": "result",
+      "lane": "exec",
+      "col": 5,
+      "type": "backend",
+      "label": "结果整理",
+      "sublabel": "[沙箱]提示 · 截断 · 审计",
+      "width": 150
+    },
+    {
+      "id": "reject",
+      "lane": "reject",
+      "col": 1,
+      "type": "security",
+      "label": "拒绝，命令没跑",
+      "sublabel": "原因作为工具结果返回",
+      "width": 150
+    }
+  ],
+  "edges": [
+    {
+      "id": "e-llm-turn",
+      "from": "llm",
+      "to": "turnpolicy",
+      "variant": "default"
+    },
+    {
+      "id": "e-turn-approve",
+      "from": "turnpolicy",
+      "to": "approve",
+      "variant": "default"
+    },
+    {
+      "id": "e-approve-guard",
+      "from": "approve",
+      "to": "guard",
+      "label": "批准",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e-guard-wrap",
+      "from": "guard",
+      "to": "wrap",
+      "variant": "default"
+    },
+    {
+      "id": "e-wrap-seatbelt",
+      "from": "wrap",
+      "to": "seatbelt",
+      "label": "默认",
+      "variant": "security"
+    },
+    {
+      "id": "e-wrap-result",
+      "from": "wrap",
+      "to": "result",
+      "label": "越界获批：bash -c",
+      "variant": "dashed",
+      "role": "branch"
+    },
+    {
+      "id": "e-seatbelt-result",
+      "from": "seatbelt",
+      "to": "result",
+      "label": "输出",
+      "variant": "default"
+    },
+    {
+      "id": "e-result-history",
+      "from": "result",
+      "to": "history",
+      "label": "ToolOutput",
+      "variant": "emphasis",
+      "role": "return",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "e-approve-reject",
+      "from": "approve",
+      "to": "reject",
+      "label": "用户拒绝",
+      "variant": "security",
+      "role": "error",
+      "fromSide": "left",
+      "toSide": "top"
+    },
+    {
+      "id": "e-guard-reject",
+      "from": "guard",
+      "to": "reject",
+      "label": "黑名单 / 越界未获批",
+      "variant": "security",
+      "role": "error",
+      "fromSide": "bottom",
+      "toSide": "right"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "沙箱策略（每条命令现生成）",
+      "items": [
+        "deny default，基础规则移植自 Codex",
+        "只能写项目和 /tmp；.git/hooks、.env 等单独 deny",
+        "凭据禁 file-read-data；默认断网，本机端口也断"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "必问与兜底",
+      "items": [
+        "escalate=true 申请沙箱外执行：HITL 关着也要人批准",
+        "非 macOS：退回 bash -c，/policy 写明原因",
+        "TurnToolPolicy 越权也走拒绝出口，原因写回历史"
+      ]
+    }
+  ]
+}

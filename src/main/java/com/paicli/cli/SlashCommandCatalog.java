@@ -4,6 +4,7 @@ import com.paicli.agent.Agent;
 import org.jline.utils.AttributedString;
 import org.jline.console.CmdDesc;
 import java.io.PrintStream;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 
@@ -20,7 +21,7 @@ final class SlashCommandCatalog {
     }
 
     static List<SlashCommandHint> slashCommandHints() {
-        return List.of(
+        List<SlashCommandHint> hints = new ArrayList<>(List.of(
                 new SlashCommandHint("/model", "/model", "查看当前模型"),
                 new SlashCommandHint("/model glm-5.3", "/model glm-5.3", "切换到 GLM-5.3"),
                 new SlashCommandHint("/model glm-5v-turbo", "/model glm-5v-turbo", "切换到 GLM-5V-Turbo 多模态"),
@@ -65,6 +66,7 @@ final class SlashCommandCatalog {
                 new SlashCommandHint("/mcp resources ", "/mcp resources <name>", "查看 MCP resources"),
                 new SlashCommandHint("/mcp prompts ", "/mcp prompts <name>", "查看 MCP prompts"),
                 new SlashCommandHint("/policy", "/policy", "查看安全策略状态"),
+                new SlashCommandHint("/hooks", "/hooks", "查看已加载的 hook"),
                 new SlashCommandHint("/config", "/config", "打开配置 palette（只读视图 + 切换提示）"),
                 new SlashCommandHint("/config subagent", "/config subagent", "查看 spawn_agent 子 Agent 专用模型"),
                 new SlashCommandHint("/config subagent --provider glm --model ", "/config subagent --provider <p> --model <m>", "给只读子 Agent 单独配便宜模型"),
@@ -108,7 +110,9 @@ final class SlashCommandCatalog {
                 new SlashCommandHint("/export", "/export", "导出当前会话对话记录为 Markdown"),
                 new SlashCommandHint("/exit", "/exit", "退出 yagent"),
                 new SlashCommandHint("/quit", "/quit", "退出 yagent")
-        );
+        ));
+        hints.addAll(WorkflowCommands.slashCommandHints());
+        return List.copyOf(hints);
     }
 
     static void printSlashCommandHelp() {

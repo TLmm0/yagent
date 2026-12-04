@@ -111,7 +111,7 @@ fi
 
 notify() {
   command -v osascript >/dev/null 2>&1 || return 0
-  osascript -e "display notification \"$2\" with title \"PaiCLI 评测\" subtitle \"$1\"" >/dev/null 2>&1 || true
+  osascript -e "display notification \"$2\" with title \"yagent 评测\" subtitle \"$1\"" >/dev/null 2>&1 || true
 }
 
 {

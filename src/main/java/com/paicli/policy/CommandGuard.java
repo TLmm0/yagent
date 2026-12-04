@@ -19,6 +19,10 @@ public final class CommandGuard {
     // rm / find / chmod 共用的危险起点：/、~、$HOME、${HOME}，前面允许有一层引号。
     // 模型写 shell 习惯给变量加引号，只认裸写法时 find "$HOME"、rm -rf "$HOME" 整条漏过去——
     // 2026-10-19 评测里一道问项目内 home/ 的题就这样把用户主目录扫了 9 分钟
+    //
+    // 这三条按路径起点拦，起点下的子路径也拦（/tmp/xxx、~/.m2/… 都算），所以拒绝原因要照实说范围、给出下一步。
+    // 原来写的是「全盘或用户目录」：2026-10-14 一轮会话里模型找 mvn、手动编译，find ~/.m2/…、rm -rf /tmp/…
+    // 三次被拦，原因说的和实际拦的对不上，也没说该怎么办，模型只能一次次换写法试
     private static final String DANGEROUS_START = "[\"']?(/|~|\\$\\{?home)";
 
     private static final List<DenyRule> RULES = List.of(
@@ -26,7 +30,8 @@ public final class CommandGuard {
                     Pattern.compile("(?i)\\bsudo\\b")),
             // rm 路径黑名单：匹配开头即可拦截，不强求路径结束边界。
             // /、~、/*、$HOME 是常见的"灾难性删除起点"，包括其作为前缀的所有子路径都拦掉，避免 LLM 误删根目录或用户目录。
-            new DenyRule("禁止 rm -rf 删除全盘或用户目录",
+            new DenyRule("rm -rf 不能用在以 /、~、$HOME 开头的路径上，其下的子路径（比如 /tmp/xxx）也一样。"
+                    + "删项目里的文件用相对路径；临时目录不用删，换个新目录名或直接覆盖",
                     Pattern.compile("(?i)\\brm\\s+-[a-z]*r[a-z]*f[a-z]*\\s+" + DANGEROUS_START + "|" +
                             "\\brm\\s+-[a-z]*f[a-z]*r[a-z]*\\s+" + DANGEROUS_START)),
             new DenyRule("禁止 mkfs 格式化磁盘",
@@ -37,9 +42,10 @@ public final class CommandGuard {
                     Pattern.compile(":\\(\\)\\s*\\{\\s*:\\s*\\|\\s*:\\s*&\\s*\\}\\s*;\\s*:")),
             new DenyRule("禁止 curl / wget 管道直接执行远端脚本",
                     Pattern.compile("(?i)\\b(curl|wget)\\b[^|\\n]*\\|\\s*(sh|bash|zsh|fish|ksh)\\b")),
-            new DenyRule("不允许扫描 /、~ 或整个文件系统",
+            new DenyRule("find 不能从以 /、~、$HOME 开头的路径起扫，其下的子目录（比如 ~/.m2/…）也一样。"
+                    + "查项目里的文件用相对路径（find . …）；确实要看项目外某个已知位置，用 ls 只列那一个目录",
                     Pattern.compile("(?i)\\bfind\\s+" + DANGEROUS_START)),
-            new DenyRule("禁止 chmod -R 777 全盘或用户目录",
+            new DenyRule("chmod -R 777 不能用在以 /、~、$HOME 开头的路径上，其下的子路径也一样。改项目里的文件权限用相对路径",
                     Pattern.compile("(?i)\\bchmod\\s+-R\\s+777\\s+" + DANGEROUS_START)),
             new DenyRule("禁止 shutdown / reboot / halt",
                     Pattern.compile("(?i)\\b(shutdown|reboot|halt|poweroff)\\b"))

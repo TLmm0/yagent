@@ -13,12 +13,12 @@ import java.util.List;
  * 解压策略：通过 .version 文件标记当前 jar 内置版本。版本一致跳过；不一致或缺失则覆盖整个目录。
  *
  * 内置 skill 文件清单为硬编码（避免 jar 内 resource walk 的跨平台问题），
- * 当前覆盖：web-access 与 better-harness。
+ * 当前覆盖：web-access、better-harness、openspec 与 superpowers。
  */
 public final class SkillBuiltinExtractor {
 
     /** 当任一内置 Skill 内容有破坏性更新时上调，触发缓存重建。 */
-    public static final String CURRENT_VERSION = "1.3.0";
+    public static final String CURRENT_VERSION = "1.4.1";
 
     private static final List<BuiltinSkillSpec> BUILTIN_SKILLS = List.of(
             new BuiltinSkillSpec("web-access", List.of(
@@ -31,7 +31,41 @@ public final class SkillBuiltinExtractor {
                     "references/site-patterns/xiaohongshu.com.md",
                     "references/site-patterns/zhuanlan.zhihu.com.md"
             )),
-            new BuiltinSkillSpec("better-harness", List.of("SKILL.md"))
+            new BuiltinSkillSpec("better-harness", List.of("SKILL.md")),
+            new BuiltinSkillSpec("openspec", List.of(
+                    "LICENSE",
+                    "SKILL.md",
+                    "UPSTREAM.md",
+                    "references/openspec-apply-change.md",
+                    "references/openspec-archive-change.md",
+                    "references/openspec-explore-1.md",
+                    "references/openspec-explore-2.md",
+                    "references/openspec-propose.md",
+                    "references/openspec-sync-specs.md",
+                    "references/openspec-update-change.md"
+            )),
+            new BuiltinSkillSpec("superpowers", List.of(
+                    "LICENSE",
+                    "SKILL.md",
+                    "UPSTREAM.md",
+                    "references/brainstorming/SKILL.md",
+                    "references/brainstorming/builder-check-prompt.md",
+                    "references/executing-plans/SKILL.md",
+                    "references/finishing-a-development-branch/SKILL.md",
+                    "references/receiving-code-review/SKILL.md",
+                    "references/requesting-code-review/SKILL.md",
+                    "references/requesting-code-review/code-reviewer.md",
+                    "references/systematic-debugging/SKILL.md",
+                    "references/systematic-debugging/condition-based-waiting.md",
+                    "references/systematic-debugging/defense-in-depth.md",
+                    "references/systematic-debugging/root-cause-tracing.md",
+                    "references/test-driven-development/SKILL.md",
+                    "references/test-driven-development/writing-good-tests.md",
+                    "references/using-git-worktrees/SKILL.md",
+                    "references/using-superpowers/SKILL.md",
+                    "references/verification-before-completion/SKILL.md",
+                    "references/writing-plans/SKILL.md"
+            ))
     );
 
     private final Path cacheRoot;

@@ -162,12 +162,16 @@ final class StartupScreen {
         String ready = "Model " + model + " (" + provider + ")";
         String capabilities = "ReAct · Plan · MCP · Browser · Image · Tools · Memory · RAG";
         String state = mcp + " · " + skills + " · ReAct";
+        String cwd = compactCwd();
+        String fifthLogoLine = cwd.isEmpty()
+                ? "   " + AnsiStyle.section("   ██   ")
+                : "   " + AnsiStyle.section("   ██   ") + "    " + AnsiStyle.subtle("Dir " + cwd);
         List<String> lines = new ArrayList<>(List.of(
                 "   " + AnsiStyle.section("██    ██") + "    " + AnsiStyle.emphasis("yagent") + "  " + AnsiStyle.subtle("v" + VERSION),
                 "   " + AnsiStyle.section(" ██  ██ ") + "    " + AnsiStyle.subtle(ready),
                 "   " + AnsiStyle.section("  ████  ") + "    " + AnsiStyle.subtle(state),
                 "   " + AnsiStyle.section("   ██   ") + "    " + AnsiStyle.subtle(capabilities),
-                "   " + AnsiStyle.section("   ██   "),
+                fifthLogoLine,
                 "",
                 "Tips for getting started:",
                 "1. Type " + AnsiStyle.emphasis("/") + " for commands and Tab completion",
@@ -179,5 +183,18 @@ final class StartupScreen {
             lines.add(AnsiStyle.subtle(info.note().replace('\n', ' ')));
         }
         return lines;
+    }
+
+    private static String compactCwd() {
+        String cwd = System.getProperty("user.dir");
+        if (cwd == null || cwd.isBlank()) {
+            return "";
+        }
+        String normalized = java.nio.file.Path.of(cwd).toAbsolutePath().normalize().toString();
+        String home = System.getProperty("user.home");
+        if (home != null && !home.isBlank() && normalized.startsWith(home)) {
+            normalized = "~" + normalized.substring(home.length());
+        }
+        return normalized;
     }
 }

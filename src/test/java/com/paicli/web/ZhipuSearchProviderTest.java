@@ -71,14 +71,14 @@ class ZhipuSearchProviderTest {
                         {
                           "search_result": [
                             {
-                              "title": "开发指南 - ExampleDocs",
+                              "title": "Java 开发文档",
                               "link": "https://docs.example.com",
                               "content": "一个开源 Java 学习社区",
                               "publish_date": "2026-01-01"
                             },
                             {
-                              "title": "PaiCLI 教程",
-                              "link": "https://docs.example.com/article/paicli",
+                              "title": "yagent 指南",
+                              "link": "https://docs.example.com/article/yagent",
                               "content": "从零打造 Java Agent CLI"
                             }
                           ],
@@ -87,13 +87,13 @@ class ZhipuSearchProviderTest {
                         """));
 
         ZhipuSearchProvider provider = new ZhipuSearchProvider("test-key", "search_pro", client);
-        List<SearchResult> results = provider.search("开发指南", 5);
+        List<SearchResult> results = provider.search("Java Agent", 5);
 
         assertEquals(2, results.size());
         assertEquals(1, results.get(0).position());
-        assertEquals("开发指南 - ExampleDocs", results.get(0).title());
+        assertEquals("Java 开发文档", results.get(0).title());
         assertEquals("docs.example.com", results.get(0).source());
-        assertEquals("https://docs.example.com/article/paicli", results.get(1).url());
+        assertEquals("https://docs.example.com/article/yagent", results.get(1).url());
 
         // 验证请求格式
         RecordedRequest req = server.takeRequest();
@@ -101,7 +101,7 @@ class ZhipuSearchProviderTest {
         assertEquals("Bearer test-key", req.getHeader("Authorization"));
         String body = req.getBody().readUtf8();
         assertTrue(body.contains("\"search_engine\":\"search_pro\""), body);
-        assertTrue(body.contains("\"search_query\":\"开发指南\""), body);
+        assertTrue(body.contains("\"search_query\":\"Java Agent\""), body);
         assertTrue(body.contains("\"count\":5"), body);
     }
 

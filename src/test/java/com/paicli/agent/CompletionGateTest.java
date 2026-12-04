@@ -125,6 +125,42 @@ class CompletionGateTest {
                 .evaluate(facts("汇总里会列出测试通过/失败的数量。", "read_file")).accepted());
     }
 
+    /**
+     * 2026-10-19 第三层评测里又被误拦的原句：转述安全阀收尾要求时省掉了「未完成」，清单里只剩「阻塞」不是已完成的状态。
+     * 收尾提示词（budget-finalization.md）自己写的就是「未完成或阻塞」。
+     */
+    @Test
+    void statusListWithBlockedItemIsNotAClaim() {
+        CompletionGate gate = gate(CompletionGate.Rule.UNVERIFIED_CLAIM);
+        String content = "真正收尾时也不丢弃已做的工作：禁用工具 + 一次「最佳努力收尾」请求，"
+                + "要求模型交代已完成/已验证/阻塞/建议下一步（`finalizationInstruction`，`AgentBudget.java:419`）。";
+        assertTrue(gate.evaluate(facts(content, "grep_code", "read_file")).accepted());
+    }
+
+    /**
+     * 带具体日期的完成时是在讲历史：2026-10-19 第三层评测里讲 /plan 来历的原句，
+     * 「2026-10-13 已删除」被当成声称删过文件拦了下来。
+     */
+    @Test
+    void datedPastEventsAreHistoryNotClaims() {
+        CompletionGate gate = gate(CompletionGate.Rule.UNVERIFIED_CLAIM);
+        String content = "历史上它曾是独立的 Plan-and-Execute（规划器出 DAG 再逐个执行），2026-10-13 已删除——"
+                + "规划器调模型时不带工具、没看代码就定计划，而且它是第三条要同步维护的主循环，出现过漂移。";
+        assertTrue(gate.evaluate(facts(content, "grep_code", "read_file")).accepted());
+        assertTrue(gate(CompletionGate.Rule.UNVERIFIED_CLAIM)
+                .evaluate(facts("RAG 那套索引 8 月 31 日已删除，现在全靠实时搜索。", "read_file")).accepted());
+    }
+
+    /** 日期只管它所在的分句：前一句带日期，后一句照样是声称。 */
+    @Test
+    void dateInAnotherClauseDoesNotExcuseAClaim() {
+        CompletionGate gate = gate(CompletionGate.Rule.UNVERIFIED_CLAIM);
+        CompletionGate.Decision decision = gate.evaluate(facts(
+                "这个类是 2026-10-13 加的。我已删除了它的旧测试。", "read_file"));
+        assertFalse(decision.accepted());
+        assertTrue(decision.instruction().contains("「已删除」"), decision.instruction());
+    }
+
     /** 斜杠只是写法，没有否定项的并列仍然是声称：改了文件却没跑过任何命令，就不能说测试和编译都过了。 */
     @Test
     void slashJoinedPositiveClaimsAreStillClaims() {

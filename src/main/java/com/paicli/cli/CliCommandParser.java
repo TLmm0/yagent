@@ -23,6 +23,7 @@ final class CliCommandParser {
         MEMORY_SAVE,
         CONTEXT_STATUS,
         POLICY_STATUS,
+        HOOKS,
         AUDIT_TAIL,
         SNAPSHOT,
         RESTORE_SNAPSHOT,
@@ -41,6 +42,7 @@ final class CliCommandParser {
         SKILL_ON,
         SKILL_OFF,
         SKILL_RELOAD,
+        WORKFLOW,
         BETTER_HARNESS,
         CONFIG,
         BUDGET,
@@ -190,6 +192,10 @@ final class CliCommandParser {
             return new ParsedCommand(CommandType.POLICY_STATUS, null);
         }
 
+        if (trimmed.equalsIgnoreCase("/hooks")) {
+            return new ParsedCommand(CommandType.HOOKS, null);
+        }
+
         if (trimmed.equalsIgnoreCase("/config")) {
             return new ParsedCommand(CommandType.CONFIG, null);
         }
@@ -257,6 +263,10 @@ final class CliCommandParser {
 
         if (trimmed.regionMatches(true, 0, "/task ", 0, 6)) {
             return new ParsedCommand(CommandType.TASK, trimmed.substring(6).trim());
+        }
+
+        if (WorkflowCommands.isWorkflowCommand(trimmed)) {
+            return new ParsedCommand(CommandType.WORKFLOW, trimmed);
         }
 
         if (trimmed.equalsIgnoreCase("/skill") || trimmed.equalsIgnoreCase("/skill list")) {

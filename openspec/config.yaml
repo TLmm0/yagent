@@ -1,0 +1,29 @@
+schema: spec-driven
+
+context: |
+  Language: Chinese. Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+  yagent 是 Java 17+ / Maven 的商业 Agent CLI。真实代码行为优先，随后阅读 AGENTS.md、PAI.md。
+  主 Agent 与只读探索子 Agent 共享 ToolRegistry / MemoryManager / SnapshotService。
+  /plan 是主 Agent 的只读规划与获批执行两阶段；spawn_agent 只能只读探索。
+  内部 com.paicli、~/.paicli、PAICLI_*、paicli.* 标识保留兼容。
+  代码定位使用实时 glob/grep/read，不引入向量检索或新的索引层。
+  默认 mvn clean package 跳过测试；针对性测试必须带 -DskipTests=false，常规回归用 -Pquick。
+  项目现有未提交改动必须保留。规格和任务只覆盖当前变更，不把路线图当已交付能力。
+
+rules:
+  proposal:
+    - 明确用户可见变化、范围和兼容性，不把工具安装当成运行时接入。
+  specs:
+    - 每个需求给出可观察场景；涉及工具权限时写出拒绝场景。
+  design:
+    - 复用共享组件，说明入口接线、工具限制与失败处理。
+  tasks:
+    - 为每项任务指定验证方式，实际验证后才能勾选；文档与实现一起更新。
+
+operations:
+  apply:
+    guidance:
+      - Superpowers 用于实施、调试和验证，沿用本变更的 design.md 与 tasks.md，避免另起重复计划。
+  archive:
+    guidance:
+      - 规格校验与项目测试分别记录，不把 openspec validate 当成测试通过。

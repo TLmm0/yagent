@@ -22,7 +22,7 @@ import java.util.stream.Stream;
  */
 public final class SkillFiles {
 
-    /** 单个文件最多交给模型这么多字符。内置的参考文件都在 5000 字以内，超过多半是放错了东西。 */
+    /** 单个文件最多交给模型这么多字符；较长的上游工作流按文件分段打包。 */
     static final int MAX_FILE_CHARS = 20_000;
     /** 正文末尾附带的文件清单最多列这么多条，再多就只给数量。 */
     static final int MAX_LISTED_FILES = 50;

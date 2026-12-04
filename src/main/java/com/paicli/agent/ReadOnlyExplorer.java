@@ -1,15 +1,19 @@
 package com.paicli.agent;
 
 import com.paicli.llm.LlmClient;
+import com.paicli.render.Renderer;
 import com.paicli.tool.ModelContext;
 import com.paicli.tool.SubAgentSpawner;
 import com.paicli.tool.ToolRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
@@ -68,6 +72,7 @@ public final class ReadOnlyExplorer implements SubAgentSpawner {
      * 捕获实例会在 renderer 被替换后写进一个已经没人读的流里。
      */
     private volatile Supplier<PrintStream> outputSupplier = () -> SILENT;
+    private volatile Renderer renderer;
 
     /**
      * 取 LlmClient 用 Supplier 而不是直接持有实例：用户可以用 {@code /model} 在会话中途换模型，
@@ -92,6 +97,14 @@ public final class ReadOnlyExplorer implements SubAgentSpawner {
         this.outputSupplier = outputSupplier == null ? () -> SILENT : outputSupplier;
     }
 
+    /**
+     * 绑定交互式渲染器：探索期间在工具等待区实时刷新进度，结束后自动收起成一行可展开的折叠块，
+     * 避免把多轮探索思考与中间输出整屏铺到主对话流。
+     */
+    public void setRenderer(Renderer renderer) {
+        this.renderer = renderer;
+    }
+
     @Override
     public String explore(String task) {
         String name = "explorer-" + sequence.incrementAndGet();
@@ -110,6 +123,10 @@ public final class ReadOnlyExplorer implements SubAgentSpawner {
 
         try (ModelContext.Scope ignored =
                      ModelContext.bind(llmClient.getProviderName(), llmClient.getModelName())) {
+            Renderer activeRenderer = this.renderer;
+            if (activeRenderer != null && activeRenderer.supportsActivityPanel()) {
+                return exploreCollapsed(name, task, explorer, activeRenderer);
+            }
             PrintStream out = outputSupplier.get();
             AgentMessage result = explorer.execute(
                     AgentMessage.task("main", task), out == null ? SILENT : out);
@@ -121,6 +138,69 @@ public final class ReadOnlyExplorer implements SubAgentSpawner {
                     result.content() == null ? 0 : result.content().length());
             return result.content();
         }
+    }
+
+    private String exploreCollapsed(String name, String task, SubAgent explorer, Renderer activeRenderer) {
+        ByteArrayOutputStream rawBuffer = new ByteArrayOutputStream();
+        StringBuilder currentLine = new StringBuilder();
+        List<String> toolStepSummaries = new ArrayList<>();
+        PrintStream capturingOut = new PrintStream(new OutputStream() {
+            @Override
+            public void write(int b) {
+                write(new byte[]{(byte) b}, 0, 1);
+            }
+
+            @Override
+            public void write(byte[] b, int off, int len) {
+                if (len <= 0) {
+                    return;
+                }
+                rawBuffer.write(b, off, len);
+                String chunk = new String(b, off, len, StandardCharsets.UTF_8);
+                synchronized (currentLine) {
+                    for (int i = 0; i < chunk.length(); i++) {
+                        char ch = chunk.charAt(i);
+                        if (ch == '\n') {
+                            String plain = stripAnsiSimple(currentLine.toString()).trim();
+                            currentLine.setLength(0);
+                            if (plain.startsWith("📖") || plain.startsWith("📂")
+                                    || plain.startsWith("🔍") || plain.startsWith("🔎")
+                                    || plain.startsWith("🔧")) {
+                                toolStepSummaries.add(plain);
+                                activeRenderer.updateToolWait("Running spawn_agent · [" + name + "] " + plain);
+                            }
+                        } else if (ch != '\r') {
+                            currentLine.append(ch);
+                        }
+                    }
+                }
+            }
+        }, true, StandardCharsets.UTF_8);
+
+        AgentMessage result = explorer.execute(AgentMessage.task("main", task), capturingOut);
+        List<String> detailLines = Arrays.stream(rawBuffer.toString(StandardCharsets.UTF_8).split("\\R"))
+                .filter(line -> !line.isBlank())
+                .toList();
+        String compactTask = task == null ? "" : task.replaceAll("\\s+", " ").trim();
+        if (compactTask.length() > 42) {
+            compactTask = compactTask.substring(0, 39) + "...";
+        }
+        String stepHint = toolStepSummaries.isEmpty() ? "探索完成" : "共 " + toolStepSummaries.size() + " 步只读探查";
+        activeRenderer.appendCollapsedBlock(
+                "🕵️ [" + name + "] " + stepHint + (compactTask.isEmpty() ? "" : " · " + compactTask),
+                detailLines);
+
+        if (result.type() == AgentMessage.Type.ERROR) {
+            log.warn("[{}] exploration failed: {}", name, result.content());
+            return "子 Agent 探索失败: " + result.content();
+        }
+        log.info("[{}] exploration finished, summary length={}", name,
+                result.content() == null ? 0 : result.content().length());
+        return result.content();
+    }
+
+    private static String stripAnsiSimple(String text) {
+        return text == null ? "" : text.replaceAll("\u001B\\[[;\\d]*[ -/]*[@-~]", "");
     }
 
     /** 供测试与文档引用：这个子 Agent 实际能用的工具。 */

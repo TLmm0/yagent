@@ -93,6 +93,8 @@ final class PaiCliCompleter implements Completer {
         java.util.LinkedHashMap<String, String> commands = new java.util.LinkedHashMap<>();
         for (SlashCommandCatalog.SlashCommandHint hint : SlashCommandCatalog.slashCommandHints()) {
             String insert = hint.insertText().trim();
+            // 冒号形式可按前缀补全；裸 / 只展示两个工作流入口，避免别名挤满首屏。
+            if (WorkflowCommands.isNamespacedAlias(insert)) continue;
             int space = insert.indexOf(' ');
             String command = space < 0 ? insert : insert.substring(0, space);
             // 有不带参数的那条就用它的说明（「/skill」→「查看 skill 列表」），否则用这组第一条的

@@ -31,7 +31,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 /**
- * PaiCLI-native Better Harness workflow.
+ * yagent-native Better Harness workflow.
  *
  * <p>Three read-only evidence specialists run independently and in parallel.
  * A lead model call reconciles their candidate findings, then deterministic Java

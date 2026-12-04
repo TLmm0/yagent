@@ -52,8 +52,11 @@ public final class PlanModeRunner {
             Map.of("tools", String.join("、", new TreeSet<>(PLANNING_TOOLS))));
 
     static final Agent.RunScope PLANNING_SCOPE = new Agent.RunScope(PLANNING_TOOLS, OUT_OF_SCOPE_REASON);
-    /** 执行阶段不限工具。 */
-    static final Agent.RunScope EXECUTION_SCOPE = Agent.RunScope.DEFAULT;
+    /**
+     * 执行阶段不限工具。这一轮发给模型的是内部的「按计划执行」指令，不是用户新提交的输入，
+     * 不触发 UserPromptSubmit hook——用户的原文在规划那一轮已经过过一次了。
+     */
+    static final Agent.RunScope EXECUTION_SCOPE = Agent.RunScope.DEFAULT.withoutUserPromptHooks();
 
     static final String CANCELED_MESSAGE = "⏹️ 已取消本次计划执行。";
     static final String EMPTY_PLAN_MESSAGE = "⚠️ 规划阶段没有产出计划，没有执行任何改动。";

@@ -104,11 +104,11 @@ public class SideGitManager {
      *
      * <p>三道闸，缺一不可：</p>
      * <ol>
-     *   <li><b>必须在快照根目录之内。</b>这个侧仓完全由 PaiCLI 管理，删它的锁是安全的；
+     *   <li><b>必须在快照根目录之内。</b>这个侧仓完全由 yagent 管理，删它的锁是安全的；
      *       而用户自己项目里的 {@code .git/index.lock} 可能正被他的 IDE 或另一个 git 命令持有，
      *       删掉会直接破坏用户的工作。路径校验用 normalize 之后的 startsWith，防 {@code ../} 穿越。</li>
      *   <li><b>必须足够旧。</b>年龄小于阈值说明可能有活着的进程正拿着它——
-     *       同一台机器上开两个 PaiCLI 是正常用法，不能把对方的锁抢掉。</li>
+     *       同一台机器上开两个 yagent 是正常用法，不能把对方的锁抢掉。</li>
      *   <li><b>必须是普通文件。</b>目录或符号链接不碰。</li>
      * </ol>
      *
@@ -330,7 +330,7 @@ public class SideGitManager {
     private void writeExcludeFile() throws IOException {
         Path info = gitDir.resolve("info");
         Files.createDirectories(info);
-        StringBuilder sb = new StringBuilder("# Managed by PaiCLI side-history snapshots\n");
+        StringBuilder sb = new StringBuilder("# Managed by yagent side-history snapshots\n");
         for (String exclude : config.excludes()) {
             sb.append(exclude).append('\n');
         }

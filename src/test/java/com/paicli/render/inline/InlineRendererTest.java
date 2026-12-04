@@ -604,4 +604,56 @@ class InlineRendererTest {
             renderer.close();
         }
     }
+
+    @Test
+    void appendDiffRendersCollapsedSummaryAndExpandsOnToggle() {
+        Terminal terminal = Mockito.mock(Terminal.class);
+        Mockito.when(terminal.getType()).thenReturn("xterm-256color");
+        Mockito.when(terminal.getSize()).thenReturn(new Size(120, 40));
+        ByteArrayOutputStream sink = new ByteArrayOutputStream();
+        InlineRenderer renderer = new InlineRenderer(terminal,
+                new PrintStream(sink, true, StandardCharsets.UTF_8));
+        try {
+            renderer.beginTurn();
+            renderer.appendDiff("src/Demo.java", null, "public class Demo {\n}\n");
+
+            String collapsed = sink.toString(StandardCharsets.UTF_8);
+            assertTrue(collapsed.contains("⏵"), collapsed);
+            assertTrue(collapsed.contains("新建 src/Demo.java"), collapsed);
+            assertTrue(collapsed.contains("+2 行"), collapsed);
+            assertFalse(collapsed.contains("public class Demo"), collapsed);
+
+            sink.reset();
+            assertTrue(renderer.toggleLastBlock());
+            String expanded = sink.toString(StandardCharsets.UTF_8);
+            assertTrue(expanded.contains("+public class Demo {"), expanded);
+            assertTrue(expanded.contains("\u001B[32m"), "展开的 diff 应带真实 ANSI 颜色码");
+        } finally {
+            renderer.close();
+        }
+    }
+
+    @Test
+    void collapseIntermediateOutputFoldsMultilineCommentaryBeforeTools() {
+        Terminal terminal = Mockito.mock(Terminal.class);
+        Mockito.when(terminal.getType()).thenReturn("xterm-256color");
+        Mockito.when(terminal.getSize()).thenReturn(new Size(120, 40));
+        ByteArrayOutputStream sink = new ByteArrayOutputStream();
+        InlineRenderer renderer = new InlineRenderer(terminal,
+                new PrintStream(sink, true, StandardCharsets.UTF_8));
+        try {
+            renderer.beginTurn();
+            renderer.stream().println("● 我先分析一下项目结构和依赖：");
+            renderer.stream().println("1. 检查 pom.xml");
+            renderer.stream().println("2. 查看已有 Controller");
+            renderer.collapseIntermediateOutput();
+
+            assertEquals(1, renderer.transcriptSizeForTest());
+            String emitted = sink.toString(StandardCharsets.UTF_8);
+            assertTrue(emitted.contains("⏵ 💬 我先分析一下项目结构和依赖："), emitted);
+            assertTrue(emitted.contains("3 行"), emitted);
+        } finally {
+            renderer.close();
+        }
+    }
 }

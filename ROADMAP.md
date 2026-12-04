@@ -1,4 +1,4 @@
-# PaiCLI 迭代路线图（21 期）
+# yagent 迭代路线图（21 期）
 
 从零开始，逐步构建生产级 Java Agent CLI
 
@@ -132,7 +132,8 @@
 **为什么当时不叫沙箱**（2026-10-15 已更正）：
 - 当时的说法是「本地 Agent CLI 默认都不做沙箱，沙箱削弱能力、体验更差」，说的其实是容器 / VM 沙箱。Codex、Cursor 用的是操作系统自带的进程级沙箱（macOS Seatbelt、Linux bubblewrap / Landlock），启动几乎没有开销；Cursor 的数据是开沙箱后 agent 停下来等人的次数少了 40%
 - 原文还写着「自行实现 `SandboxDriver` 接口」——这个接口从没存在过
-- **2026-10-15 已交付 macOS 进程级命令沙箱**（`policy/CommandSandbox`，详见 `AGENTS.md`「命令沙箱」）：`execute_command` 在 Seatbelt 里执行，只能写项目和临时目录、默认断网、读不到凭据，越界要用户逐次确认。Linux / Windows 版和容器 / VM 级隔离仍未交付
+- **2026-10-15 已交付 macOS 进程级命令沙箱**（`policy/CommandSandbox`，详见 `AGENTS.md`「命令沙箱」）：`execute_command` 在 Seatbelt 里执行，只能写项目和临时目录、默认断网、读不到凭据，越界要用户逐次确认
+- **2026-11-10 已交付 Linux 版**（`policy/LinuxBubblewrap`）：同一套规则用 bubblewrap 实现，参考 Codex 的 bwrap 实现用 Java 重写；`/tmp` 私有、`/run` 隐藏，不存在的受保护路径放占位。WSL 上不启用。Windows 版和容器 / VM 级隔离仍未交付
 
 **核心知识点**：
 - HITL（人机协同）
@@ -216,7 +217,7 @@
 
 **已完成**
 
-**目标**：把 PaiCLI 接入 MCP 生态。stdio 子进程 server 与 Streamable HTTP 远程 server 都能用，工具自动注册到 ToolRegistry，与 HITL / AuditLog 协同。
+**目标**：把 yagent 接入 MCP 生态。stdio 子进程 server 与 Streamable HTTP 远程 server 都能用，工具自动注册到 ToolRegistry，与 HITL / AuditLog 协同。
 
 **功能迭代**：
 - 手写 `JsonRpcClient`：JSON-RPC 2.0 客户端，请求-响应配对、通知、错误码、超时
@@ -375,7 +376,7 @@
 
 **前置依赖**：第 9 期 web 工具、第 13 期 Chrome DevTools MCP、第 14 期 CDP 会话复用全部就绪
 
-**目标**：做出 PaiCLI 自己的 Skill 加载机制，把零散的工具与决策指引打包成可复用单元，并以 web-access 作为首个落地 Skill
+**目标**：做出 yagent 自己的 Skill 加载机制，把零散的工具与决策指引打包成可复用单元，并以 web-access 作为首个落地 Skill
 
 **功能迭代**（详细开发任务见 `docs/phase-15-skill-system.md`）：
 - Skill 加载机制：三层目录扫描（jar 内置 / 用户级 `~/.paicli/skills/` / 项目级 `<project>/.paicli/skills/`），按 name 整体覆盖，frontmatter 走手写 YAML 子集解析（不引 SnakeYAML）
@@ -383,6 +384,8 @@
 - 内置工具 `load_skill(name)`：LLM 主动调用以把 SKILL.md 正文写入 `SkillContextBuffer`，下一轮 user message 自动前置注入（lazy 展开，节省 token）
 - `SkillContextBuffer`：一次性消费、最多保留 3 个 skill body、`/clear` 可 reset
 - 内置 web-access Skill：决策手册（浏览哲学四步法 + 工具选择表 + 浏览器优先级 + Jina 兜底说明）+ 6 个站点经验文件（mp.weixin / zhuanlan.zhihu / x.com / xiaohongshu / github / juejin）+ cdp-cheatsheet
+- 2026-11-11：新增内置 `openspec` / `superpowers` 适配技能（固定版本官方参考文件、MIT 许可、按需读取）；交互式、Runtime API / headless、微信统一经 `SkillRuntime` 初始化。OpenSpec CLI 为外部依赖，Superpowers 提供十一项核心文本流程，不含实现子 Agent / 视觉 companion / 宿主插件 hooks。项目已初始化 `openspec/`，说明见 `docs/workflow-skills.md`。
+- 2026-11-12：补齐交互式 `/openspec`、`/superpowers` 工作流命令、阶段帮助和补全，兼容 `/opsx:*`、`/superpowers:write-plan` 等别名；保持原始用户输入的权限边界和现有 Agent / Plan 执行链路。
 - 启动期 `SkillBuiltinExtractor` 把 jar 内置 skill 解压到 `~/.paicli/skills-cache/`，按 `.version` 文件控制重建
 - CLI 命令：`/skill` / `/skill list` / `/skill show <name>` / `/skill on <name>` / `/skill off <name>` / `/skill reload`
 - Jina Reader 集成：**只**在 web-access SKILL.md 写入「web_fetch 失败可让 execute_command 调 r.jina.ai」的提示，**不**改 `web_fetch` 工具内部链路（保持第 9 期纯本地约定）
@@ -445,7 +448,7 @@
 - TUI 展示：inline 模式下诊断块以红色/黄色 ANSI 渲染，用户可以直观看到 Agent 引入的编译问题
 - 优雅降级：LSP server 启动失败或超时时只打 trace 日志，不阻塞 Agent 主流程；没有对应 LSP server 的语言跳过
 
-**设计参考**：DeepSeek TUI `crates/tui/src/lsp/`——`LspManager`（惰性 transport pool）+ `lsp_hooks.rs`（post-edit 挂钩）+ `diagnostics.rs`（诊断类型与渲染）。PaiCLI 的 Java 生态可以用 Eclipse JDT LS（`org.eclipse.jdt.ls`）或直接复用已有的 `CodeAnalyzer` 做轻量版。
+**设计参考**：DeepSeek TUI `crates/tui/src/lsp/`——`LspManager`（惰性 transport pool）+ `lsp_hooks.rs`（post-edit 挂钩）+ `diagnostics.rs`（诊断类型与渲染）。yagent 的 Java 生态可以用 Eclipse JDT LS（`org.eclipse.jdt.ls`）或直接复用已有的 `CodeAnalyzer` 做轻量版。
 
 **核心知识点**：
 - LSP（Language Server Protocol）的 JSON-RPC 子集
@@ -521,7 +524,7 @@
 
 **前置依赖**：第 13 期 Chrome DevTools MCP 已能产出截图等 image content；第 12 期长上下文工程已就绪。
 
-**目标**：用户可以在 TUI 里提交后台任务（如"重构整个模块"），关掉终端走人，回来查看结果。同时暴露 HTTP/SSE Runtime API，让 PaiCLI 可以嵌入 CI/CD、IDE 插件、Web 面板。
+**目标**：用户可以在 TUI 里提交后台任务（如"重构整个模块"），关掉终端走人，回来查看结果。同时暴露 HTTP/SSE Runtime API，让 yagent 可以嵌入 CI/CD、IDE 插件、Web 面板。
 
 **功能迭代**：
 
@@ -570,7 +573,7 @@
 
 **前置依赖**：第 13 期 Chrome DevTools MCP 已能产出截图等 image content；第 12 期长上下文工程已就绪；第 17–20 期安全网与架构已就绪。
 
-**目标**：让 PaiCLI 真正"看见"图片——浏览器截图、用户粘贴的图片、文档中的图表，都能直接喂给 LLM 让它理解，而不是 fallback 成"[此工具返回了 image]"占位。此期排在安全网（LSP + 快照）和架构重构（Prompt + Task）之后，确保模型生态成熟时再做。
+**目标**：让 yagent 真正"看见"图片——浏览器截图、用户粘贴的图片、文档中的图表，都能直接喂给 LLM 让它理解，而不是 fallback 成"[此工具返回了 image]"占位。此期排在安全网（LSP + 快照）和架构重构（Prompt + Task）之后，确保模型生态成熟时再做。
 
 **功能迭代**：
 
@@ -593,7 +596,7 @@
 
 **不做**：
 - 视频 / 音频输入（再独立期）
-- 图像生成（PaiCLI 是 Agent 不是绘图工具）
+- 图像生成（yagent 是 Agent 不是绘图工具）
 - TUI sixel 协议显示截图（依赖第 16 期 TUI 是否实现，留作扩展）
 
 **核心知识点**：

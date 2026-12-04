@@ -20,7 +20,6 @@ import com.paicli.tool.ToolRegistry;
 import com.paicli.tool.ToolRegistry.ToolExecutionResult;
 import com.paicli.tool.ToolRegistry.ToolInvocation;
 import com.paicli.tool.TurnToolPolicy;
-import com.paicli.tool.UntrustedContent;
 import com.paicli.util.AnsiStyle;
 import com.paicli.util.TerminalMarkdownRenderer;
 import com.paicli.image.ImageReferenceParser;
@@ -281,6 +280,8 @@ public class SubAgent {
         // 收尾闸门用只读变体：子 Agent 的工具白名单里没有写入 / 执行工具，UNVERIFIED_CLAIM 无从谈起，
         // 自检轮对一段摘要来说也不划算。
         CompletionGate completionGate = CompletionGate.readOnlyFromSystemProperties();
+        // 与 Agent.java 对称：闸门放行后再问用户配置的 SubagentStop hook，同样有次数上限
+        StopHookGate stopHookGate = new StopHookGate(toolRegistry.hooks(), true);
         while (true) {
             // 与 Agent.java 对称：子 Agent 原先完全不查取消状态，用户 Ctrl+C 后
             // 它会一直跑到硬轮数上限才停。
@@ -356,9 +357,9 @@ public class SubAgent {
                     List<ToolExecutionResult> toolResults = executeToolCalls(
                             response.toolCalls(), activeToolPolicy, toolExposure);
                     for (ToolExecutionResult toolResult : toolResults) {
+                        // 与 Agent.java 对称：外部内容包进 untrusted 标签，hook 的补充拼在标签外面
                         appendConversationMessage(
-                                LlmClient.Message.tool(toolResult.id(),
-                                        UntrustedContent.forHistory(toolResult.name(), toolResult.result())),
+                                LlmClient.Message.tool(toolResult.id(), toolResult.historyContent()),
                                 "tool_execution");
                     }
                     appendImageToolMessages(toolResults);
@@ -396,6 +397,25 @@ public class SubAgent {
                     out.println(AnsiStyle.section(
                             "⚠️ [" + name + "] 收尾检查未通过（" + gateDecision.rule() + "），要求补完"));
                     continue;
+                }
+
+                // 与 Agent.java 对称：SubagentStop hook 要求继续时记哨兵、追加说明、接着循环
+                StopHookGate.Decision stopDecision = stopHookGate.evaluate(response.content());
+                if (stopDecision.continueRun()) {
+                    log.info("[{}] SubagentStop hook 要求继续（第 {} 次）: {}",
+                            name, stopDecision.continuations(), stopDecision.reason());
+                    budget.recordToolCalls(null);
+                    appendConversationMessage(LlmClient.Message.user(stopDecision.instruction()), "stop_hook");
+                    streamRenderer.resetBetweenIterations();
+                    out.println(AnsiStyle.section(
+                            "🪝 [" + name + "] SubagentStop hook 要求继续：" + stopDecision.reasonFirstLine()));
+                    continue;
+                }
+                if (stopDecision.limitReached()) {
+                    log.info("[{}] SubagentStop hook 仍要求继续，但已继续 {} 次，按上限结束",
+                            name, stopDecision.continuations());
+                    out.println(AnsiStyle.section("🪝 [" + name + "] SubagentStop hook 仍要求继续，但已经继续了 "
+                            + stopDecision.continuations() + " 次（上限），直接结束"));
                 }
 
                 streamRenderer.finish();

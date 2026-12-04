@@ -85,7 +85,7 @@ final class ProjectMemoryInitializer {
         List<String> pitfalls = new ArrayList<>();
         List<String> donts = new ArrayList<>();
 
-        if (combined.contains("paicli")) {
+        if (combined.contains("yagent") || combined.contains("paicli")) {
             description = "yagent 是面向商业使用的 Java Agent CLI 产品，对标 Claude Code；主路径是 ReAct，/plan 是它的计划模式（先只读探索出计划，批准后执行），宽范围探索交给只读子 Agent。";
             commands = List.of(
                     "构建：`mvn clean package` 默认跳过测试，优先产出可手工验收 jar。",
@@ -98,7 +98,7 @@ final class ProjectMemoryInitializer {
             pitfalls.add("改行为要同步 `AGENTS.md` / `README.md` / `ROADMAP.md`；路线图只在状态变化时更新。");
             pitfalls.add("改命令入口要联动 `Main.java`、`CliCommandParser.java`、测试、`README.md`、`AGENTS.md`。");
             pitfalls.add("改工具集要联动 `ToolRegistry.java`、Agent/Plan/SubAgent 提示词和文档。");
-            pitfalls.add("长期记忆只通过 `/save` 或用户明确要求保存；不要自动提取临时事实。");
+            pitfalls.add("模型可主动调用 `save_memory` 保存跨会话有用的稳定信息，无需用户明确要求；不要保存临时事实。");
             donts.add("不提交 `.env`、真实 API Key、`target/` 产物。");
             donts.add("不把 `ROADMAP.md` 的未来计划写成已交付能力。");
             donts.add("不在交互主路径新增裸 `System.out.println`；优先走 `Renderer.stream()`。");

@@ -153,7 +153,7 @@ class ConversationHistoryCompactorFullModeTest {
     /** 三轮任务，每轮读几个大文件；最后三轮是最近的对话。 */
     private static List<Message> session() {
         List<Message> history = new ArrayList<>();
-        history.add(Message.system("系统提示词：你是 PaiCLI"));
+        history.add(Message.system("系统提示词：你是 yagent"));
         int call = 0;
         for (int round = 1; round <= 3; round++) {
             history.add(Message.user("第 " + round + " 轮：继续改订单模块"));

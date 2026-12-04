@@ -34,12 +34,12 @@ class ToolCallRendererTest {
     @Test
     void singleWebSearchCollapsedHeaderShowsQuery() {
         var grouped = ToolCallRenderer.group(List.of(
-                tc("web_search", "{\"query\":\"开发者 程序员 博主\"}")));
+                tc("web_search", "{\"query\":\"Java Agent CLI 架构\"}")));
 
         String header = ToolCallRenderer.collapsedHeader(grouped);
 
         assertTrue(header.contains("WebSearch"), header);
-        assertTrue(header.contains("开发者 程序员 博主"), header);
+        assertTrue(header.contains("Java Agent CLI 架构"), header);
     }
 
     /**
@@ -175,5 +175,24 @@ class ToolCallRendererTest {
         String emitted = sink.toString(StandardCharsets.UTF_8);
         assertFalse(emitted.contains("ctrl+o"), "不该出现展开提示: " + emitted);
         assertTrue(emitted.contains("读取"), "内容要直接可见: " + emitted);
+    }
+
+    @Test
+    void collapsedHeaderShowsTargetsAndFlattensMultilineCommands() {
+        var multiRead = ToolCallRenderer.group(List.of(
+                tc("read_file", "{\"path\":\"src/main/Pom.xml\"}"),
+                tc("read_file", "{\"path\":\"src/main/App.java\"}")));
+        String multiReadHeader = ToolCallRenderer.collapsedHeader(multiRead);
+        assertTrue(multiReadHeader.contains("读取 2 个文件"), multiReadHeader);
+        assertTrue(multiReadHeader.contains("Pom.xml"), multiReadHeader);
+        assertTrue(multiReadHeader.contains("App.java"), multiReadHeader);
+
+        var mixed = ToolCallRenderer.group(List.of(
+                tc("execute_command", "{\"command\":\"cd app\\nmvn compile\"}"),
+                tc("list_dir", "{\"path\":\".\"}")));
+        String mixedHeader = ToolCallRenderer.collapsedHeader(mixed);
+        assertFalse(mixedHeader.contains("\n"), "折叠标题不能含换行: " + mixedHeader);
+        assertTrue(mixedHeader.contains("Shell(cd app mvn compile)"), mixedHeader);
+        assertTrue(mixedHeader.contains("ListDir(.)"), mixedHeader);
     }
 }

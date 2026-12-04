@@ -42,6 +42,7 @@ public class PromptAssembler {
         append(prompt, runtimeContext(ctx.environmentContext()));
         append(prompt, dynamicSection("Project Context", ctx.projectMemoryContext(), ctx.memoryContext(),
                 ctx.externalContext()));
+        append(prompt, dynamicSection("Hook Context", ctx.hookContext()));
         append(prompt, dynamicSection("Skills", ctx.skillIndex()));
         append(prompt, repository.loadRequired("context/context-management.md"));
         append(prompt, repository.loadRequired("handoff.md"));

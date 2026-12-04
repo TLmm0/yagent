@@ -81,7 +81,7 @@ class NetworkPolicyTest {
     @Test
     void allowsPublicHttps() {
         assertNull(policy.checkUrl("https://example.com/path"));
-        assertNull(policy.checkUrl("https://docs.example.com"));
+        assertNull(policy.checkUrl("https://example.org"));
     }
 
     /**

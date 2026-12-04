@@ -216,6 +216,24 @@ class EditFileToolTest {
         assertEquals("z\nALPHA\nBETA\n", Files.readString(file));
     }
 
+    /**
+     * 只有一个写入、其余是读或命令时也要串行：edit_file 和 mvn test 并行，测试跑的是旧代码。
+     * 用回调所在线程判断：串行在调用方线程上跑，并行在 paicli-tool-executor 线程池里跑。
+     */
+    @Test
+    void singleWriteInBatchRunsWholeBatchInOrder() throws Exception {
+        write("mix.txt", "old\n");
+        List<String> threads = new ArrayList<>();
+
+        List<ToolRegistry.ToolExecutionResult> results = registry().executeTools(List.of(
+                new ToolRegistry.ToolInvocation("1", "edit_file", edit("mix.txt", "old", "new")),
+                new ToolRegistry.ToolInvocation("2", "read_file", "{\"path\":\"mix.txt\"}")),
+                result -> threads.add(Thread.currentThread().getName()));
+
+        assertEquals(List.of(Thread.currentThread().getName(), Thread.currentThread().getName()), threads);
+        assertTrue(results.get(1).result().contains("new"), results.get(1).result());
+    }
+
     @Test
     void observerSeesContentBeforeAndAfterTheEdit() throws Exception {
         write("E.txt", "old\n");

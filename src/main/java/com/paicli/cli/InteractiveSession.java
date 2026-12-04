@@ -14,6 +14,7 @@ import com.paicli.hitl.RendererHitlHandler;
 import com.paicli.hitl.SwitchableHitlHandler;
 import com.paicli.hitl.TerminalHitlHandler;
 import com.paicli.history.ConversationLedger;
+import com.paicli.hook.HookRunner;
 import com.paicli.llm.LlmClient;
 import com.paicli.llm.LlmClientFactory;
 import com.paicli.mcp.McpServerManager;
@@ -24,9 +25,8 @@ import com.paicli.render.StatusInfo;
 import com.paicli.render.inline.InlineRenderer;
 import com.paicli.runtime.task.DurableTaskManager;
 import com.paicli.runtime.task.TaskCommandFormatter;
-import com.paicli.skill.SkillBuiltinExtractor;
-import com.paicli.skill.SkillContextBuffer;
 import com.paicli.skill.SkillRegistry;
+import com.paicli.skill.SkillRuntime;
 import com.paicli.skill.SkillStateStore;
 import com.paicli.snapshot.SnapshotService;
 import com.paicli.tool.ExpandedInput;
@@ -40,9 +40,12 @@ import org.jline.reader.UserInterruptException;
 import org.jline.terminal.Attributes;
 import org.jline.terminal.Terminal;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
@@ -163,41 +166,47 @@ final class InteractiveSession {
             inline.bindLineReader(lineReader);
         }
         ui = renderer.stream();
-        renderer.start();
-        renderer.updateStatus(StartupScreen.statusInfo(llmClient, hitlHandler, "idle", mcpServerManager, null));
 
         String startupNote = "";
+        boolean startupActivity = renderer.supportsActivityPanel();
+        if (startupActivity) {
+            renderer.beginActivity("Starting yagent", "正在初始化 MCP 服务与运行环境");
+        }
         try {
             CliBootstrap.McpConfigBootstrapResult bootstrapResult = CliBootstrap.ensureDefaultMcpConfig(Path.of(System.getProperty("user.home")));
             if (!bootstrapResult.message().isBlank()) {
                 startupNote = bootstrapResult.message();
             }
             mcpServerManager.loadConfiguredServers();
-            mcpServerManager.startAll(ui, CliBootstrap.mcpStartupWait());
+            ByteArrayOutputStream mcpStartupBuf = new ByteArrayOutputStream();
+            try (PrintStream mcpOut = new PrintStream(mcpStartupBuf, true, StandardCharsets.UTF_8)) {
+                mcpServerManager.startAll(mcpOut, CliBootstrap.mcpStartupWait());
+            }
+            String mcpNotice = mcpStartupBuf.toString(StandardCharsets.UTF_8).trim();
+            if (!mcpNotice.isEmpty()) {
+                startupNote = StartupScreen.appendStartupNote(startupNote, mcpNotice);
+            }
             Runtime.getRuntime().addShutdownHook(new Thread(mcpServerManager::close, "paicli-mcp-shutdown"));
         } catch (Exception e) {
-            startupNote = "MCP 初始化失败: " + e.getMessage();
+            startupNote = StartupScreen.appendStartupNote(startupNote, "MCP 初始化失败: " + e.getMessage());
+        } finally {
+            if (startupActivity) {
+                renderer.endActivity();
+            }
         }
         mentionExpander = new AtMentionExpander(mcpServerManager);
         localPathMentionExpander = new LocalPathMentionExpander(Path.of("."));
 
         // === Skill 系统初始化 ===
         home = Path.of(System.getProperty("user.home"));
-        Path skillsCacheDir = home.resolve(".paicli/skills-cache");
-        Path userSkillsDir = home.resolve(".paicli/skills");
-        Path projectSkillsDir = Path.of(".paicli/skills").toAbsolutePath();
-        try {
-            new SkillBuiltinExtractor(skillsCacheDir).extractAll();
-        } catch (Exception e) {
-            startupNote = StartupScreen.appendStartupNote(startupNote, "内置 skill 解压失败: " + e.getMessage());
+        List<String> skillWarnings = new ArrayList<>();
+        SkillRuntime skills = SkillRuntime.load(home, Path.of(".").toAbsolutePath().normalize(), skillWarnings::add);
+        for (String warning : skillWarnings) {
+            startupNote = StartupScreen.appendStartupNote(startupNote, warning);
         }
-        skillStateStore = new SkillStateStore(home.resolve(".paicli/skills.json"));
-        skillRegistry = new SkillRegistry(skillsCacheDir, userSkillsDir, projectSkillsDir, skillStateStore);
-        skillRegistry.reload();
+        skillRegistry = skills.registry();
+        skillStateStore = skillRegistry.stateStore();
         skillRegistryRef.set(skillRegistry);
-        SkillContextBuffer skillContextBuffer = new SkillContextBuffer();
-        hitlToolRegistry.setSkillRegistry(skillRegistry);
-        hitlToolRegistry.setSkillContextBuffer(skillContextBuffer);
         // 注入后 spawn_agent 才会出现在工具定义里；/plan 的规划阶段跑在同一个 Agent 上，也能用它做宽范围探索。
         ReadOnlyExplorer subAgentSpawner = new ReadOnlyExplorer(
                 () -> ConfigCommands.resolveSubAgentClient(config, llmClientRef.get()), hitlToolRegistry);
@@ -205,7 +214,19 @@ final class InteractiveSession {
         // 但在交互式路径下要让用户看见它转了几轮、调了哪些工具。走 Renderer.stream()
         // 而不是裸 System.out，否则会和 JLine 托管的滚动区域打架。
         subAgentSpawner.setOutputSupplier(renderer::stream);
+        subAgentSpawner.setRenderer(renderer);
         hitlToolRegistry.setSubAgentSpawner(subAgentSpawner);
+
+        // === Hook ===
+        // 启动时读一次用户级和项目级 hooks.json，中途改了要重启才生效；装在 registry 上，主 Agent、子 Agent 共用。
+        // 提示走 Renderer.stream()：工具执行期间触发的 hook 也在写，InlineRenderer 会把它写在活动区上方。
+        HookRunner hookRunner = HookRunner.load(home, Path.of(".").toAbsolutePath().normalize());
+        hookRunner.setNotifier(message -> renderer.stream().println(message));
+        hitlToolRegistry.setHooks(hookRunner);
+        String hookSummary = hookRunner.startupSummary();
+        if (!hookSummary.isBlank()) {
+            startupNote = StartupScreen.appendStartupNote(startupNote, hookSummary);
+        }
 
         ConversationLedger conversationLedger;
         try {
@@ -220,13 +241,13 @@ final class InteractiveSession {
         reactAgent = new Agent(llmClient, hitlToolRegistry);
         reactAgent.setConversationLedger(conversationLedger);
         reactAgent.setExternalContextSupplier(mcpServerManager::resourceIndexForPrompt);
-        reactAgent.setSkillRegistry(skillRegistry);
-        reactAgent.setSkillContextBuffer(skillContextBuffer);
+        skills.attachTo(reactAgent, hitlToolRegistry);
         taskManager = openTaskManager(llmClientRef);
         taskManager.start();
         Runtime.getRuntime().addShutdownHook(new Thread(taskManager::close, "paicli-task-shutdown"));
         wechatRuntime = new WechatCliCommand.WechatRuntimeController(renderer);
         Runtime.getRuntime().addShutdownHook(new Thread(wechatRuntime::stop, "paicli-wechat-shutdown"));
+        renderer.start();
         refreshStatus("idle");
         StartupScreen.StartupScreenInfo startupScreenInfo = StartupScreen.startupScreenInfo(llmClient, mcpServerManager, skillRegistry, startupNote);
         if (renderer instanceof InlineRenderer inline) {
@@ -390,6 +411,7 @@ final class InteractiveSession {
             case SWITCH_THINKING -> switchThinking(payload);
             case SWITCH_HITL -> switchHitl(payload);
             case POLICY_STATUS -> InspectCommands.printPolicyStatus(ui, reactAgent);
+            case HOOKS -> InspectCommands.printHooks(ui, hitlToolRegistry.hooks());
             case BUDGET -> ui.println(BudgetCommands.handleBudgetCommand(config, payload));
             case BALANCE -> ui.println(QuotaReporter.handleBalanceCommand(llmClientRef.get()));
             case CONFIG -> {
@@ -426,6 +448,11 @@ final class InteractiveSession {
             case WECHAT -> ui.println(WechatCliCommand.handleWechatCommand(payload, lineReader, renderer, ui, wechatRuntime));
             case TASK -> InspectCommands.printMcpCommandResult(ui, TaskCommandFormatter.handle(taskManager, payload));
             case SKILL_LIST -> ui.println(SkillCommandHandler.list(skillRegistry));
+            case WORKFLOW -> {
+                WorkflowCommands.Prepared workflow = WorkflowCommands.resolve(payload, skillRegistry);
+                if (workflow.runnable()) return Next.RUN_AGENT;
+                ui.println(workflow.message());
+            }
             case SKILL_SHOW -> ui.println(SkillCommandHandler.show(skillRegistry, payload));
             case SKILL_ON -> {
                 ui.println(SkillCommandHandler.enable(skillRegistry, skillStateStore, payload));
@@ -614,6 +641,9 @@ final class InteractiveSession {
         String submittedInput = input;
         input = mentionExpander.expand(input);
         input = localPathMentionExpander.expand(input);
+        if (command.type() == CliCommandParser.CommandType.WORKFLOW) {
+            input = WorkflowCommands.expand(submittedTurnInput, ExpandedInput.of(input)).text();
+        }
         if (!(renderer instanceof InlineRenderer)) {
             ui.println();
         }

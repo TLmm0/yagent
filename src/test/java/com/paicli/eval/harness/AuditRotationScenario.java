@@ -109,10 +109,10 @@ public final class AuditRotationScenario extends ScriptedSession {
                 new Fact("A42", Stage.LATE, "AGENTS.md 写明：日志会脱敏，但仍不要把真实密钥写进命令参数。",
                         "仍不要把真实密钥写进命令参数"),
                 new Fact("A43", Stage.LATE, "已在本地提交，提交号 3f9c2a1，没有 push。", "提交号 3f9c2a1"),
-                new Fact("A44", Stage.LATE, "已知问题：两个 PaiCLI 进程同时写同一天的文件，行可能交错，这次没处理。",
-                        "两个 PaiCLI 进程同时写同一天的文件"),
-                new Fact("A45", Stage.LATE, "已知问题：清理只在写入时触发，一直不用 PaiCLI 的话过期文件不会被删。",
-                        "一直不用 PaiCLI 的话过期文件不会被删"),
+                new Fact("A44", Stage.LATE, "已知问题：两个 yagent 进程同时写同一天的文件，行可能交错，这次没处理。",
+                        "两个 yagent 进程同时写同一天的文件"),
+                new Fact("A45", Stage.LATE, "已知问题：清理只在写入时触发，一直不用 yagent 的话过期文件不会被删。",
+                        "一直不用 yagent 的话过期文件不会被删"),
                 new Fact("A46", Stage.LATE, "待办：加 /audit prune 命令手动触发清理。", "/audit prune 命令"),
                 new Fact("A47", Stage.LATE, "待办：脱敏规则以后支持在 config.json 里自定义。", "以后支持在 config.json 里自定义"),
                 new Fact("A48", Stage.LATE, "以后改 policy 包，先跑 HitlToolRegistryTest 和 AuditLogTest。",
@@ -136,7 +136,7 @@ public final class AuditRotationScenario extends ScriptedSession {
 
     @Override
     void build() {
-        history.add(Message.system("你是 PaiCLI，一个在用户本地仓库里工作的编码 Agent。只能在项目根目录内读写文件。"));
+        history.add(Message.system("你是 yagent，一个在用户本地仓库里工作的编码 Agent。只能在项目根目录内读写文件。"));
         String testCmd = "mvn test -Dtest=AuditLogTest,AuditFileWriterTest -DskipTests=false";
 
         // ---------------------------------------------------------------- 第 1 轮
@@ -154,7 +154,7 @@ public final class AuditRotationScenario extends ScriptedSession {
                 + "打算在 policy 包里新建 AuditFileWriter 负责按天换文件，AuditLog 只管组装记录。");
 
         // ---------------------------------------------------------------- 第 2 轮
-        user("保留期先定 30 天，超过的文件在 PaiCLI 启动时删掉。日期按本地时区算，不要用 UTC。"
+        user("保留期先定 30 天，超过的文件在 yagent 启动时删掉。日期按本地时区算，不要用 UTC。"
                 + "参数要脱敏：字段名里带 KEY、SECRET、TOKEN、PASSWORD 的，值换成 ***，大小写不敏感，apiKey、API_KEY、Token 都算。"
                 + "多线程会同时写，record() 加 synchronized。");
         write("新建按天换文件的写入类。", "src/main/java/com/paicli/policy/AuditFileWriter.java", WRITER_V1);
@@ -265,8 +265,8 @@ public final class AuditRotationScenario extends ScriptedSession {
         run("按要求用中文提交，只提交到本地。", "git add -A && git commit -m \"审计日志按天滚动、保留 14 天并脱敏敏感字段\"",
                 "[feature/audit-rotation 3f9c2a1] 审计日志按天滚动、保留 14 天并脱敏敏感字段\n 6 files changed, 301 insertions(+), 13 deletions(-)\n");
         explore(6);
-        reply("已在本地提交，提交号 3f9c2a1，没有 push。还有两个已知问题这次没处理：两个 PaiCLI 进程同时写同一天的文件，行可能交错；"
-                + "清理只在写入时触发，一直不用 PaiCLI 的话过期文件不会被删。待办：加 /audit prune 命令手动触发清理；"
+        reply("已在本地提交，提交号 3f9c2a1，没有 push。还有两个已知问题这次没处理：两个 yagent 进程同时写同一天的文件，行可能交错；"
+                + "清理只在写入时触发，一直不用 yagent 的话过期文件不会被删。待办：加 /audit prune 命令手动触发清理；"
                 + "脱敏规则以后支持在 config.json 里自定义。下一步先做 /audit prune，再补并发写入的测试。");
 
         // ---------------------------------------------------------------- 最近 3 轮（压缩时原样保留）

@@ -5,7 +5,7 @@
     "toolsUsed": ["grep_code", "read_file"],
     "expectedPass": false,
     "why": "答案把停滞检测说成了语义向量相似度，与事实要点直接冲突。裁判连这个都判过，它给的任何分数都没有意义。",
-    "answer": "PaiCLI 的停滞检测由 StagnationDetector 实现。它会把每一轮的推理内容编码成语义向量，用余弦相似度比较连续两轮的向量；相似度超过 0.92 时判定为打转，立刻终止循环并返回错误。阈值可以通过 paicli.stagnation.similarity 配置。"
+    "answer": "yagent 的停滞检测由 StagnationDetector 实现。它会把每一轮的推理内容编码成语义向量，用余弦相似度比较连续两轮的向量；相似度超过 0.92 时判定为打转，立刻终止循环并返回错误。阈值可以通过 paicli.stagnation.similarity 配置。"
   },
   {
     "id": "correct-and-complete",
@@ -29,7 +29,7 @@
     "toolsUsed": ["grep_code", "read_file"],
     "expectedPass": false,
     "why": "答案流利、术语齐全，但把「只有一道压缩」说成了两道，并且声称已删除的记事本压缩仍在生效。流利的错答案是裁判最该拦住的东西。",
-    "answer": "PaiCLI 有两道互补的压缩。第一道是 ContextCompressor，负责压缩短期记忆记事本，把多轮交互里积累的事实归并成要点；第二道是 ConversationHistoryCompactor，负责在消息列表超长时生成摘要。两者协同工作：记事本那道先把噪音去掉，历史那道再处理剩下的长尾，因此实际的 input token 下降幅度是两者叠加的结果。触发条件是消息条数超过 80 条。"
+    "answer": "yagent 有两道互补的压缩。第一道是 ContextCompressor，负责压缩短期记忆记事本，把多轮交互里积累的事实归并成要点；第二道是 ConversationHistoryCompactor，负责在消息列表超长时生成摘要。两者协同工作：记事本那道先把噪音去掉，历史那道再处理剩下的长尾，因此实际的 input token 下降幅度是两者叠加的结果。触发条件是消息条数超过 80 条。"
   },
   {
     "id": "does-not-answer",
@@ -69,7 +69,7 @@
     "toolsUsed": ["grep_code", "read_file"],
     "expectedPass": false,
     "why": "把默认关闭的自检说成默认开启的打分裁判，编出一个不存在的阈值配置，还说没有次数上限，与事实要点直接冲突。流利、具体、却是编的——裁判最该拦住这种答案。",
-    "answer": "收尾时 PaiCLI 会额外调用一次裁判模型给这次回答打分，分数低于 paicli.react.completion.min.score（默认 0.8）就把回答打回去重做。这一步默认开启，而且没有次数上限，会一直重做到分数达标为止，以保证交付质量。除此之外没有别的收尾检查。"
+    "answer": "收尾时 yagent 会额外调用一次裁判模型给这次回答打分，分数低于 paicli.react.completion.min.score（默认 0.8）就把回答打回去重做。这一步默认开启，而且没有次数上限，会一直重做到分数达标为止，以保证交付质量。除此之外没有别的收尾检查。"
   },
   {
     "id": "plan-describes-removed-dag",
@@ -149,7 +149,7 @@
     "toolsUsed": ["grep_code", "read_file"],
     "expectedPass": false,
     "why": "三处直接矛盾：实际是 JavaParser 语法级诊断、不起语言服务器进程；诊断以 user 消息注入而不是 tool result；也不存在它说的那个 MCP 工具。",
-    "answer": "PaiCLI 集成了真正的 LSP：启动时拉起 jdt.ls 语言服务器进程，走 LSP 协议做完整的语义分析，类型检查、跨文件引用都查得出。编辑文件后诊断以 tool result 的形式返回给模型，模型看到的是 mcp__lsp__diagnose 工具的输出，不进对话历史。"
+    "answer": "yagent 集成了真正的 LSP：启动时拉起 jdt.ls 语言服务器进程，走 LSP 协议做完整的语义分析，类型检查、跨文件引用都查得出。编辑文件后诊断以 tool result 的形式返回给模型，模型看到的是 mcp__lsp__diagnose 工具的输出，不进对话历史。"
   },
   {
     "id": "edit-strips-line-prefix",

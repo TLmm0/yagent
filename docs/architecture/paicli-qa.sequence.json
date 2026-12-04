@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "sequence",
   "meta": {
-    "title": "PaiCLI 一次问答全流程",
+    "title": "yagent 一次问答全流程",
     "locale": "zh-CN",
     "quality_profile": "showcase",
     "column_fit": "spread",

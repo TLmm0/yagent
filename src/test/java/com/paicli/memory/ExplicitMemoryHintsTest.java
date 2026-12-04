@@ -16,21 +16,21 @@ class ExplicitMemoryHintsTest {
     void extractsYuqueLoginChromePreferenceFromExplicitRememberRequest() {
         String fact = ExplicitMemoryHints.browserLoginFact(
                 "你可以直接复用我已经登录的Chrome，记一下",
-                List.of("请打开 https://www.yuque.com/TLmm0/gykdzg 这个语雀文档")
+                List.of("请打开 https://www.yuque.com/team-docs/guide 这个语雀文档")
         );
 
         assertEquals("访问 yuque.com（语雀）时优先复用用户已登录的 Chrome 登录态。", fact);
     }
 
     /**
-     * 没有明确保存意图时不提取。
-     * 长期记忆只通过 /save 或用户明确要求保存，不自动提取事实。
+     * 浏览器偏好的关键词兜底没有明确保存意图时不提取。
+     * 模型仍可自行判断是否调用 save_memory，这里只约束不经过模型的代码写入。
      */
     @Test
     void ignoresBrowserPreferenceWithoutExplicitRememberIntent() {
         String fact = ExplicitMemoryHints.browserLoginFact(
                 "你可以直接复用我已经登录的Chrome",
-                List.of("https://www.yuque.com/TLmm0/gykdzg")
+                List.of("https://www.yuque.com/team-docs/guide")
         );
 
         assertNull(fact);

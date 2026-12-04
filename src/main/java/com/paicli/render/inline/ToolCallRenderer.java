@@ -71,8 +71,22 @@ public final class ToolCallRenderer {
             return AnsiStyle.subtle("⏵ " + stripPrefixIcon(label) + " (ctrl+o to expand)");
         }
         int totalCalls = grouped.values().stream().mapToInt(List::size).sum();
-        return AnsiStyle.subtle("⏵ " + grouped.size() + " 组工具调用 / "
-                + totalCalls + " 次 (ctrl+o to expand)");
+        List<String> parts = new ArrayList<>();
+        int shown = 0;
+        for (var entry : grouped.entrySet()) {
+            if (shown >= 3) {
+                parts.add("+" + (grouped.size() - shown) + " 组");
+                break;
+            }
+            parts.add(stripPrefixIcon(toolCollapsedLabel(entry.getKey(), entry.getValue())));
+            shown++;
+        }
+        String joined = String.join(" · ", parts);
+        if (joined.length() > 84) {
+            joined = joined.substring(0, 81) + "...";
+        }
+        return AnsiStyle.subtle("⏵ " + joined + " (" + grouped.size() + " 组工具调用 / "
+                + totalCalls + " 次, ctrl+o to expand)");
     }
 
     static List<String> expandedLines(Map<String, List<LlmClient.ToolCall>> grouped) {
@@ -114,11 +128,17 @@ public final class ToolCallRenderer {
             case "write_file" -> "✏️ 写入 " + count + " 个文件";
             case "edit_file" -> "✏️ 修改 " + count + " 个文件";
             case "list_dir" -> "📂 列出 " + count + " 个目录";
+            case "glob_files" -> "🔍 查找文件 " + count + " 次";
+            case "grep_code" -> "🔎 搜索代码 " + count + " 次";
             case "execute_command" -> "⚡ 执行 " + count + " 条命令";
             case "create_project" -> "🏗️ 创建 " + count + " 个项目";
             case "web_search" -> "🌐 联网搜索 " + count + " 次";
             case "web_fetch" -> "📰 抓取 " + count + " 个网页";
             case "save_memory" -> "💾 保存长期记忆 " + count + " 条";
+            case "recall_memory" -> "🧠 召回记忆 " + count + " 次";
+            case "load_skill" -> "📚 加载技能 " + count + " 个";
+            case "spawn_agent" -> "🕵️ 子 Agent 探索 " + count + " 次";
+            case "revert_turn" -> "⏪ 回滚修改 " + count + " 次";
             default -> toolName != null && toolName.startsWith("mcp__")
                     ? formatMcpLabel(toolName, count)
                     : "🔧 " + toolName + " × " + count;
@@ -128,8 +148,28 @@ public final class ToolCallRenderer {
     static String toolCollapsedLabel(String toolName, List<LlmClient.ToolCall> calls) {
         int count = calls == null ? 0 : calls.size();
         String label = toolLabel(toolName, count);
-        if (count != 1 || calls == null || calls.isEmpty()) {
+        if (calls == null || calls.isEmpty()) {
             return label;
+        }
+        if (count > 1) {
+            List<String> targets = new ArrayList<>();
+            for (LlmClient.ToolCall tc : calls) {
+                String d = compactTarget(toolName, extractKeyParam(toolName, tc.arguments()));
+                if (!d.isEmpty() && !targets.contains(d)) {
+                    targets.add(d);
+                    if (targets.size() >= 3) {
+                        break;
+                    }
+                }
+            }
+            if (targets.isEmpty()) {
+                return label;
+            }
+            String preview = String.join(", ", targets);
+            if (count > targets.size()) {
+                preview += " 等";
+            }
+            return label + " · " + preview;
         }
         String detail = extractKeyParam(toolName, calls.get(0).arguments());
         if (detail.isBlank()) {
@@ -139,10 +179,32 @@ public final class ToolCallRenderer {
             case "web_search" -> "🌐 WebSearch(\"" + detail + "\")";
             case "web_fetch" -> "📰 WebFetch(" + compactUrl(detail) + ")";
             case "read_file" -> "📖 ReadFile(" + detail + ")";
+            case "write_file" -> "✏️ WriteFile(" + detail + ")";
+            case "edit_file" -> "✏️ EditFile(" + detail + ")";
             case "list_dir" -> "📂 ListDir(" + detail + ")";
+            case "glob_files" -> "🔍 Glob(" + detail + ")";
+            case "grep_code" -> "🔎 Grep(" + detail + ")";
             case "execute_command" -> "⚡ Shell(" + detail + ")";
+            case "spawn_agent" -> "🕵️ SubAgent(" + detail + ")";
+            case "load_skill" -> "📚 Skill(" + detail + ")";
+            case "recall_memory" -> "🧠 RecallMemory(" + detail + ")";
             default -> label + " · " + detail;
         };
+    }
+
+    private static String compactTarget(String toolName, String detail) {
+        if (detail == null || detail.isBlank()) {
+            return "";
+        }
+        if ("read_file".equals(toolName) || "write_file".equals(toolName) || "edit_file".equals(toolName)) {
+            String normalized = detail.replace('\\', '/');
+            int slash = normalized.lastIndexOf('/');
+            String base = slash >= 0 && slash < normalized.length() - 1
+                    ? normalized.substring(slash + 1)
+                    : normalized;
+            return base.length() > 28 ? base.substring(0, 25) + "..." : base;
+        }
+        return detail.length() > 28 ? detail.substring(0, 25) + "..." : detail;
     }
 
     private static String formatMcpLabel(String toolName, int count) {
@@ -154,32 +216,67 @@ public final class ToolCallRenderer {
     }
 
     static String extractKeyParam(String toolName, String argsJson) {
+        if (argsJson == null || argsJson.isBlank()) {
+            return "";
+        }
         try {
             JsonNode node = JSON.readTree(argsJson);
-            String key = switch (toolName) {
-                case "read_file", "write_file", "edit_file", "list_dir" -> "path";
-                case "execute_command" -> "command";
-                case "create_project" -> "name";
-                case "web_search" -> "query";
-                case "web_fetch" -> "url";
-                case "save_memory" -> "fact";
-                default -> null;
+            String value = switch (toolName) {
+                case "read_file", "write_file", "edit_file", "list_dir" -> node.path("path").asText("");
+                case "glob_files" -> {
+                    String pattern = node.path("pattern").asText("");
+                    String path = node.path("path").asText("");
+                    yield !path.isBlank() && !".".equals(path) ? pattern + " in " + path : pattern;
+                }
+                case "grep_code" -> {
+                    String pattern = node.path("pattern").asText("");
+                    String path = node.path("path").asText("");
+                    yield !path.isBlank() && !".".equals(path) ? "\"" + pattern + "\" in " + path : "\"" + pattern + "\"";
+                }
+                case "execute_command" -> node.path("command").asText("");
+                case "create_project", "load_skill" -> node.path("name").asText("");
+                case "web_search" -> node.path("query").asText("");
+                case "web_fetch" -> node.path("url").asText("");
+                case "save_memory" -> node.path("fact").asText("");
+                case "recall_memory" -> {
+                    String q = node.path("query").asText("");
+                    yield !q.isBlank() ? q : node.path("id").asText("");
+                }
+                case "spawn_agent" -> node.path("task").asText("");
+                case "revert_turn" -> node.path("snapshot_id").asText("");
+                default -> {
+                    if (node.isObject() && !node.isEmpty()) {
+                        yield compactFirstObjectField(node);
+                    }
+                    yield "";
+                }
             };
-            if (key == null) {
-                return argsJson != null && argsJson.length() > 80
-                        ? argsJson.substring(0, 77) + "..." : argsJson == null ? "" : argsJson;
-            }
-            String value = node.path(key).asText("");
-            if (value.length() > 80) {
-                value = value.substring(0, 77) + "...";
-            }
-            return value;
+            return singleLinePreview(value, 80);
         } catch (Exception e) {
-            if (argsJson == null) {
-                return "";
-            }
-            return argsJson.length() > 80 ? argsJson.substring(0, 77) + "..." : argsJson;
+            return singleLinePreview(argsJson, 80);
         }
+    }
+
+    private static String compactFirstObjectField(JsonNode node) {
+        var fields = node.fields();
+        if (!fields.hasNext()) {
+            return "";
+        }
+        var first = fields.next();
+        JsonNode v = first.getValue();
+        String text = v.isValueNode() ? v.asText("") : v.toString();
+        return first.getKey() + "=" + text;
+    }
+
+    private static String singleLinePreview(String raw, int maxLen) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String normalized = raw.replaceAll("\\s+", " ").trim();
+        if (normalized.length() > maxLen) {
+            return normalized.substring(0, maxLen - 3) + "...";
+        }
+        return normalized;
     }
 
     private static String compactUrl(String url) {

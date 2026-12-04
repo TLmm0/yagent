@@ -43,7 +43,7 @@ java -jar target/yagent-1.0-SNAPSHOT.jar serve --http --port 8080
 
 端点：
 
-- `POST /v1/threads`：创建 thread
+- `POST /v1/threads`：创建 thread。可带 `{"workspace": "/绝对路径"}` 指定工作目录（2026-10-26 起），这个 thread 的每一轮都在那里跑（项目根限定、命令沙箱、`PAI.md`、项目记忆跟着走）；不带时是服务的启动目录。响应 `{"id", "object": "thread", "workspace": 实际生效的目录}`，相对路径、不存在的目录、文件系统根目录回 400 `workspace_invalid`
 - `POST /v1/threads/{id}/turns`：提交一轮 Agent 输入，异步执行
 - `GET /v1/threads/{id}/events`：以 SSE 格式回放事件
 

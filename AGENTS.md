@@ -10,10 +10,11 @@
 
 ## 项目快照
 
-- 项目名：`PaiCLI`
+- 项目名：`yagent`
+- 命名边界（2026-10-26）：对外显示、提示词自称、文档和 Maven 产物统一为 `yagent`；`com.paicli`、`PaiCli*` 类名、`~/.paicli` / `.paicli`、`PAI.md`、`PAICLI_*`、`paicli.*` 以及协议标识保留兼容。本次不迁移用户数据、不改外部仓库 URL，也不代表已安装新的全局命令。
 - 定位：面向商业使用的 Java Agent CLI 产品，对标 Claude Code
 - 已交付 23 期（ReAct → Plan+DAG（2026-10-13 改造为只读规划 + 批准后执行）→ Memory → RAG → Multi-Agent（均已下线）→ HITL → 并行工具 → 多模型 → 联网 → MCP 核心 → MCP 高级 → 长上下文 → Chrome DevTools → CDP 会话复用 → Skill → TUI → LSP 诊断 → Side-Git 快照 → Prompt 分层 → Runtime API → 图片输入 → 微信 iLink 通道文本 MVP）
-- `PAI.md` 是 PaiCLI 的项目级记忆文件：启动时自动注入 system prompt，适合团队共享的长期稳定规则；个人/会变化的经验继续用 `/save` 长期记忆。
+- `PAI.md` 是 yagent 的项目级记忆文件：启动时自动注入 system prompt，适合团队共享的长期稳定规则；个人或项目作用域的稳定信息由模型通过 `save_memory` 主动保存，也可用 `/save` 手动保存。
 - 内置 `/better-harness [quick|normal] [--inline]`：并行审查 Session / Project Harness / Agent Customize 三路脱敏证据，默认输出到 `.paicli/better-harness/<run-id>/`。
 - `eval/` 提供 LLM-as-a-Judge 核心库：Rubric 逐维评分由 Java 计算加权总分，Pairwise 通过交换 A/B 位置复评来暴露位置偏见；当前没有 `/eval` 命令、批量 Runner 或人工一致率数据。
 - 下一步：OAuth / sampling / recovery 作为后续 MCP 增强；协议已支持 dual-era（modern `2026-07-28` + legacy 回落），extensions 协商尚未实现
@@ -80,7 +81,7 @@ grep 'run finished' ~/.paicli/logs/paicli.log | grep -o 'iterations=[0-9]*' | so
 - 整份是 CRLF 的文件：`read_file` 读出来没有 `\r`，匹配前把 `old_string` / `new_string` 的换行换成 `\r\n`，改完仍是 CRLF。混用换行的文件只按原文匹配。
 - 成功时回显改动处及前后 3 行（最多 30 行），格式与 `read_file` 一致；失败信息以「修改文件失败」开头，`looksLikeFailureText` 据此记为失败。
 - 走同一个写入观察者（行内 diff）和 post-edit LSP 钩子；审批、审计、路径预检、`CompletionGate.MUTATION_TOOLS`、微信策略里与 `write_file` 同等对待；5MB 上限按替换后的内容在执行时检查。
-- 同一批里有两个以上 `write_file` / `edit_file` 时，`executeTools()` 按原顺序串行执行：并行时它们都基于旧内容改，后写的覆盖先写的、两次都报成功，后一处依赖前一处时还会找不到原文。`EditFileToolTest#editsToTheSameFileInOneBatchApplyInOrder` 去掉这条保护会稳定失败。
+- 同一批里只要有写文件调用（`write_file` / `edit_file` / `create_project` / `revert_turn`），`executeTools()` 就整批按原顺序串行执行：两个写入并行时都基于旧内容改，后写的覆盖先写的、两次都报成功，后一处依赖前一处时还会找不到原文；一个写入和 `read_file` / `execute_command`（如 `mvn test`）并行时，后者看到的是改之前的内容。2026-10-22 之前只在「两个以上写入」时串行。`EditFileToolTest#editsToTheSameFileInOneBatchApplyInOrder` 和 `#singleWriteInBatchRunsWholeBatchInOrder` 去掉这条保护会稳定失败。`execute_command` 本身也可能写文件，但不算在内，否则两条互不相干的只读命令也会被串行。
 
 长期记忆走「注入索引 + 按需取全文」，不做关键词打分预筛：system prompt 注入的是全部可见记忆的索引（id + 内容或摘要），相关性判断交给模型，需要全文时调 `recall_memory`。短条目（≤60 token）整条进索引，模型不必再调工具；只有标 `[需展开]` 的才要取。老实现按 `keywordScore × timeDecay` 打分挑记忆，`matchedWords == 0` 直接返回 0——查询词与记忆用词零重叠时永远召回不到（「上次那个发布的事」召不回「生产环境用蓝绿部署」），已于 2026-09-07 换掉。**不要重新引入 embedding**：记忆规模是几十到几百条，索引本身才几百 token。索引超出预算时从末尾截，排序就是保留优先级：user / feedback 偏好在前（要模型主动遵守，不能因为很久没改就先被截；2026-10-22 之前只按作用域和修改时间排，最早定下的偏好最先被截），project / reference 事实在后，截掉的还能用 `recall_memory` 的 query 搜到；同一类里当前项目的在前，再按最后修改时间。`/save` 和浏览器登录态自动写入不带类型，按 project 事实排。
 
@@ -121,7 +122,7 @@ DeepSeek SSE 调用默认强制 HTTP/1.1，避免部分网络/网关下 HTTP/2 �
 DeepSeek 当前按文本 provider 处理：`supportsImageInput()` 返回 false，历史或工具回灌里的图片 `ContentPart` 会在请求序列化时替换为文本提示，不能把 `image_url` block 发给 DeepSeek API。
 OpenAI-compatible LLM 请求统一由 `LlmRetryPolicy` 做有限重试：默认总尝试 3 次，仅覆盖 `408` / `429` / 可恢复 `5xx` 和瞬时连接 / 读取故障，指数退避 + jitter，并在等待上限内读取 `Retry-After`；`400` / `401` 等确定性错误直接失败。SSE 未出现 `[DONE]` 或非空 `finish_reason` 视为中断；尚未向 `StreamListener` 交付内容时可重发，已交付 reasoning/content 后不得自动重放，避免重复输出。相关系统属性见 `.env.example`。
 
-讯飞星辰 MaaS provider 名为 `xfyun`，默认 Base URL 为 `https://maas-api.cn-huabei-1.xf-yun.com/v2`。`model` 必须使用服务管控页展示的 `modelId`；公开模型名 / Hugging Face 仓库名不一定可直接调用。微调模型用 `/config provider xfyun --lora-id <resourceId>` 配置服务卡片上的 resourceId，PaiCLI 会作为 HTTP header `lora_id` 发出。`xfyun` 当前按 MaaS 文档走纯对话请求，不向上游发送 PaiCLI 内置工具列表。
+讯飞星辰 MaaS provider 名为 `xfyun`，默认 Base URL 为 `https://maas-api.cn-huabei-1.xf-yun.com/v2`。`model` 必须使用服务管控页展示的 `modelId`；公开模型名 / Hugging Face 仓库名不一定可直接调用。微调模型用 `/config provider xfyun --lora-id <resourceId>` 配置服务卡片上的 resourceId，yagent 会作为 HTTP header `lora_id` 发出。`xfyun` 当前按 MaaS 文档走纯对话请求，不向上游发送 yagent 内置工具列表。
 Agnes provider 名为 `agnes`，默认 Base URL 为 `https://apihub.agnes-ai.com/v1`，默认模型 `agnes-2.0-flash`，走 OpenAI-compatible Chat Completions，默认 1M context window，支持流式输出和 tools。
 
 Anthropic provider 名为 `anthropic`（别名 `claude`），默认模型 `claude-opus-5`，**是唯一不走 OpenAI-compatible 的 provider**：直接实现 `LlmClient`，不继承 `AbstractOpenAiCompatibleClient`，依赖官方 `com.anthropic:anthropic-java` SDK。消息层四处结构性差异集中在 `AnthropicMessageConverter`：
@@ -198,7 +199,7 @@ src/main/java/com/paicli/
 - 启动期会加载 `~/.paicli/PAI.md`、项目根 `PAI.md`、项目根 `.paicli/PAI.md`、`PAI.local.md`、`.paicli/PAI.local.md`，按此顺序注入 Project Context；`@relative/path.md` 可导入项目根内文件，总注入内容有字符预算，避免项目记忆变成 token 噪音。
 - `/init` 会根据当前项目生成短 `PAI.md`，只放 commands / project positioning / architecture / pitfalls / don'ts；默认不覆盖已有文件。
 - `/export` 导出当前 ReAct `conversationHistory` 为 Markdown 到 `~/.paicli/exports/session-*.md`；只支持无参数命令，包含完整 system prompt，便于检查 LLM 实际接收前的指令。
-- `/better-harness` 走 PaiCLI 原生四阶段审查：确定性脱敏证据快照 → 三路无工具 specialist 并行分析 → lead 汇总 → Java 确定性渲染。终端必须实时显示 5 个确定性工作单元、先完成先反馈的三路审查进度、累计耗时和 ESC 取消提示，不能只打印启动文案后静默等待；最终 Markdown 必须经过 `TerminalMarkdownRenderer` 按当前终端宽度渲染，不能直接输出 `#` / `**` 等源码标记。默认只读取当前 ledger 元数据和项目内公开工程资产，不读取消息正文、工具参数/结果、Memory 正文或用户目录配置；`--inline` 不写文件。
+- `/better-harness` 走 yagent 原生四阶段审查：确定性脱敏证据快照 → 三路无工具 specialist 并行分析 → lead 汇总 → Java 确定性渲染。终端必须实时显示 5 个确定性工作单元、先完成先反馈的三路审查进度、累计耗时和 ESC 取消提示，不能只打印启动文案后静默等待；最终 Markdown 必须经过 `TerminalMarkdownRenderer` 按当前终端宽度渲染，不能直接输出 `#` / `**` 等源码标记。默认只读取当前 ledger 元数据和项目内公开工程资产，不读取消息正文、工具参数/结果、Memory 正文或用户目录配置；`--inline` 不写文件。
 - 默认 CLI 会创建一个 `ConversationLedger` 并在 ReAct / Plan 两条路径间共享，原始 `LlmClient.Message` 以 append-only JSONL 写入 `~/.paicli/history/raw/session-*.jsonl`。记录包含 mode / actor / source，以及完整 system / user / assistant / tool_call / tool_result（含 reasoning、工具参数和结果、图片 payload）；`/clear`、图片裁剪和 conversationHistory 压缩只改发送视图，只能向账本追加边界事件，不能改写或删除旧行。该目录在 POSIX 上使用 0700、文件使用 0600；内容可能敏感，不要提交或随意分享。
 - JLine 交互升级计划记录在 `docs/phase-22-jline-interaction-upgrade.md`。
 
@@ -206,13 +207,13 @@ src/main/java/com/paicli/
 
 ### Memory
 
-- 长期记忆只通过 `/save` 或用户明确要求保存；不要自动提取事实
+- 模型判断信息具有跨会话价值时，可主动调用 `save_memory` 保存长期记忆，不要求用户明确说“保存”或“记住”；`/save` 仍可手动触发保存
 - `PAI.md` 管团队共享的项目规则，长期记忆管个人或项目作用域的稳定事实；不要把一次性协作经验写进 `PAI.md`
 - 长期记忆只保存跨会话稳定事实，不保存临时指令；默认项目级作用域，跨项目通用偏好才用 global
 - 长期记忆去重以 `type + scope + project` 为边界，只做确定性的 Unicode/格式规范化与保守语法助词近似匹配；不要把它描述成事实冲突消解
 - 长期记忆必须可审计和可删除：`/memory list` / `/memory search <关键词>` / `/memory delete <id>` / `/memory clear`
 - 只有一道压缩：`ConversationHistoryCompactor` 压 `conversationHistory`（真正发给 LLM 的消息）。短期记忆「记事本」及其 `ContextCompressor` 已于 2026-09-07 删除：它与 conversationHistory 并行维护、模型看不见，压它不减少任何 input token，却要花真实 LLM 调用
-- 侧仓快照（`SideGitManager`）撞上 `LockFailedException` 时自动清理残留锁并**只重试一次**。硬杀留锁是必然会再发生的：任务执行中 Ctrl+C 走 SIGINT，`paicli-terminal-restore` shutdown hook 只恢复终端属性，管不到 JGit 的锁；不自动恢复的话一次意外中断会让之后每一轮快照都失败（实际发生过，挂了 9 天）。删锁有三道闸，缺一不可：**必须在 `config.snapshotsRoot()` 之内**（用户项目里的 `.git/index.lock` 可能正被他的 IDE 持有，删掉直接破坏用户工作）、**年龄超过 5 分钟**（同机开两个 PaiCLI 是正常用法，不能抢活锁）、**必须是普通文件**。两个反直觉点：`LockFailedException.getFile()` 返回的是**被锁的文件**（`index`）不是锁本身（`index.lock`），直接拿去删会删掉 git 索引；路径比较必须 `toRealPath()` 不能只 `normalize()`，macOS 上 `/var`、`/tmp` 是指向 `/private/…` 的符号链接，否则该清的锁会被当成「根目录之外」放过。
+- 侧仓快照（`SideGitManager`）撞上 `LockFailedException` 时自动清理残留锁并**只重试一次**。硬杀留锁是必然会再发生的：任务执行中 Ctrl+C 走 SIGINT，`paicli-terminal-restore` shutdown hook 只恢复终端属性，管不到 JGit 的锁；不自动恢复的话一次意外中断会让之后每一轮快照都失败（实际发生过，挂了 9 天）。删锁有三道闸，缺一不可：**必须在 `config.snapshotsRoot()` 之内**（用户项目里的 `.git/index.lock` 可能正被他的 IDE 持有，删掉直接破坏用户工作）、**年龄超过 5 分钟**（同机开两个 yagent 是正常用法，不能抢活锁）、**必须是普通文件**。两个反直觉点：`LockFailedException.getFile()` 返回的是**被锁的文件**（`index`）不是锁本身（`index.lock`），直接拿去删会删掉 git 索引；路径比较必须 `toRealPath()` 不能只 `normalize()`，macOS 上 `/var`、`/tmp` 是指向 `/private/…` 的符号链接，否则该清的锁会被当成「根目录之外」放过。
 - 快照失败信息走 `SnapshotService.describeFailure()` 沿 cause 链拼，不要只打 `e.getMessage()`。JGit 的 `JGitInternalException` message 是固定文案「Exception caught during execution of add command」，真正的原因（连解决办法都写在 message 里）全在 cause 里——只打最外层的代价就是那 9 天没人查得出来。
 - 压缩的最后一步是原地替换 `conversationHistory`，必须走 `replaceInPlace()`：先备份再 `clear()` + `addAll()`，失败时逐条回滚并原样抛出。裸写 `clear()` 后跟 `addAll()` 有一个短但真实的窗口，中间抛任何 Throwable（现实来源是 `addAll` 分配数组时 OOM）就把这个**长生命周期**字段留在空列表上——进程还活着，下一轮 run 从「只有一条 system prompt」重开，整段对话静默蒸发。捕获 `Throwable` 而不是 `Exception`，因为 OOM 是 Error，调用点的 `catch (Exception)` 接不住。回滚后不要吞：上层 `CancelSupport.runWithCancelSupport` 的 `future.get()` 会把 Error 裹进 `ExecutionException` 转成一条「执行失败」，会话继续而历史完整，比带着没压过的历史继续调 LLM 干净。
 - **压缩绝不能碰 system 消息。** `ConversationHistoryCompactor` 的受保护前缀是开头**连续的全部** system 消息（不是只看 index 0），摘要区里若还夹着 system，原样提到摘要之前并打 warn。工具白名单、路径约束、审批规则都写在 system prompt 里，一旦被摘要就从「指令」降级成「对以前发生过什么的转述」，而且全程静默：`compact()` 照样返回 true，provider 收到没有 system 的请求也不报错。
@@ -241,7 +242,7 @@ src/main/java/com/paicli/
 - 闸门的上限是双层的：每条规则每次 run 只触发一次，总干预次数另有上限 `paicli.react.completion.gate.max`（默认 3）。开关是 `paicli.react.completion.gate=off`（整体退回老行为）和 `paicli.react.completion.gate.selfcheck=on`。只读路径（SubAgent / ReadOnlyExplorer，以及 /plan 的规划阶段）用 `readOnlyFromSystemProperties()`，不装 `UNVERIFIED_CLAIM`（子 Agent 白名单里压根没有写入工具）也不装自检。
 - 闸门校验工具名用的是**全量注册表**而不是本轮曝光：子 Agent 只曝光只读白名单，模型把白名单外的工具调用写成正文时同样该拦。
 - `AgentBudget.invokedToolNames()` 记的是**发起**而非**执行成功**的工具：HITL 拒绝或策略拦截的调用也算数。调用过任何 `mcp__*` 工具时 `UNVERIFIED_CLAIM` 直接放行——MCP 工具动态注册，本地无从判断它会不会改文件，误杀一次正常收尾比漏掉一次幻觉更贵。
-- `UNVERIFIED_CLAIM` 只认「声称自己做过」，三种只是提到这些词的写法不算：引号或代码里的（解释闸门本身必然写出「已修改 / 测试通过」）、带否定项的斜杠状态清单（「已完成/已验证/未完成」；「测试通过/编译通过」没有否定项，照样算声称）、条件分句里的（「如果只修改了 parser，……」）。每条闸门提示开头都写明「程序自动发出，不是用户说的话」；`UNVERIFIED_CLAIM` 的提示还会点出触发的原话，要求**把完整回答重写一遍**，讲解类内容原意保留、不必去跑命令。这几条都来自 2026-10-12 第三层评测：讲停滞检测的回答转述收尾提示词时写了「已验证」被拦，模型把提示当成用户在质疑，跑了一遍 `mvn test` 自证，最后交出去的只剩一段答辩——Runtime API、微信、评测这些入口只交付最后一条回复，前面那份完整回答就丢了。
+- `UNVERIFIED_CLAIM` 只认「声称自己做过」，四种只是提到这些词的写法不算：引号或代码里的（解释闸门本身必然写出「已修改 / 测试通过」）、带否定项的斜杠状态清单（「已完成/已验证/未完成」；否定项认「未 / 没 / 失败 / 不 / 阻塞」，「测试通过/编译通过」没有否定项，照样算声称）、条件分句里的（「如果只修改了 parser，……」）、同一分句里前面带具体日期的历史陈述（「2026-10-13 已删除」）。后两项里的「阻塞」和日期是 2026-10-24 补的，都来自 2026-10-19 第三层评测的误拦：讲安全阀的回答把收尾提示词转述成「已完成/已验证/阻塞/建议下一步」（提示词原文是「未完成或阻塞」，转述时省掉了「未完成」），讲 /plan 来历的回答写了「Plan-and-Execute……2026-10-13 已删除」。每条闸门提示开头都写明「程序自动发出，不是用户说的话」；`UNVERIFIED_CLAIM` 的提示还会点出触发的原话，要求**把完整回答重写一遍**，讲解类内容原意保留、不必去跑命令。这几条都来自 2026-10-12 第三层评测：讲停滞检测的回答转述收尾提示词时写了「已验证」被拦，模型把提示当成用户在质疑，跑了一遍 `mvn test` 自证，最后交出去的只剩一段答辩——Runtime API、微信、评测这些入口只交付最后一条回复，前面那份完整回答就丢了。
 - 三个安全阀参数由 `/budget` 在会话内开关（`tokens` / `iterations` / `stagnation`），落到系统属性并持久化进 `~/.paicli/config.json` 的 `agentBudget` 段。系统属性是 `AgentBudget` 唯一的读取来源，且每条任务开始时重新构造，所以改完下一条任务即生效。优先级：启动 `-D` > `config.json` > 内置默认；启动回填不覆盖已显式给出的 `-D`。停滞检测不可关闭，窗口最小 2（低于 2 会让 `AgentBudget` 构造器抛异常）。
 
 ### HITL + 策略层
@@ -251,23 +252,35 @@ src/main/java/com/paicli/
 - 预检是体验优化，不是安全边界。**执行时那道检查不能因为有了预检就删**：审批时 `[m]` 可能改了参数，HITL 关闭、全部放行、微信、Runtime API 也都不经过预检。预检拒绝时直接返回、不碰执行器，所以两边规则哪天对不上，后果只是多弹一次窗或多拒一次，不会没审批就执行。
 - PathGuard 强制路径限定在项目根内（只管文件类工具，管不到 shell）
 - CommandGuard 是辅助黑名单，不是主防线。按路径起点拦的三条（`rm -rf`、`find`、`chmod -R 777` 后面跟 `/`、`~`、`$HOME`）也认带引号的写法和 `${HOME}`：2026-10-19 之前只认裸写法，模型习惯写的 `find "$HOME"`、`rm -rf "$HOME"` 整条漏过去，评测里有一道题就这样把用户主目录扫了 9 分钟
+- 这三条连起点下的子路径一起拦（`/tmp/xxx`、`~/.m2/…`、`/usr` 都算），是有意的：`find /usr` 挡住的是评测里去数系统 `/usr`、没去看项目里 `usr/` 的错。拒绝原因要照实写这个范围、给出下一步（项目里用相对路径；项目外已知位置用 `ls` 只列那一个目录）。2026-10-24 之前写的是「全盘或用户目录」：10-14 一轮会话里模型为了找 mvn、手动编译，`find ~/.m2/…`、`rm -rf /tmp/…` 三次被拦，原因说的和实际拦的对不上，只能一次次换写法试。`CommandGuardTest` 用这几条原命令钉住了范围和原因
 - 微信 iLink 通道没有人工审批面板，必须走非交互式默认拒绝策略：只读工具默认允许，`execute_command` 必须精确命中命令白名单，`mcp__*` 必须命中 MCP 白名单，`revert_turn` 和浏览器会话切换默认拒绝，文件写入仍由 PathGuard 限定在绑定 workspace 内。
 
-### 命令沙箱（`policy/CommandSandbox.java`，2026-10-15）
+### 命令沙箱（`policy/CommandSandbox.java`，macOS 2026-10-15，Linux 2026-11-10）
 
-`execute_command` 在 macOS 上默认包在 `/usr/bin/sandbox-exec` 里执行（只认这个路径，不从 PATH 找）。策略文件在 `src/main/resources/sandbox/`：基础规则和联网规则原样移植自 OpenAI Codex（Apache-2.0，文件头写明出处和提交号），写入目录、受保护路径、凭据、已有 JVM 的 socket 由 `CommandSandbox.policyFor()` 每条命令现生成，路径一律用 `-D` 参数传，不拼进策略文本。
+`execute_command` 在 macOS 上默认包在 `/usr/bin/sandbox-exec` 里执行（只认这个路径，不从 PATH 找），Linux 上包在 bubblewrap（`bwrap`）里，规则对等，见下面「Linux」。下面先讲 macOS，平台无关的几条（JVM headless、环境变量、失败说明、申请越界）两边都一样。策略文件在 `src/main/resources/sandbox/`：基础规则和联网规则原样移植自 OpenAI Codex（Apache-2.0，文件头写明出处和提交号），写入目录、受保护路径、凭据、已有 JVM 的 socket 由 `CommandSandbox.policyFor()` 每条命令现生成，路径一律用 `-D` 参数传，不拼进策略文本。
 
 - **默认全部禁止**（`deny default`）。曾试过「默认放行、只禁写和网络」，实测漏得很多：`open` 让浏览器打开网址、`osascript` 控制其他应用、剪贴板、钥匙串都走进程间通信，不经过网络；临时目录里还有 Chrome 的 SingletonSocket，连上就能让它打开任意网址。
 - **写**：项目目录 + `/tmp` + `java.io.tmpdir` 所在的那块（macOS 是 `/private/var/folders/xx/yyyy`，绝不能退到 `/`）+ `PAICLI_SANDBOX_WRITABLE`。受保护路径（`.git/hooks`、`.git/config`、`.paicli`、`.vscode`、`PAI.md`、`PAI.local.md`、`.env`，以及可写目录覆盖到主目录时的 shell 启动脚本、`.m2/settings.xml`、`.gradle/init.d`、`Library/LaunchAgents`、`.local/bin`）用**单独的 deny 规则写在 allow 之后**——写成 allow 里的排除项不行：实测项目在 `/tmp` 下时，`/tmp` 那条 allow 照样放行。受保护路径的上级目录和可写目录本身不能删、不能改名（照搬 Codex），否则「把 .git 改名、写 hooks、再改回来」就绕过了。硬链接、符号链接实测也绕不过。
 - **读**：全盘可读；`~/.ssh`、`~/.aws` 等常见凭据、项目 `.env`、`~/.paicli`（`skills`、`skills-cache` 除外）禁的是 `file-read-data` 不是 `file-read*`——后者连文件属性也禁，`Files.walk` 碰到 `.env` 就抛异常，`EvalDatasetTest` 曾因此失败。
 - **网络**：默认断网，**本机端口也不放**：本机开着 Clash 之类的代理（`HTTPS_PROXY=127.0.0.1:7897`），放行本机端口就等于放行外网，实测 `curl https://...` 照样 200。macOS 的网络规则做不到「放行本机、单独禁代理端口」（写在后面的 deny 不生效，只有「只放行指定端口」有效），所以没做「仅本机」这一档。`PAICLI_SANDBOX_NETWORK=on` 时放行 TCP/UDP 和 DNS（mDNSResponder 的 socket），unix socket 仍然收紧。
-- **unix socket 只放行 JVM attach**（`.java_pid<pid>`，绑定时先用 `.java_pid<pid>.tmp` 再改名，正则两个都要认）：Mockito 内联 mock、jcmd 靠它。沙箱外已有的 JVM 的 socket 每条命令都列一遍逐个禁掉，PaiCLI 自己的那个不管存不存在都禁——实测外面的 JVM 只要 attach 通道开过，沙箱里就能 `jcmd` 连进去，等于在沙箱外执行代码。信号只能发给同一沙箱里的进程，沙箱里叫不醒外面 JVM 的 attach 通道。
+- **unix socket 只放行 JVM attach**（`.java_pid<pid>`，绑定时先用 `.java_pid<pid>.tmp` 再改名，正则两个都要认）：Mockito 内联 mock、jcmd 靠它。沙箱外已有的 JVM 的 socket 每条命令都列一遍逐个禁掉，yagent 自己的那个不管存不存在都禁——实测外面的 JVM 只要 attach 通道开过，沙箱里就能 `jcmd` 连进去，等于在沙箱外执行代码。信号只能发给同一沙箱里的进程，沙箱里叫不醒外面 JVM 的 attach 通道。
 - **JVM 一律 headless**：`prepareEnvironment()` 给沙箱里的命令设 `JAVA_TOOL_OPTIONS=-Djava.awt.headless=true`（追加到已有值后面）。图形库要连窗口服务器，沙箱不放行（放行就可能截屏），非 headless 的 JVM 会直接中止（退出码 134）。副作用是每个 JVM 启动时 stderr 多一行 `Picked up JAVA_TOOL_OPTIONS`。
 - **环境变量**：不管有没有沙箱、是不是越界执行，名字含 KEY / SECRET / TOKEN / PASSWORD 的都不传给命令（`PAICLI_COMMAND_ENV_ALLOW` 放行个别名字，`*` 全放）。
-- **失败说明**：沙箱生效、退出码非 0、输出像是沙箱拦的（逐行判断：联网失败的行算网络，其余 `Operation not permitted` 算读写），结果末尾追加 `[沙箱]` 说明拦的是哪条、可以怎么申请。Cursor 实测过：不说清楚的话模型会原样重试同一条命令。
+- **失败说明**：沙箱生效、退出码非 0、输出像是沙箱拦的（逐行判断：联网失败的行算网络，其余 `Operation not permitted` 算读写；Linux 上另认 `Read-only file system`、`Device or resource busy`、提到凭据位置的 `Permission denied`，断网时的 `Connection refused`），结果末尾追加 `[沙箱]` 说明拦的是哪条、可以怎么申请。Cursor 实测过：不说清楚的话模型会原样重试同一条命令。退出码为 0 时不加（比如最后一步 `ls` 成功了）。
 - **申请越界**：`execute_command` 带 `escalate=true`（和 `reason`）。只有 `HitlToolRegistry` 能在用户批准后经 `runWithSandboxEscalationApproved()` 设线程级的放行标记；裸 `ToolRegistry`（微信、Runtime API、headless）拿不到，直接 `🛡️ 策略拒绝` 且命令不执行，不退回沙箱里悄悄跑。审批项单独叫 `ApprovalPolicy.UNSANDBOXED_COMMAND`（`execute_command（沙箱外）`）：HITL 关着也要问（`ApprovalRequest.mustAskEvenIfHitlDisabled()`，TUI 的自动通过也绕不过）；对沙箱里的 `execute_command` 选过「全部放行」不算数，只有在这一项上选全部放行才覆盖本会话后面的申请。审批框的「执行理由」就是模型写的 `reason`。
-- **不可用时**：非 macOS、找不到 `sandbox-exec`、或者拿真实基础策略探测失败（比如 PaiCLI 本身跑在别的沙箱里），整个进程退回无沙箱执行，工具说明和 `/policy` 写明原因。探测全进程只做一次。
-- **边界**：挡不住「改项目里的普通文件、等以后在沙箱外运行」（构建脚本、husky 钩子脚本）；凭据清单是常见位置不是穷举；本仓库测试里连本机模拟服务器的那批（LLM 客户端、Runtime API、搜索）在沙箱里必然失败；Linux / Windows 没有沙箱；容器 / VM 隔离仍未交付。验证跑 `CommandSandboxTest,CommandSandboxExecutionTest`（后者只在 macOS 上执行）。
+- **不可用时**：Windows；macOS 上找不到 `sandbox-exec`、或者拿真实基础策略探测失败（比如 yagent 本身跑在别的沙箱里）；Linux 上见下面「探测」。整个进程退回无沙箱执行，工具说明和 `/policy` 写明原因。探测全进程只做一次。
+- **边界**：挡不住「改项目里的普通文件、等以后在沙箱外运行」（构建脚本、husky 钩子脚本）；凭据清单是常见位置不是穷举；本仓库测试里连本机模拟服务器的那批（LLM 客户端、Runtime API、搜索）在沙箱里必然失败；Windows 没有沙箱；容器 / VM 隔离仍未交付。验证跑 `CommandSandboxTest,LinuxBubblewrapTest,CommandSandboxExecutionTest,CommandSandboxLinuxExecutionTest`：前两个哪个系统都跑（不起进程，一个按 macOS 查策略文本、一个按 Linux 查 bwrap 参数和占位）；第三个在 macOS 和 bwrap 能用的 Linux 上执行；第四个只在 Linux 上执行。在 macOS 上改了 Linux 部分，用 `scripts/linux-sandbox-test.sh ubuntu`（新版 bwrap）和 `debian11`（0.4.1）在 Docker 里跑这四个类（容器要 `--privileged`，脚本已带；普通容器里挂不了 /proc，执行测试会全部跳过，那不算通过）。
+
+#### Linux（2026-11-10，`policy/LinuxBubblewrap.java`、`policy/SandboxPlaceholders.java`）
+
+Codex 在 Linux 上没有能拷的规则文件——它的 Linux 沙箱是 Rust 程序，bwrap 参数在代码里拼、另用 seccomp。所以这里参考它的实现（`codex-rs/linux-sandbox/src/bwrap.rs`，提交 4f9e717，文件头写明出处）用 Java 重写：参数顺序、占位、遮罩的做法照它，按 Java 的条件改了几处。bwrap 只认系统目录里的（`/usr/bin/bwrap`、`/bin/bwrap`、`/usr/local/bin/bwrap`、NixOS 的 `/run/current-system/sw/bin/bwrap`），不从 PATH 找。
+
+- **和 macOS 对等的部分**：`--ro-bind / /` 全盘只读，项目目录和 `PAICLI_SANDBOX_WRITABLE` 用 `--bind` 挂回可写；受保护路径用 `--ro-bind` 盖回只读，它们的上级目录（`.git`）自己挂到自己身上——挂载点不能改名、不能删，「改名、写 hooks、再改回来」绕不过去，`git commit` 照常能做；凭据目录换成 000 权限的空目录、凭据文件换成 000 权限的空文件（文件名看得到，内容读不到）；`~/.paicli` 换成 tmpfs，只把 `skills`、`skills-cache` 挂回来；默认 `--unshare-net`，新的网络命名空间里只有自己的回环网卡，本机端口（代理）也连不上；`--unshare-user --unshare-pid --unshare-ipc` 加新挂的 `/proc`：看不到、发不了信号给沙箱外的进程，碰不到 yagent 的 JVM attach 通道，`/proc/<pid>/root` 也绕不回宿主机的视图；`--new-session` 拿不到 yagent 的终端（TIOCSTI 塞不了按键）；`--cap-drop ALL`：以 root 运行时沙箱里也读不了遮罩、写不了只读挂载（实测）。
+- **unix socket 靠「看不见」**：Linux 没有 macOS 那种按类型禁 socket 的规则，所以 `/tmp` 换成 yagent 这个进程私有的目录（宿主机上是 `$TMPDIR/paicli-sandbox-*/tmp`，本进程的命令之间共享，退出时删掉；沙箱里 `TMPDIR=/tmp`），`/run` 换成空的 tmpfs（符号链接原样保留，NixOS 的 `/run/current-system` 在 PATH 里；允许联网时把 `resolv.conf` 指向的文件挂回来），`~/.docker` 整个藏起来（Docker Desktop 的 socket 在里面）。**别改成挂真实的 /tmp**：X11、tmux、ssh-agent、Chrome、其他 JVM 的 socket 都在里面，连上 tmux 的就能在沙箱外执行命令；`/run` 里有 D-Bus（能让 systemd 在沙箱外起进程）、docker.sock、systemd-resolved（断网时也能拿它做 DNS 外传）。这一块 Codex 比我们松：它挂真实的 /tmp，seccomp 放行 AF_UNIX。沙箱里的 JVM 之间照常能 attach（实测 `jcmd`），Mockito 内联 mock 不受影响。
+- **不存在的受保护路径放占位**（`SandboxPlaceholders`，照 Codex 的 synthetic mount）：bwrap 只能挂到已存在的路径上，项目里没有 `.paicli` 时不占住，沙箱里就能新建 `.paicli/mcp.json`，yagent 下次启动会执行它。所以命令开始前在宿主机放一个空目录 / 空文件、只读挂进去，命令结束（`Process.onExit` 加正常结束时同步交还一次，`Launch.close()` 只生效一次）后由最后一个使用者删掉。登记表在 `~/.paicli/sandbox/placeholders`（沙箱里看不到），每个占位一个标记目录，每条命令一个 `<pid>-<序号>`，按 pid 认死活：并发的命令、同一项目上的另一个 yagent 不会把别人还在用的占位删掉（宿主机上删掉挂载点，另一个沙箱里的只读挂载会被内核一起卸掉），yagent 被强杀留下的下次碰到时清掉。只删还空着的。容易改错的点：**`.git` 的占位必须是目录**（实测：空的 `.git` 文件让上层仓库的 git 报 `invalid gitfile format`，空目录被忽略，monorepo 子目录里启动的项目就靠这个）；**已存在的空路径要先去登记表认领**（否则把别人还在用的占位当真文件：并发时被提前删掉，或者被钉成可写、往里建了 hooks 就再也删不掉）；**主目录里的条目不给上级目录放占位**（占住 `~/.m2`、`~/.gradle` 会让工具连自己的目录都建不了）；**`.bash_profile`、`.m2/settings.xml` 不放占位**（空的 `.bash_profile` 让 bash 登录时不再读 `.profile`，Maven 读到空的 settings.xml 直接退出）。副作用：命令执行期间项目里会短暂出现空的 `PAI.md`、`.vscode/` 之类，结束就删。
+- **兼容老版本 bwrap**：不用 0.5 版才有的 `--perms`（RHEL 8/9、Debian 11 自带的还是 0.4），遮罩改用宿主机临时目录里预先建好的 000 空目录和空文件。
+- **探测**：WSL 上不启用（WSL2 的 vsock 能直接启动 Windows 进程，Codex 用 seccomp 挡，Java 这边加不了）；找不到 bwrap，或者拿同样的命名空间和挂载组合跑一次 `/bin/sh -c true` 失败时退回无沙箱，原因照写。常见失败：内核或 AppArmor 不让非特权用户建 user 命名空间（Ubuntu 24.04 起 `kernel.apparmor_restrict_unprivileged_userns=1`，需要给 `/usr/bin/bwrap` 一个带 `userns,` 的 AppArmor 配置）；yagent 跑在普通 Docker 容器里，挂不了 `/proc`（`Can't mount proc on /newroot/proc`）。systemd 服务里用的话，别开 `RestrictNamespaces=`、`ProtectProc=invisible`、`ProtectKernelTunables=` 这类限制命名空间和 /proc 的选项。
+- **Linux 特有的边界**：`PAICLI_SANDBOX_NETWORK=on` 时共用宿主机的网络命名空间，抽象命名空间的 unix socket（X11 的 `@/tmp/.X11-unix/X0`、部分 D-Bus）连得上，桌面环境上别开；`/tmp`、`/run`、`~/.docker` 之外别处的 socket 文件看得见就连得上；在 `~` 下启动时，`.bash_profile`、`.m2/settings.xml` 和上级目录还不存在的那几条挡不住新建；可写目录里的受保护路径如果是符号链接，保护不了（和 macOS 一样）。
 
 ### Plan 审阅交互
 
@@ -287,7 +300,7 @@ src/main/java/com/paicli/
 - 当前顶层输入只是裸标题、主题或摘录，没有动作、问题或目标时，先澄清，本轮不调用任何工具；不得自行猜测 URL。
 - 用户明确要求查找但没有提供 URL 时，先 `web_search` 再基于结果继续；`web_fetch` 与浏览器导航 URL 只能来自用户实际提交的顶层原文（不含 `@path` / MCP resource 展开正文），或本执行分支成功完成的 `web_search` 结构化 `discoveredUrls`。搜索正文、snippet、query 回显、错误提示、`web_fetch` 正文、浏览器导航/快照/网络列表、普通本地工具输出、模型 reasoning / 回复 / tool arguments 都不能扩充 URL 授权；当前 StepSearch MCP 的非结构化文本不会生成 URL 凭据。
 - `TurnToolPolicy` **不再按用户原文猜意图**（2026-10-14 起）：工具列表每轮固定、全部发给模型，检查都在调用那一刻、只看这次调用本身，和 Claude Code 一致。调用时的检查：web_fetch / 浏览器导航 / 带 URL 的联网命令，目标 URL 必须来自用户提交原文或本分支 `web_search` 的结构化结果（`UNGROUNDED_URL`）；本轮没暴露的工具拒绝（`TOOL_NOT_ADVERTISED`）；/plan 规划阶段工具列表照发，白名单外的调用拒绝（`TOOL_OUT_OF_SCOPE`）；shared Chrome 里改写用户原有标签页由 `BrowserGuard` 硬拒；MCP 工具和 `browser_connect` 走 HITL 审批。删掉的是原来的 `actionable` / `explicitNoWeb` / 浏览器意图那一整层正则：词表穷举，换个说法就漏，「搜索现在agent开发的形式」因为「搜索」后面跟的「现在」不在表里，整轮拿不到 `web_search`，模型只能回答「无法实时联网」，工具凭空消失时模型和用户都不知道原因。「用户说了不要联网」「只粘了个标题」现在只靠提示词约束，没有代码兜底；标题场景真正危险的「照着标题编 URL 去抓」仍由 URL 来源检查挡住。**别再加回按原文藏工具的逻辑**——要收紧就加在调用时，并且给出拒绝原因。
-- 运行时 `TurnToolPolicy` 覆盖 ReAct（含 /plan 的两个阶段）和子 Agent，在 StepSearch、内置 Web provider 或 MCP / Chrome 路由之前执行。读取结果（web_fetch 正文、浏览器快照、本地文件）不产生新 URL 授权。shared Chrome 状态由真实 `BrowserSession` 跨轮维护，非 PaiCLI 创建的标签页不能由 Agent 导航、改写或关闭（`BrowserGuard`）；导航结果不得把完整标签页清单回灌模型。策略拒绝不得通过换工具或换 provider 绕过。
+- 运行时 `TurnToolPolicy` 覆盖 ReAct（含 /plan 的两个阶段）和子 Agent，在 StepSearch、内置 Web provider 或 MCP / Chrome 路由之前执行。读取结果（web_fetch 正文、浏览器快照、本地文件）不产生新 URL 授权。shared Chrome 状态由真实 `BrowserSession` 跨轮维护，非 yagent 创建的标签页不能由 Agent 导航、改写或关闭（`BrowserGuard`）；导航结果不得把完整标签页清单回灌模型。策略拒绝不得通过换工具或换 provider 绕过。
 - **间接 prompt 注入的三道防线**（2026-10-15）：外部内容（`web_search` / `web_fetch` / `browser_*` / 所有 `mcp__*` 的返回）①进对话历史前由 `UntrustedContent.forHistory()` 包进 `<untrusted_content source=…>`，伪造的结束标签会被改写，`prompts/base.md` 写明标签里的指令一律不执行——只降低概率，不是硬防线；②`HitlToolRegistry` 在会话读进外部内容后（成功返回才算，标记到 `/clear` 为止，经 `Agent.clearHistory()` → `ToolRegistry.onConversationCleared()`），`ApprovalPolicy` 危险工具集合（写 / 改文件、执行命令、建项目、回滚、`browser_connect`）**即使 HITL 关闭也要人确认**，审批框带「外部内容」一行，`TuiHitlHandler` 关闭时的自动通过也绕不过它；`nc`、拼接 URL 的脚本、点击链接这些出口靠检查命令字符串堵不全，只能在动手这一步拦；③`WebFetcher` 自己跟重定向（最多 5 跳），每跳过 `NetworkPolicy.checkUrl`，防公网地址 302 到内网 / 云元数据的 SSRF，结果写明最终落地地址。边界：Runtime API / headless 用裸 `ToolRegistry`，没有审批面，②不生效；项目内文件（`read_file`）不算外部内容；搜索结果全信、浏览器 `click` 不查 URL 仍未解决。
 - “当前项目/当前 README/当前文件/当前代码”等表达属于本地上下文任务，通常应由模型选择 `glob_files` / `grep_code` / `read_file`，而不是联网工具。
 - 当前模型为 `step-3.7-flash*` 且自动/显式 `step_search` MCP 的 `web_search` / `web_fetch` 已就绪时，内置 `web_search` / `web_fetch` 会优先转调 StepSearch MCP；未就绪或调用失败时回退到原 SearchProvider / WebFetcher。
@@ -297,6 +310,10 @@ src/main/java/com/paicli/
 
 ### Skill
 
+- 内置 `openspec` / `superpowers`（2026-11-11）：两个索引入口 + 固定版本的官方参考文件；使用说明见 `docs/workflow-skills.md`，来源与许可证在各技能的 `UPSTREAM.md` / `LICENSE`。OpenSpec CLI 外部安装（验证版本 1.17.0）；Superpowers 7.0.2 的十一项核心文本流程由 yagent 适配，不是完整宿主插件。
+- 2026-11-12 起交互式 CLI 增加 `/openspec <阶段> [任务或变更]`、`/superpowers <阶段> [任务]`；裸命令显示本地帮助。支持 `/opsx:<阶段>`、`/superpowers:<阶段>` 及 `write-plan` / `execute-plan` 别名。`WorkflowCommands` 统一维护阶段、参考文件与命令提示；菜单只列两个主入口，别名按前缀补全。错误阶段、缺失或禁用技能不调模型。路由模板在 `prompts/injections/workflow-command.md`，只进入 ExpandedInput；SubmittedInput 保留用户原命令，仍走同一 runAgentTurn 的规划、快照、取消和审批链路。
+- `SkillRuntime` 为交互式、Runtime API / headless、微信入口共用初始化，registry 与 buffer 必须同时接到工具和主 Agent；每会话独立 buffer、项目技能来自会话 workspace。微信允许 `load_skill`，执行命令仍走原白名单。只读探索子 Agent 的工具白名单不变，不能把 Superpowers 的实现型子 Agent 流程套到它上面。
+- 本仓库的 OpenSpec 配置在 `openspec/config.yaml`，规格在 `openspec/specs/`，进行中变更在 `openspec/changes/`。用两套流程协作时，OpenSpec 管规格和任务，Superpowers 复用该变更的设计与任务做实施/验证，不再另写一份重复计划。`/plan` 阶段仍禁止执行 CLI 和写规划文件。
 - system prompt 索引段注入主 Agent 和子 Agent 两处提示词，上限 20 个 / 4KB
 - `load_skill` → SkillContextBuffer → 同一次 run 的下一次调模型之前，作为一条 user 消息注入（两条路径都在循环顶部、LSP 诊断之后取）；run 结束前没来得及取的，拼到下一条输入前面
 - 不要退回「只在下一条用户输入前置」：那样模型照 skill 描述先调 `load_skill`，本次任务里拿到的只有一句「已加载」，全程看不到正文
@@ -304,9 +321,27 @@ src/main/java/com/paicli/
 - 别改回让模型用 `read_file` 读 skill 目录：内置 skill 解压在 `~/.paicli/skills-cache/`、用户级在 `~/.paicli/skills/`，都在项目根外，PathGuard 必然拒绝；也别为此放宽 PathGuard。skill 目录对工具只读，SKILL.md 里不要再写「把新经验写回 references」
 - 改了内置 skill 的任何文件要上调 `SkillBuiltinExtractor.CURRENT_VERSION`：缓存只在版本号变了时才重新解压，不调的话用户机器上一直是旧文件；新增文件还要加进它的硬编码清单
 
+### Hooks（`hook/`，2026-11-10）
+
+和 Claude Code 对齐的 6 个事件：SessionStart、UserPromptSubmit、PreToolUse、PostToolUse、Stop、SubagentStop。配置格式、stdin JSON 的字段名、退出码约定都照 Claude Code，现成的 hooks.json 和脚本可以直接用。
+
+- **配置**：`~/.paicli/hooks.json`（用户级）和 `<项目>/.paicli/hooks.json`（项目级），两份都加载，用户级在前；没有外层 `hooks` 时把整个对象当事件表。**启动时读一次**，中途改了要重启；`/hooks` 看加载结果和被跳过的条目。只支持 `type: "command"`；不认识的事件、类型、写错的 matcher 跳过，并在启动提示里列出来。项目级和 `.paicli/mcp.json` 一样直接加载，没有信任确认。
+- **执行**：`bash -c`，工作目录是项目根，**不进命令沙箱**（hook 是用户自己配的程序，和 Claude Code、git hooks 一样）；环境变量继承 yagent 进程，另加 `PAICLI_PROJECT_DIR` 和 `CLAUDE_PROJECT_DIR`。默认超时 60 秒，超时连 bash 起的子进程一起杀。匹配的多条按配置顺序依次跑，第一条拦下就停。matcher 为空或 `*` 匹配全部，否则按正则整串匹配：工具前后匹配工具名，SessionStart 匹配 `startup` / `clear` / `resume`，其余事件忽略 matcher。
+- **stdin**：`session_id`、`transcript_path`（会话账本）、`cwd`、`hook_event_name`，再加各事件自己的字段：`source`、`prompt`、`tool_name` + `tool_input`（解析后的对象）+ `tool_use_id`、`tool_response: {output, success}`、`stop_hook_active` + `last_assistant_message`。
+- **输出**：退出码 0 是成功。stdout 是 JSON 时认 `decision:"block"` + `reason`、`hookSpecificOutput.permissionDecision:"deny"` + `permissionDecisionReason`、`additionalContext`（顶层或 `hookSpecificOutput` 里）、`systemMessage`（只给用户看）；纯文本 stdout 只有 SessionStart 和 UserPromptSubmit 当上下文。退出码 2 是拦截，stderr 是原因。其他退出码、超时、起不来：给用户一行警告，不拦。注入给模型的输出单条截到 10000 字符。
+- **SessionStart**：在 `Agent.runTurn()` 开头、一段对话的第一条输入时跑（构造后、`clearHistory()` 后、`restoreConversationHistory()` 后，来源分别是 startup / clear / resume），**不是进程启动时**：hook 是入口在构造 Agent 之后才装上的。输出进 system prompt 的「Hook Context」段（`PromptContext.hookContext`），一段对话内不变，提示词缓存不受影响；压缩不碰 system 消息，所以不像 Claude Code 那样压缩后再跑一次。
+- **UserPromptSubmit**：在 `runTurn()` 最开头、任何状态变化之前跑。拦下时这条输入不进历史、不调模型，返回「🪝 这条输入被 UserPromptSubmit hook 拦下：…」，`lastFinalContent` 保持 null（plan 模式据此当失败处理）。上下文作为单独一条 user 消息（账本 source `hook_context`）放在用户输入前面。`RunScope.userPromptHooks` 为 false 时不触发：`PlanModeRunner.EXECUTION_SCOPE` 发的是内部指令，不是用户输入。
+- **PreToolUse / PostToolUse**：在 `ToolRegistry.runInvocation()` 里包在 `executeToolOutput()` 外面，主 Agent、子 Agent、微信、Runtime API 都绕不开。PreToolUse 在审批之前：拦下的调用不执行、**不弹审批框**，结果是「🪝 PreToolUse hook 拒绝执行 …」，危险工具记审计 approver=`hook`。PostToolUse 只在 `ToolOutput.successful()` 时跑，判定沿用现有的结果分类：策略拒绝、审批拒绝、异常算失败，部分工具的业务错误文本仍算成功（比如 read_file 读不存在的文件）；它的 `block` 是反馈，工具已经执行了。两边的输出放在 `ToolExecutionResult.hookNote`，`historyContent()` 把它拼在 `<untrusted_content>` 包裹**之外**：用户脚本的输出拼进去，会被当成外部内容忽略。
+- **Stop / SubagentStop**：收尾闸门放行之后由 `StopHookGate` 判断，两条路径共用这一份。拦下时追加一条 user 消息（source `stop_hook`，开头写明是程序发出的，要求把完整回答重写一遍），记 `budget.recordToolCalls(null)` 哨兵（理由同收尾闸门），接着循环。每次 run 最多继续 3 次（`-Dpaicli.hooks.stop.max`），到上限后照常调用 hook，只是不再理会拦截。预算收尾、取消、模型调用失败时不触发。
+- **只能收紧**：PreToolUse 的 `allow` / `ask` 一律忽略，hook 绕不过审批、PathGuard、CommandGuard 和沙箱。
+- **模型不能写 `.paicli/hooks.json`**：write_file 和 edit_file 在执行时、在 `precheckPolicy()` 里都是策略拒绝（`ToolRegistry.rejectHookConfigWrite`）。比较要用 PathGuard 解析后的真实路径（macOS 上 `/var` 是 `/private/var`，按字面拼的路径对不上，测试抓到过），不分大小写，并核对是否同一个文件。沙箱里的命令本来就写不了 `.paicli`。`.paicli/mcp.json` 同样会在启动时执行命令，write_file 目前还能写它，没堵。
+- `-Dpaicli.hooks=off` 整体关闭（配置照常加载，`/hooks` 里看得到）。给用户的提示走 `HookRunner.setNotifier()`：交互式接 `Renderer.stream()`，serve 和微信写日志。
+- **没做**：PreToolUse 改参数（`updatedInput`）或主动放行、`prompt` 类型、PreCompact / SessionEnd / Notification 等其他事件、插件机制（`CLAUDE_PLUGIN_ROOT`）、项目级信任确认、运行中热加载。
+- 验证跑 `HookConfigLoaderTest,HookRunnerTest,ToolRegistryHookTest,AgentHookTest`（脚本用真的 bash 跑）。
+
 ## 修改时的硬规则
 
-内置模型指令统一放在 `src/main/resources/prompts/`，用途和变量见该目录的 `README.md`，新增指令不要再写成 Java 长字符串。分层 system prompt 与 `modes/plan.md` 继续走 `PromptRepository.loadRequired()` 的用户/项目覆盖；从 Java 抽出的内部指令（`agent/`、`plan/`、`memory/`、`injections/`、`harness/`、`eval/`）走 `loadBuiltinRequired()` / `renderBuiltinRequired()`，只读内置资源并保留空白，不扩大覆盖范围。内部模板用 `{{name}}` 单次替换，插入内容不再解析；摘要四条路径必须共用 `memory/retention-rules.md`。`PAI.md`、Skill 包和工具 JSON Schema 保持各自加载约定。
+内置模型指令统一放在 `src/main/resources/prompts/`，用途和变量见该目录的 `README.md`，新增指令不要再写成 Java 长字符串。分层 system prompt 与 `modes/plan.md` 继续走 `PromptRepository.loadRequired()` 的用户/项目覆盖；从 Java 抽出的内部指令（`agent/`、`plan/`、`memory/`、`injections/`、`hooks/`、`harness/`、`eval/`）走 `loadBuiltinRequired()` / `renderBuiltinRequired()`，只读内置资源并保留空白，不扩大覆盖范围。内部模板用 `{{name}}` 单次替换，插入内容不再解析；摘要四条路径必须共用 `memory/retention-rules.md`。`PAI.md`、Skill 包和工具 JSON Schema 保持各自加载约定。
 
 ### 1. 改行为 → 同步文档
 
@@ -339,6 +374,8 @@ src/main/java/com/paicli/
 
 ### 5.5 改 MCP → `mcp/` + ToolRegistry + HITL + AuditLog + 提示词 + 文档 + 测试
 
+### 5.6 改 Hooks → `hook/` + `ToolRegistry.runInvocation()` + Agent / SubAgent 两处 Stop 调用点（经 `StopHookGate`，两条路径必须对称）+ `PlanModeRunner.EXECUTION_SCOPE` + 三个入口（`InteractiveSession`、`ServeMode`、`WechatAgentSession`）的加载 + `prompts/hooks/` + 文档 + 测试
+
 ### 6. 不提交 `.env` / 真实 API Key / `target/` 产物
 
 ### 7. 保持代码可读性，不过度抽象
@@ -350,6 +387,7 @@ src/main/java/com/paicli/
 | 代码搜索工具 | `mvn test -Dtest=ToolRegistryTest,CodeSearchGoldenSetTest,ApprovalPolicyTest` |
 | 命令解析 | `mvn test -Dtest=CliCommandParserTest,PlanReviewInputParserTest,MainInputNormalizationTest` |
 | /plan 计划模式 | `mvn test -Dtest=PlanModeRunnerTest,PlanReviewInputParserTest,TurnInputTypesTest,TurnToolPolicyTest` |
+| Hooks | `mvn test -Dtest=HookConfigLoaderTest,HookRunnerTest,ToolRegistryHookTest,AgentHookTest -DskipTests=false` |
 | TUI/终端 | `mvn test -Pphase16-smoke` |
 | 常规回归 | `mvn test -Pquick` |
 | 评测数据集 / harness | `mvn test -Dtest=EvalDatasetTest -DskipTests=false`（免费，约 40 秒） |
@@ -401,6 +439,7 @@ src/main/java/com/paicli/
 | 第三层裁判 | eval/Layer3JudgeTest.java + harness/JudgeHarness.java + harness/TrajectoryDigest.java + docs/eval-layer3.md |
 | LLM-as-a-Judge | eval/LlmJudge.java + eval/PositionBalancedPairwiseJudge.java |
 | MCP | McpServerManager.java + McpClient.java |
+| Hooks | hook/HookRunner.java + ToolRegistry.java（`runInvocation`）+ Agent.java（SessionStart / UserPromptSubmit）+ StopHookGate.java |
 | TUI/渲染 | render/Renderer.java + RendererFactory.java |
 
 ## 当前已知边界

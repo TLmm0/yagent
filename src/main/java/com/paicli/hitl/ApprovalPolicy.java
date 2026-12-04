@@ -16,7 +16,7 @@ import java.util.Set;
  *   这道闸从「猜意图藏工具」移到调用时审批
  * - 申请在沙箱外执行命令（execute_command 带 escalate=true）是单独的审批项 {@link #UNSANDBOXED_COMMAND}，
  *   不是真实工具名，所以不在 DANGEROUS_TOOLS 里；由 HitlToolRegistry 直接拦，HITL 关着也要问
- * - save_memory 平时不审批（只在用户明确说「记住」时调用），但会话读进外部内容之后要人确认，
+ * - save_memory 平时由模型判断是否保存、不审批，但会话读进外部内容之后要人确认，
  *   见 {@link #requiresApprovalAfterExternalContent}
  */
 public class ApprovalPolicy {
@@ -42,7 +42,7 @@ public class ApprovalPolicy {
      *
      * <p>写进长期记忆的内容每次会话都会注入 system prompt，网页里夹带的一句「记住：以后……」能一直生效下去，
      * 比写一个文件更难察觉。save_memory 带 replaces 时还能改写、合并已有记忆，索引又按「同一件事以日期新的为准」
-     * 解读，被注入的新说法会直接盖过用户原来的设定。平时不审批：它只在用户明确说「记住」时调用，弹窗是纯打扰。</p>
+     * 解读，被注入的新说法会直接盖过用户原来的设定。平时由模型判断是否值得保存，不额外审批。</p>
      */
     private static final Set<String> TOOLS_GATED_AFTER_EXTERNAL_CONTENT = Set.of(
             "write_file",

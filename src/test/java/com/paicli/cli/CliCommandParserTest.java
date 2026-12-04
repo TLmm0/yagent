@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CliCommandParserTest {
 
@@ -502,6 +503,19 @@ class CliCommandParserTest {
 
         assertEquals(CliCommandParser.CommandType.POLICY_STATUS, command.type());
         assertNull(command.payload());
+    }
+
+    /**
+     * /hooks → HOOKS，列出启动时加载的 hook；补全和 palette 里也要能看到它。
+     */
+    @Test
+    void parsesHooksCommand() {
+        CliCommandParser.ParsedCommand command = CliCommandParser.parse("/hooks");
+
+        assertEquals(CliCommandParser.CommandType.HOOKS, command.type());
+        assertNull(command.payload());
+        assertTrue(SlashCommandCatalog.slashCommandHints().stream()
+                .anyMatch(hint -> hint.display().equals("/hooks")));
     }
 
     /**
